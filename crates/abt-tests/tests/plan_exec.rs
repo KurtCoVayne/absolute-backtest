@@ -10,13 +10,16 @@
 //! trailing reveal reports the tail; every run is a trial row, counted once
 //! however often the plan runs over the same binding; π is in the run's id,
 //! so another plan's run of the same point is another run, and a plan
-//! renamed is the same plan; one kernel or four give the same outcomes.
+//! renamed is the same plan; one kernel or four give the same outcomes. A
+//! run keeps only its window while it runs unless a `ledger` step reads it
+//! afterwards, `--history` says otherwise, or a tuple received behind the
+//! window halts it, and then it is made again whole (ERRATA E-180, E-181).
 
 #![allow(clippy::result_large_err)]
 
 use abt_kernel::data::synthetic_daily;
 use abt_query::data::Data;
-use abt_query::kernel::{Kernel, Program};
+use abt_query::kernel::{History, Kernel, Program};
 use abt_query::plan::exec::{execute, Endpoints, Execution, Kind, Options};
 use abt_query::plan::{self, Plan};
 use abt_tests as common;
@@ -43,6 +46,114 @@ fn run(p: &Plan, prog: &Program, data: &Data, kernels: &[Kernel], reveal: Option
 
 fn json<T: serde::Serialize>(x: &T) -> String {
     serde_json::to_string(x).unwrap()
+}
+
+/// A plan executed over services of its own holding `ds`, its runs keeping
+/// the history `history` says (`None`: what the plan reads of each).
+fn executed(p: &Plan, src: &str, ds: &abt_kernel::kernel::Dataset, history: Option<History>) -> (Data, Result<Execution, String>) {
+    let (data, kernels) = services(&common::program(src, &p.name), ds, 1);
+    let opts = Options { history, ..Options::default() };
+    let ex = execute(p, &program(src, &p.name), &Endpoints { data: &data, kernels: &kernels }, &opts).map_err(|e| e.to_string());
+    (data, ex)
+}
+
+/// The stored rows a run of the execution dropped behind its horizon, from
+/// the report it wrote.
+fn rows_dropped(data: &Data, ex: &Execution, step: &str) -> u64 {
+    let o = ex.outcomes.iter().find(|o| o.step == step).unwrap_or_else(|| panic!("no run of step `{}`", step));
+    assert_eq!(o.status, "completed", "{}", step);
+    let run = abt_query::run::Run::read(data, &o.run_id).unwrap();
+    run.report["stats"]["trimmed_rows"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{}: the stats row: {:?}", step, run.report.get("stats")))
+}
+
+/// The history a plan's runs keep (ERRATA E-180): a run a `ledger` step
+/// reads afterwards, by a query of the run the kernel holds, is asked with
+/// its whole history, and every other run with only its window, whose
+/// outputs are all the plan reads. `--history all` keeps every run whole,
+/// with the same outcomes; `--history window` keeps only every run's
+/// window, and the ledger step's query is then refused with the reason.
+#[test]
+fn a_run_a_ledger_step_reads_keeps_its_history_and_every_other_run_only_its_window() {
+    let src = momentum_with("kept", FRICTIONLESS);
+    let ds = synthetic_daily(&["AAA", "BBB", "CCC", "DDD"], (2022, 1, 3), 600, 5);
+    let p = study(
+        "study kept { program kept\n steps { run main\n run other at { n = 1 }\n ledger rows: momentum of main into momentum_rows } }",
+        "kept",
+    );
+    let (data, ex) = executed(&p, &src, &ds, None);
+    let ex = ex.unwrap();
+    assert_eq!(rows_dropped(&data, &ex, "main"), 0, "the run the ledger step reads keeps its history");
+    assert!(rows_dropped(&data, &ex, "other") > 0, "a run nothing queries afterwards keeps only its window");
+    assert_eq!(ex.ledgers.len(), 1);
+    let ledger = abt_query::relation::read(&data, &ex.ledgers[0].1).unwrap().expect("the ledger the step wrote");
+    assert!(ledger.num_rows() > 500, "{} rows of the ledger", ledger.num_rows());
+
+    let (data_all, all) = executed(&p, &src, &ds, Some(History::All));
+    let all = all.unwrap();
+    assert_eq!((rows_dropped(&data_all, &all, "main"), rows_dropped(&data_all, &all, "other")), (0, 0));
+    assert_eq!(json(&all.outcomes), json(&ex.outcomes), "the outcomes do not follow the history the runs keep");
+    assert_eq!(abt_query::relation::read(&data_all, &all.ledgers[0].1).unwrap().unwrap().num_rows(), ledger.num_rows());
+
+    let (_, window) = executed(&p, &src, &ds, Some(History::Window));
+    let refused = window.map(|_| ()).expect_err("a ledger step over a run that keeps only its window");
+    assert!(refused.contains("keeps only its window") && refused.contains("history `all`"), "{}", refused);
+}
+
+/// A run that keeps only its window halts when a tuple is received so long
+/// after its bar that the run no longer holds what the bar read (ERRATA
+/// E-181). The plan did not ask for the window: the run is made again with
+/// its whole history, under the same id, and the outcome is the one of the
+/// plan executed with `--history all`, with a warning that says what
+/// happened. Under `--history window` the run stays halted, with the
+/// reason.
+#[test]
+fn a_run_halted_by_a_tuple_received_behind_its_window_is_made_again_with_its_whole_history() {
+    let src = momentum_with("belated", FRICTIONLESS);
+    let mut ds = synthetic_daily(&["AAA", "BBB", "CCC", "DDD"], (2022, 1, 3), 600, 5);
+    // One close of the market's 400th day, received 45 days after it.
+    let mut days: Vec<i64> = ds.facts["close"].iter().filter_map(|tu| tu[1].as_time()).collect();
+    days.sort_unstable();
+    days.dedup();
+    let closes = std::mem::take(ds.facts.get_mut("close").unwrap());
+    let mut late = 0;
+    for tu in closes {
+        if late == 0 && tu[1].as_time() == Some(days[400]) {
+            ds.add_available("close", tu, days[400] + 45 * 86_400_000_000_000);
+            late += 1;
+        } else {
+            ds.add("close", tu);
+        }
+    }
+    assert_eq!(late, 1);
+    let p = study("study belated { program belated\n steps { run main } }", "belated");
+    let (data, ex) = executed(&p, &src, &ds, None);
+    let ex = ex.unwrap();
+    let o = &ex.outcomes[0];
+    assert_eq!(o.status, "completed");
+    assert_eq!(rows_dropped(&data, &ex, "main"), 0, "the run was made again with its whole history");
+    let said: Vec<&str> = o.warnings.iter().map(|w| w.message.as_str()).filter(|m| m.contains("made again with its whole history")).collect();
+    assert!(said.len() == 1 && said[0].contains(abt_wire::LATE_BEHIND_WINDOW), "{:?}", o.warnings);
+
+    let (_, all) = executed(&p, &src, &ds, Some(History::All));
+    let all = all.unwrap();
+    let a = &all.outcomes[0];
+    assert!(a.warnings.iter().all(|w| !w.message.contains("made again")), "{:?}", a.warnings);
+    assert_eq!((&o.run_id, &o.binding), (&a.run_id, &a.binding));
+    assert_eq!((json(&o.returns), json(&o.trading), json(&o.trades)), (json(&a.returns), json(&a.trading), json(&a.trades)));
+    assert_eq!(
+        o.curve.iter().map(|(t, v)| (*t, v.to_bits())).collect::<Vec<_>>(),
+        a.curve.iter().map(|(t, v)| (*t, v.to_bits())).collect::<Vec<_>>()
+    );
+    assert!(o.curve.len() > 500, "{} bars of the curve", o.curve.len());
+
+    let (_, window) = executed(&p, &src, &ds, Some(History::Window));
+    let halted = match window {
+        Ok(ex) => ex.outcomes[0].status.clone(),
+        Err(e) => e,
+    };
+    assert!(halted.contains(abt_wire::LATE_BEHIND_WINDOW) && halted.contains("--history all"), "{}", halted);
 }
 
 #[test]

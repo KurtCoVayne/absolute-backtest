@@ -3030,7 +3030,9 @@ batch driver agree on every corpus program. Each bless since:
   itself and not serialised, the kernel service builds a run's
   configuration without it and `KernelRequest` has no field for it, so a
   run made by `abt plan run` keeps its whole history; change (a) under
-  package 7 of `docs/handoff/roadmap.md`):
+  package 7 of `docs/handoff/roadmap.md`, built by E-180: a run request
+  carries `history` since protocol 1.4 and a plan's runs keep only
+  their window unless a `ledger` step reads them):
   every stored block keyed before the oldest bar any reader reaches from
   the barrier is dropped -- the memo's horizon, each `rows` window's count
   plus the slack a cold group walks back (`ROWS_SLACK + 3` bars of its
@@ -3301,8 +3303,12 @@ batch driver agree on every corpus program. Each bless since:
   name has a row at every bar. To do with package 5 of
   `docs/handoff/roadmap.md`, with a retention case of a name absent for
   longer than the horizon and the count of such names in the lake.
+  Since E-180 a plan's runs are trimmed too, and a run counts these
+  reads (`KernelStats::horizon_reads`, and `horizon_misses` for those
+  answered with nothing).
 - **E-135 (K-7.2, K-4.4, E-126; the memo cleared in mid-run under
-  trimming) -- open, found by reading (Nov 25), not reproduced.**
+  trimming) -- found by reading (Nov 25); closed by E-180 and E-181
+  (Nov 28).**
   `Fold::restore` (a resumed run) and `Kernel::invalidate_from` (a late
   tuple) clear the memo. The trimmed-read path of E-126 takes the
   memo's oldest bucket as the sign that rows were dropped, and after a
@@ -3316,7 +3322,11 @@ batch driver agree on every corpus program. Each bless since:
   eviction's cutoff kept on the kernel and in the checkpoint with the
   kept tuples, and read in place of the oldest bucket; it belongs with
   change (a) of package 7, which puts the horizon on the plan path,
-  where runs are resumed.
+  where runs are resumed. Closed: a late tuple no longer clears a
+  trimmed run's memo and the cutoffs are the kernel's own (E-181); no
+  run that is trimmed writes a checkpoint or resumes from one, on
+  `abt run` or through the service (E-180), so the cutoff and the kept
+  tuples did not have to enter the checkpoint.
 - **E-136 (ST-8.3, E-90; the replay keeps the earliest row of a label
   where the append kept the latest) -- open, found by reading (Nov 25),
   not reproduced.** One appended batch holding two rows of an
@@ -3777,7 +3787,8 @@ batch driver agree on every corpus program. Each bless since:
   guard (the book would trade in 1990 and enter 1991 holding drifted
   weights where the canon buys at 1 / N). E-135's fix, the eviction's
   cutoff read in place of the memo's oldest bucket, is the cure for (1)
-  and makes the guard redundant, not wrong. MW14's golden market
+  and makes the guard redundant, not wrong (built by E-181,
+  `Kernel::behind_horizon`). MW14's golden market
   (2022-2023) is after `first_trade` and its synthetic `SPXTR_W` and
   `SPXTR_W_MA52` give the gate `rows[52]` gave, so the golden run's
   decisions do not move by this. `tests/mw14_parity.rs::
@@ -5322,6 +5333,185 @@ batch driver agree on every corpus program. Each bless since:
   twelve days, and a clock on it decides at ES's closes); falsified:
   `scripts/mutations/e-178-calendar-by-name.patch`,
   `e-178-report-by-name.patch`.
+- **E-180 (P-3.1, P-7, 06-performance 3.1, E-126, E-133, E-134, E-135;
+  protocol 1.4, and the retention horizon on the plan path).** E-126
+  bounded what a run's kernel holds for `abt run` alone: the kernel
+  service built a run's configuration without the switch and
+  `KernelRequest` had no field for it, so a run made by `abt plan run`,
+  which is every backtest of the pipeline, held its whole history
+  (`docs/handoff/roadmap.md`, package 7, change (a)). [D] Protocol 1.4:
+  a `run` request gains `history` (`window` or `all`; absent is `all`,
+  so the run a 1.3 caller asks for is the run it was), `threads` and
+  `evaluator`. An added field is left out of the canonical form while
+  absent (`canonical::ADDED`, as E-155's), so a 1.3 request keeps its
+  canonical bytes. `threads` and `evaluator` are carried and **not
+  read**: the service makes every run as it did, and reading them waits
+  for a measurement (a later change). Another word in `history` is
+  refused. [D] The service keeps only the window
+  (`ExecConfig::trim_stores`, `KernelService::config`) when the request
+  says `window`, the run is a replay (`mode` absent or `replay-sim`) and
+  it neither writes checkpoints at an interval (`checkpoint_every`) nor
+  resumes from one (`from_checkpoint`): a checkpoint carries neither the
+  horizon nor what the eviction kept behind it (E-135), and a live run
+  is read while it runs. Such a request is not refused; the run keeps
+  its whole history, and its last frame says which it kept (the
+  report's `history`, with `rows_held`, `rows_dropped`, `late_tuples`).
+  For the same reason `abt run` no longer trims under
+  `--checkpoint-every` or `--resume` (`cli.rs`), which closes E-135's
+  resumed case: no run that is trimmed is resumed. [D] A run that keeps
+  only its window answers `show`, which reads the program, and refuses
+  every other query (`?`, `why`, `why not`, `trace`, `coverage`,
+  `ledger ... into`) and `control checkpoint`, with `refused` and the
+  reason (`service.rs`, `reads_history`, `window_only`): a query at an
+  old bar derives from the stores (E-126) and would be answered from
+  rows the horizon dropped. Rejected: answering where the bars asked are
+  still held (the answer would follow the moment it is asked at). [D]
+  The plan executor asks each run for what the plan reads of it
+  (`plan/exec.rs`, `run_one`): `all` for the runs of a step a `ledger`
+  step reads, the one step that queries the run the kernel holds
+  (`held`); `window` for every other, whose stored outputs are all that
+  tests, metrics, claims, reveals and activations read. `abt plan run
+  --history window|all` and `abt plan reveal --history window|all`
+  (`exec::Options::history`; the linked front passes them through) ask
+  one history of every run; under `--history window` a `ledger` step's
+  query is refused with the reason above. `abt kernel run --history`
+  sets the request's field. [D] The history is no part of a run's id
+  (the switch is not serialised, E-126), so the same run is made again
+  another way into the store that holds it: a `ledger` step added to a
+  plan, E-181's halt. The relations held to "a row already there must
+  be the same row" (`outputs::GROWING`) are the same rows whichever
+  history, thread count or evaluator wrote them first; among the
+  replaced relations only counts follow the way the run was made (the
+  report's `stats` row, the calls and tuples of `coverage` and `plans`).
+  No counter had to leave a stored row as E-165's did.
+  [D] **What a program sees.** A plan's runs are now exposed to E-134
+  as `abt run` has been since E-126: with the stores trimmed, a read of
+  a derived relation for an entity whose last row is behind the horizon
+  is answered from what the eviction kept, which is nothing for a
+  relation that is not temporally recursive. E-134 is not fixed here. A
+  run counts those reads: `KernelStats::horizon_reads`, the
+  entity-bound reads of a derived relation at a bar behind the horizon
+  (`Kernel::call`, the rows walk's anchor), and `horizon_misses`, those
+  answered with nothing. Zero misses: the run met no case of E-134. A
+  miss is not a difference (the entity may hold no tuple at that bar in
+  the whole history either); a run with misses is to be held against
+  the same run with `--history all`. The two are in the report's
+  `stats` row (replaced at each writing, held to no earlier one), in
+  the last frame's report and on `abt run --timing`. Open, found by
+  reading (Nov 28), not reproduced, and older than this change: the
+  horizon is the longest single lookback of any rule (`Kernel::build`,
+  `memo_horizon`), not the longest chain of them. A relation with a
+  calendar window or lag of its own that is first demanded at an
+  earlier bar (read only through another rule's lag, never at its own
+  bar) is derived there from stores cut at the later bar's horizon
+  less a week, silently, where the whole history holds the rows; a
+  `rows` window is fed forward bar by bar and is not concerned.
+  `tests/retention.rs` holds every corpus program and both books equal
+  to their whole runs, so none of them shows it on the synthetic
+  markets; no test reads that way. The remedy is the horizon as the
+  longest chain, or a count of the stored reads that start before the
+  trim's cutoff, and has no erratum number yet. Not built here (the next
+  change): a run that stops reading at its window's last bar, a trim
+  before the window opens, the stream's lower bound.
+  `abt-wire/tests/schema.rs::a_1_3_run_request_keeps_its_canonical_bytes_and_1_4_adds_its_history_threads_and_evaluator`;
+  `abt-tests/tests/retention.rs::a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_on_every_corpus_program_and_both_books`
+  (through a kernel service, from the first bar and from the middle of
+  the market: every output relation but the counts above),
+  `::mw14_made_by_a_plan_over_a_market_longer_than_its_horizon_keeps_only_its_window_and_writes_the_whole_runs_rows`,
+  `::r8l_over_a_market_longer_than_its_horizon_is_trimmed_and_equal_in_process_and_made_by_a_plan`;
+  `outputs.rs::a_run_made_again_with_another_history_or_thread_count_writes_into_the_same_store`;
+  `kernel_service.rs::a_run_that_keeps_only_its_window_is_the_same_run_and_refuses_what_reads_its_history`,
+  `::a_live_run_that_keeps_only_its_window_refuses_a_query_of_its_history_and_a_checkpoint`;
+  `plan_exec.rs::a_run_a_ledger_step_reads_keeps_its_history_and_every_other_run_only_its_window`;
+  `abt/tests/plan_cli.rs::plan_run_takes_the_history_its_runs_keep`;
+  `service_memory.rs::what_a_run_that_keeps_only_its_window_holds_does_not_grow_with_the_market`
+  (a market twice as long: the whole run holds twice the rows, the
+  window run what it held over the shorter one). Falsified:
+  `scripts/mutations/e-180-read-run-window.patch`,
+  `e-180-window-answers.patch`.
+- **E-181 (K-7.2, K-4.4, E-126, E-135, E-146; a tuple received late by
+  a run that keeps only its window).** A tuple keyed at a bar already
+  decided is late (`Fold::step_inner`), and `Kernel::invalidate_from`
+  cleared the memo: a run that holds every row derives again whatever
+  it is asked. Under trimming (E-135) the clear lost two things the
+  run cannot make again, the results of bars whose rows are dropped and
+  the latest tuples the eviction kept, and it moved the sign the
+  trimmed read path took for "rows were dropped", the memo's oldest
+  bucket, to the first bar memoised since: an entity-bound read before
+  it was answered with nothing though the stores held its rows. The
+  brief of this change proposed keeping the kept tuples across the
+  clear and extending the recursive relations bar by bar; that leaves
+  every non-recursive result between the horizon and the tuple's bar
+  lost with its rows. [D] The kernel knows where its history ends by
+  its own cutoffs, not by what the memo holds: `evict_cutoff` (the
+  eviction's last) and `trim_cutoff` (the stores' last, once a row was
+  dropped). `Kernel::behind_horizon(t)`, "trimmed, a row was dropped,
+  and `t` is before the eviction's cutoff", replaces "before the memo's
+  oldest bucket" in `Kernel::call`, the rows walk's anchor
+  (`anchor_holds`) and the column plans (`columns_at`); the workers
+  carry the cutoffs (`parallel::sync_worker`). While the stores hold
+  every row nothing is behind anything, so a run that starts in the
+  middle of its data reads the rows before its first decision bar and
+  is warm there (the cure E-146 names for its case (1); MW14's guard
+  stands, redundant). [D] On a late tuple at bar `k` a run that keeps
+  its history does what it did. A trimmed run keeps what it derived
+  before `k` (it read nothing at `k`) and what the eviction kept; it
+  drops the results keyed at `k` or after (`Memo::drop_from`, the
+  blocks beside them) and cuts back to `k` the as-of shortcuts, the
+  memoised halts and stuck instances, the window caches with the bars
+  their anchors hold at, and each rows window group
+  (`Kernel::forget_from`, `RowsState::forget_from`, on the workers
+  too). At the next decision barrier, before the bar is filled or
+  decided, and before the run ends (`Fold::settle_late`), it derives
+  the dropped results again in the order of their bars
+  (`Kernel::rederive_late`): each is the function of the stored rows
+  it was, now with the tuple, which is what the whole run derives when
+  next asked, and deriving them in order keeps for the eviction what
+  it kept the first time. The observed relations' rows of the bars
+  from `k` on are read again (`outputs::observe_again`): the whole run
+  reads its ledgers once it has ended, with the tuple. Nothing derives
+  between two barriers but a query, and a window run answers none
+  (E-180). [D] The run can do this only while it holds what a bar at
+  `k` reads (`Kernel::recomputable`): `k` is not before the eviction's
+  cutoff; once rows were dropped, the stored rows reach the memo's
+  horizon back from `k` and `k`'s decision bucket, the derived results
+  reach the lookback back from `k`, and no more than `LATE_ROWS_BARS`
+  (12: a group keeps `ROWS_SLACK` anchored bars beyond its window)
+  bars of a calendar read by a `rows` window follow `k`. Otherwise the
+  run halts: "a tuple at K was received behind the window the run
+  keeps: ... make it with its whole history (`--history all`)"
+  (`abt_wire::LATE_BEHIND_WINDOW`). It does not go on over results it
+  cannot derive again. The plan executor reads those words in the
+  run's status and, when the window was its own choice and not
+  `--history window`, makes the run again with its whole history under
+  the same id, with a warning on the step's outcome; the rows the
+  halted run wrote are the whole run's first rows (E-180). A tuple
+  late by a few bars is derived again in place; one late by more than
+  about the horizon less the program's lookback costs the run made
+  twice. [D] Found with the test: after a late tuple the whole run
+  forgot every bar a `rows` window's anchor holds at
+  (`rows_anchor.clear()`) and kept the bars it had solved before the
+  tuple's, so a bar before `k` whose anchor holds and whose conjunction
+  does not stopped counting among a window's rows on the general path
+  (`rows_window`) while its cached, empty solution stood: the same run
+  with `window_cache` off counted it. The anchors are now cut back to
+  `k` like the caches. This moves a whole-history run's results where
+  it received a tuple late under such a window. E-135 is closed by
+  this and E-180.
+  `abt-tests/tests/retention.rs::a_trimmed_run_that_receives_tuples_late_writes_what_the_whole_run_receiving_them_writes`
+  (a book reading closes through a running `rows` window, a `prior_rows`
+  window under a test, a calendar month, the previous row and a latch,
+  under a daily and a weekly clock, running sums and two passes; closes
+  of three names three days late through the market; the trimmed run
+  under both evaluators, alone and on four workers, against the whole
+  run, itself the same with and without its window caches and under the
+  block evaluator: every output relation, the four ledgers among them),
+  `::a_trimmed_run_halts_on_a_tuple_received_behind_its_window_and_the_whole_run_is_made_into_the_same_store`
+  (a close 45 days late); `plan_exec.rs::a_run_halted_by_a_tuple_received_behind_its_window_is_made_again_with_its_whole_history`;
+  the retention tests of E-180 from the middle of the market
+  (`behind_horizon`). Falsified:
+  `scripts/mutations/e-181-late-results-kept.patch`,
+  `e-181-anchors-forgotten.patch`, `e-181-behind-window-goes-on.patch`.
 - **E-98 (D-2.3, D-7.7; the GICS levels below the sector).** The Norgate
   adapter emitted only level 1 of `classification/classification_full`
   (the sector), while the lake holds the four GICS levels of its snapshot.

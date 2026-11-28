@@ -147,12 +147,12 @@ Every form carries `View { versions | binding, as_of_seq }` and `ReceiptFilter`.
 | `check` | `sources: [(path, text)]`, `strategy`, `catalog: [RelationSchema]` | `{ diagnostics, program_hash?, normal_form?, degrees_of_freedom }` |
 | `contract` | as `check` | `{ clauses: [ContractClause] }` |
 | `show` | as `check`, `what` | text and tables (V-8.4) |
-| `run` | `sources`, `strategy`, `point`, `mode`, `deployment?`, `window?`, `embargo_mask?`, `to_seq?`, `from_checkpoint?`, `observe: [name]`, `checkpoint_every?`, `memory_budget?`, `plan_step?` (π) | `{ run_id }` then progress frames `{ barrier, seq, decisions, lag }` every N barriers and a final `{ status, report }` |
+| `run` | `sources`, `strategy`, `point`, `mode`, `deployment?`, `window?`, `embargo_mask?`, `to_seq?`, `from_checkpoint?`, `observe: [name]`, `checkpoint_every?`, `memory_budget?`, `plan_step?` (π), `history?`, `threads?`, `evaluator?` (1.4) | `{ run_id }` then progress frames `{ barrier, seq, decisions, lag }` every N barriers and a final `{ status, report }` |
 | `query` | `run_id`, `text` | a table, or `error { refused }` with the checker's diagnostic |
 | `control` | `run_id`, `halt | flatten | checkpoint` | `{ ack }` |
 | `status` | `run_id?` | the run's state, its barrier, its lag |
 
-A `run` with `to_seq` is the truncation G5 and Q-2.3 use; `embargo_mask` is the block hold-out's mask the kernel applies to ledgers (Q-2.3); `from_checkpoint` names a cache key (K-4.7).
+A `run` with `to_seq` is the truncation G5 and Q-2.3 use; `embargo_mask` is the block hold-out's mask the kernel applies to ledgers (Q-2.3); `from_checkpoint` names a cache key (K-4.7). `history` (protocol 1.4, ERRATA E-180) is `window` or `all`, absent meaning `all`: a replay asked `window` that neither writes checkpoints nor resumes drops the rows and results behind its retention horizon as it goes, and afterwards answers no `query` but `show` and no `control checkpoint` (`error { refused }` with the reason); it halts on a tuple received too long after its bar to be derived again from what it holds, in words the query layer reads to make the run again with `all` (E-181). `threads` and `evaluator` are carried and not read yet.
 
 ### 3.5 Query service (`abt-query`)
 

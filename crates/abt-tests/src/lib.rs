@@ -275,6 +275,136 @@ pub fn client(prog: &Program, ds: &Dataset) -> abt_kernel::kernel::DataClient {
     abt_kernel::kernel::connect_dataset(ds, prog).expect("an in-process data service")
 }
 
+/// A run's outputs as a store holds them: every relation `kernel.<run>.*`
+/// by its name after the run's, in the names' order, its rows as text (a
+/// time as its nanoseconds) and sorted: a relation is the set of its rows,
+/// and a store returns them by its labels in the order it met them, which
+/// is not another store's.
+pub type RunRows = Vec<(String, Vec<Vec<String>>)>;
+
+/// The outputs of `run` in the store `client` reaches.
+pub fn run_rows(client: &abt_kernel::kernel::DataClient, run: &str) -> RunRows {
+    use abt_wire::generated::abt::wire::{QueryForm, Scan, View};
+    use arrow::array::{Array, AsArray};
+    use arrow::datatypes::DataType;
+    let prefix = format!("kernel.{}.", run);
+    let mut names: Vec<String> = client
+        .schemas(Some("kernel"))
+        .expect("the store's schemas")
+        .into_iter()
+        .map(|s| s.name)
+        .filter(|n| n.starts_with(&prefix))
+        .collect();
+    names.sort();
+    names
+        .into_iter()
+        .map(|name| {
+            let view = View {
+                versions: None,
+                binding: None,
+                as_of_seq: None,
+            };
+            let form = QueryForm::Scan(Box::new(Scan {
+                relation: name.clone(),
+                t0: i64::MIN,
+                t1: i64::MAX,
+                predicate: None,
+                columns: None,
+            }));
+            let batches = client.query(&view, form).unwrap_or_else(|e| panic!("{}: {}", name, e));
+            let mut rows = Vec::new();
+            for b in &batches {
+                // A time as its nanoseconds: the cast to text needs a time zone database.
+                let cols: Vec<_> = b
+                    .columns()
+                    .iter()
+                    .map(|c| {
+                        let c = if matches!(c.data_type(), DataType::Timestamp(..)) {
+                            arrow::compute::cast(c, &DataType::Int64).unwrap()
+                        } else {
+                            c.clone()
+                        };
+                        arrow::compute::cast(&c, &DataType::Utf8).unwrap()
+                    })
+                    .collect();
+                for i in 0..b.num_rows() {
+                    rows.push(
+                        cols.iter()
+                            .map(|c| {
+                                let s = c.as_string::<i32>();
+                                if s.is_null(i) {
+                                    "null".to_string()
+                                } else {
+                                    s.value(i).to_string()
+                                }
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            rows.sort();
+            (name[prefix.len()..].to_string(), rows)
+        })
+        .collect()
+}
+
+/// Two makings of one run hold the same outputs: the same relations with
+/// the same rows, but for the counts that follow the way a run is made and
+/// that no reader of a run holds it to (ERRATA E-133, E-180): the report's
+/// `stats` row, and the calls and tuples `coverage` and `plans` count. The
+/// first difference otherwise is the panic's message.
+pub fn assert_same_run_rows(what: &str, a: &RunRows, b: &RunRows) {
+    assert_eq!(
+        a.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+        b.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+        "{}: the relations written",
+        what
+    );
+    for ((name, x), (_, y)) in a.iter().zip(b) {
+        if x == y {
+            continue;
+        }
+        match name.as_str() {
+            "report" => {
+                assert_eq!(x.len(), y.len(), "{}: the report's rows", what);
+                for (r, s) in x.iter().zip(y) {
+                    assert!(r == s || r.iter().any(|v| v == "stats"), "{}: the report differs outside its stats:\n  {:?}\n  {:?}", what, r, s);
+                }
+            }
+            "coverage" | "plans" => {
+                assert_eq!(x.len(), y.len(), "{}: the rows of `{}`", what, name);
+                assert!(x.iter().zip(y).all(|(r, s)| r[0] == s[0]), "{}: `{}` lists other relations", what, name);
+            }
+            _ => {
+                // The first row that differs, by its columns that do (a
+                // row of `binding` carries the program's text).
+                let i = (0..x.len().min(y.len())).find(|&i| x[i] != y[i]);
+                let cut = |v: &String| v.chars().take(300).collect::<String>();
+                let columns: Vec<String> = i
+                    .map(|i| {
+                        x[i].iter()
+                            .zip(&y[i])
+                            .enumerate()
+                            .filter(|(_, (a, b))| a != b)
+                            .map(|(c, (a, b))| format!("column {}: {} | {}", c, cut(a), cut(b)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                panic!(
+                    "{}: `{}` differs ({} rows against {}), first at row {:?} ({:?}):\n  {}",
+                    what,
+                    name,
+                    x.len(),
+                    y.len(),
+                    i,
+                    i.map(|i| x[i].iter().take(3).map(cut).collect::<Vec<_>>()),
+                    columns.join("\n  ")
+                );
+            }
+        }
+    }
+}
+
 /// A run over a dataset: the fold over the stream of a data service holding
 /// it.
 pub fn run(prog: &Program, ds: &Dataset, cfg: abt_kernel::kernel::ExecConfig) -> Result<abt_kernel::kernel::RunResult, abt_kernel::kernel::RunError> {
@@ -448,8 +578,16 @@ pub fn plan_program(src: &str, name: &str) -> abt_query::kernel::Program {
 /// A data service holding the market and `n` kernel services reaching it,
 /// in this process; the query layer's clients of them.
 pub fn plan_services(prog: &Program, ds: &Dataset, n: usize) -> (abt_query::data::Data, Vec<abt_query::kernel::Kernel>) {
+    let (data, kernels, _) = plan_services_over(prog, ds, n);
+    (data, kernels)
+}
+
+/// `plan_services`, and a kernel's client of the same data service: what a
+/// run wrote there is read through it (`run_rows`).
+pub fn plan_services_over(prog: &Program, ds: &Dataset, n: usize) -> (abt_query::data::Data, Vec<abt_query::kernel::Kernel>, abt_kernel::kernel::DataClient) {
     let svc = abt::serve_dataset(ds, prog).unwrap();
     let data = abt_query::data::Data::connect(abt::connect_data(&svc).unwrap()).unwrap();
+    let store = abt_kernel::kernel::DataClient::connect(abt::connect_data(&svc).unwrap()).unwrap();
     let kernels = (0..n)
         .map(|_| {
             let s = svc.clone();
@@ -459,5 +597,5 @@ pub fn plan_services(prog: &Program, ds: &Dataset, n: usize) -> (abt_query::data
             abt_query::kernel::Kernel::connect(abt::connect_kernel(&k).unwrap()).unwrap()
         })
         .collect();
-    (data, kernels)
+    (data, kernels, store)
 }

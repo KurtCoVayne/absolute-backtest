@@ -74,9 +74,9 @@ pub enum Omitted {
     True,
 }
 
-/// The fields protocol 1.3 added, by table, and the value at which each is
-/// left out of the canonical form (ERRATA E-155).
-pub const ADDED: [(&str, &str, Omitted); 9] = [
+/// The fields protocols 1.3 (ERRATA E-155) and 1.4 (ERRATA E-180) added, by
+/// table, and the value at which each is left out of the canonical form.
+pub const ADDED: [(&str, &str, Omitted); 12] = [
     ("AggregateRequest", "factor", Omitted::Absent),
     ("AggregateRequest", "entities", Omitted::Absent),
     ("AggregateCall", "answer", Omitted::True),
@@ -86,6 +86,9 @@ pub const ADDED: [(&str, &str, Omitted); 9] = [
     ("AggregateResponse", "inexact_rows", Omitted::Absent),
     ("StreamSpec", "from", Omitted::Absent),
     ("StreamSpec", "whole", Omitted::Absent),
+    ("KernelRequest", "history", Omitted::Absent),
+    ("KernelRequest", "threads", Omitted::Absent),
+    ("KernelRequest", "evaluator", Omitted::Absent),
 ];
 
 /// Whether member `field` of table `table` holding `v` is left out.

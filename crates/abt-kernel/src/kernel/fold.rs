@@ -510,7 +510,7 @@ impl<'p, 'e> Fold<'p, 'e> {
                 };
                 self.kernel.insert_fact(rel, tuple, r)?;
                 if late {
-                    self.kernel.invalidate_from(key);
+                    self.kernel.invalidate_from(key)?;
                     // Its place in the stream without the delivered answers,
                     // as a run that reads its answers as tables numbers it:
                     // their rows are merged among the others by receipt, and
@@ -554,6 +554,7 @@ impl<'p, 'e> Fold<'p, 'e> {
             return Ok(());
         }
         let arrived = std::time::Instant::now();
+        self.settle_late()?;
         let started = arrived;
         if self.decided_once {
             self.exec.fill(&mut self.kernel, label, &mut self.result)?;
@@ -692,6 +693,26 @@ impl<'p, 'e> Fold<'p, 'e> {
 
     /// The stream ended: close every open bucket (finer first) and let the
     /// executor finish. Returns the run and the kernel (for `explain`).
+    /// With the stores trimmed, what the tuples received late since the
+    /// last decision barrier dropped, derived again in the order of the
+    /// bars before anything reads it (`Kernel::rederive_late`), and the
+    /// observed relations' rows of the bars from the earliest such tuple's
+    /// on read again: the run that keeps its history reads every bar's
+    /// rows once it has ended, with the tuple (E-181). At a decision
+    /// barrier before the bar is filled and decided, and before the run
+    /// ends.
+    pub(crate) fn settle_late(&mut self) -> Result<(), RunError> {
+        let Some(from) = self.kernel.rederive_late() else { return Ok(()) };
+        // The bars observed are the bars the executor recorded.
+        if let (Some(acc), true) = (&mut self.ledger_acc, self.result.bars.last().copied() == self.last_bar) {
+            let started = std::time::Instant::now();
+            let prog = self.kernel.prog;
+            super::outputs::observe_again(prog, &mut self.kernel, &self.result.bars, from, acc)?;
+            self.kernel.stats.observe_secs += started.elapsed().as_secs_f64();
+        }
+        Ok(())
+    }
+
     pub fn finish(mut self) -> Result<(RunResult, Kernel<'p>), RunError> {
         if self.halted {
             return Err(RunError::Internal("the fold halted on an earlier event".into()));
@@ -699,6 +720,7 @@ impl<'p, 'e> Fold<'p, 'e> {
         if !self.decided_once {
             return Err(RunError::NoBars);
         }
+        self.settle_late()?;
         self.exec.finish(&mut self.kernel, &mut self.result);
         if let Some(lag) = &self.live {
             if lag.bars > 0 && lag.late as f64 > lag.live.fraction * lag.bars as f64 {

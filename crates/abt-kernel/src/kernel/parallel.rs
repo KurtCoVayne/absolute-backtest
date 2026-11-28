@@ -286,6 +286,11 @@ impl<'p> Kernel<'p> {
         w.received_r = self.received_r;
         w.pushed_read_r = self.pushed_read_r;
         w.as_of = self.as_of;
+        // Where the run's history ends (`Kernel::behind_horizon`): a worker
+        // answers a read behind it as this kernel does.
+        w.evict_cutoff = self.evict_cutoff;
+        w.trim_cutoff = self.trim_cutoff;
+        w.horizon_floor = self.horizon_floor;
         if w.domains != self.domains {
             w.domains = self.domains.clone();
             w.domain_vecs.clear();
@@ -364,6 +369,8 @@ impl super::KernelStats {
         self.window_backward += o.window_backward;
         self.pushed_answers += o.pushed_answers;
         self.prefetch_skipped += o.prefetch_skipped;
+        self.horizon_reads += o.horizon_reads;
+        self.horizon_misses += o.horizon_misses;
         self.parallel_secs += o.parallel_secs;
     }
 }

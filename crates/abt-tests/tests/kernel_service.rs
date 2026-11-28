@@ -4,7 +4,9 @@
 //! between barriers while it runs (K-7.3) and over its final state after;
 //! `status` and `control`; checkpoints through the data layer, and a run
 //! resumed from one by its key (K-4.7); a `live-broker` run over the mock
-//! broker, flattened and halted by `control` (K-6.5).
+//! broker, flattened and halted by `control` (K-6.5). A run asked to keep
+//! only its window (a run request's `history`, protocol 1.4, ERRATA E-180)
+//! is the same run, and refuses what reads its history, saying why.
 
 #![allow(clippy::result_large_err)]
 
@@ -73,6 +75,9 @@ fn request(op: KernelOp) -> KernelRequest {
         mode: None,
         session: None,
         deployment: None,
+        history: None,
+        threads: None,
+        evaluator: None,
     }
 }
 
@@ -224,6 +229,105 @@ fn a_live_run_answers_between_barriers_and_halts_on_request() {
     r.run_id = Some(run_id);
     let (m, _) = ask(&c, r).unwrap();
     assert!(m.status.is_some_and(|s| s.starts_with("halted(")));
+}
+
+/// A run asked to keep only its window (`history: window`, ERRATA E-180) is
+/// the run that keeps its history: the same id, the same decisions and the
+/// same cash to the bit. It refuses every query that reads its history (a
+/// `?`, a trace, a ledger written afterwards), saying that it keeps only
+/// its window and how to ask for the whole, and answers `show`, which reads
+/// the program. Made again with `all`, or with no `history` (a 1.3 peer),
+/// it answers as before. `window` with checkpoints keeps the whole history,
+/// since a checkpoint carries no horizon (E-135); a word that is neither is
+/// refused.
+#[test]
+fn a_run_that_keeps_only_its_window_is_the_same_run_and_refuses_what_reads_its_history() {
+    let (prog, ds) = common::golden_inputs(&common::corpus_dir().join("strategies/sma_crossover.dsl")).unwrap();
+    let local = common::run(&prog, &ds, ExecConfig::from_program(&prog)).unwrap();
+    let c = services(&prog, &ds);
+    let made = |history: Option<&str>, checkpoints: bool| {
+        let mut r = of("sma_crossover", KernelOp::Run);
+        r.history = history.map(str::to_string);
+        if checkpoints {
+            r.checkpoint_every = Some("month".into());
+        }
+        let frames = run(&c, r);
+        let last = frames.last().unwrap();
+        assert_eq!(last.status.as_deref(), Some("completed"), "{:?}: {:?}", history, last.report);
+        assert_eq!(frames[0].run_id.as_deref(), Some(local.run_id.as_str()), "{:?}: the history a run keeps is no part of its id", history);
+        let report: serde_json::Value = serde_json::from_str(last.report.as_deref().unwrap()).unwrap();
+        assert_eq!(report["decisions"], serde_json::json!(local.decisions.len()), "{:?}", history);
+        assert_eq!(report["fills"], serde_json::json!(local.fills.len()), "{:?}", history);
+        assert_eq!(report["final_cash"].as_f64().map(f64::to_bits), Some(local.final_cash.to_bits()), "{:?}", history);
+        report
+    };
+    let run_id = local.run_id.clone();
+    let day = abt_kernel::kernel::time::format_timestamp(local.decisions[0].t);
+    let asked = ["? decide(T, D) at T".to_string(), format!("trace decide at {}", day), "ledger above into above_rows".to_string()];
+
+    let report = made(Some("window"), false);
+    assert_eq!(report["history"], serde_json::json!("window"));
+    assert!(report["rows_dropped"].as_u64().is_some_and(|n| n > 0), "{}", report);
+    for text in &asked {
+        let e = query(&c, &run_id, text).expect_err("a query of the run's history");
+        assert!(e.contains("keeps only its window") && e.contains("history `all`") && e.contains(text.as_str()), "{}: {}", text, e);
+    }
+    let (m, _) = query(&c, &run_id, "show calendars").unwrap();
+    assert!(m.text.is_some_and(|t| t.contains("base")));
+
+    for history in [Some("all"), None] {
+        let report = made(history, false);
+        assert_eq!((&report["history"], &report["rows_dropped"]), (&serde_json::json!("all"), &serde_json::json!(0)), "{:?}", history);
+        let (m, rows) = query(&c, &run_id, &asked[0]).unwrap();
+        assert_eq!(rows, Some(local.decisions.len()), "{:?}: {:?}", history, m.text);
+        let (m, rows) = query(&c, &run_id, &asked[1]).unwrap();
+        assert_eq!(rows, Some(2 * local.symbols.len()), "{:?}: {:?}", history, m.text);
+    }
+
+    // With checkpoints the run keeps its whole history, and says so.
+    let report = made(Some("window"), true);
+    assert_eq!((&report["history"], &report["rows_dropped"]), (&serde_json::json!("all"), &serde_json::json!(0)));
+    let (_, rows) = query(&c, &run_id, &asked[0]).unwrap();
+    assert_eq!(rows, Some(local.decisions.len()));
+
+    let mut r = of("sma_crossover", KernelOp::Run);
+    r.history = Some("recent".into());
+    assert!(ask(&c, r).is_err_and(|e| e.contains("`window` or `all`") && e.contains("recent")));
+}
+
+/// While a run that keeps only its window runs, a query of its history and
+/// a `control checkpoint` are refused with the reason (a checkpoint of
+/// trimmed stores carries neither the horizon nor what the eviction kept,
+/// ERRATA E-135, E-180); `show` is answered and the run halts on request.
+#[test]
+fn a_live_run_that_keeps_only_its_window_refuses_a_query_of_its_history_and_a_checkpoint() {
+    let (prog, _) = common::golden_inputs(&common::corpus_dir().join("strategies/sma_crossover.dsl")).unwrap();
+    let ds = abt_kernel::data::synthetic_for_program(&prog, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2000, 1, 3), 4000, 11);
+    let c = services(&prog, &ds);
+    let mut r = of("sma_crossover", KernelOp::Run);
+    r.progress_every = Some(1);
+    r.history = Some("window".into());
+    let (first, mut reply) = ask(&c, r).unwrap();
+    let run_id = first.run_id.clone().unwrap();
+    assert_eq!(first.status.as_deref(), Some("running"));
+    let e = query(&c, &run_id, "? decide(T, D) at T").expect_err("a query of the run's history");
+    assert!(e.contains("keeps only its window") && e.contains("history `all`"), "{}", e);
+    let mut r = request(KernelOp::Control);
+    r.run_id = Some(run_id.clone());
+    r.what = Some("checkpoint".into());
+    let e = ask(&c, r).map(|_| ()).expect_err("a checkpoint of a run that keeps only its window");
+    assert!(e.contains("keeps only its window") && e.contains("checkpoint"), "{}", e);
+    let (m, _) = query(&c, &run_id, "show calendars").unwrap();
+    assert!(m.text.is_some_and(|t| t.contains("base")));
+    let mut r = request(KernelOp::Control);
+    r.run_id = Some(run_id.clone());
+    r.what = Some("halt".into());
+    ask(&c, r).unwrap();
+    let mut last = next(&mut reply).unwrap();
+    while last.status.as_deref() == Some("running") {
+        last = next(&mut reply).unwrap();
+    }
+    assert!(last.status.as_deref().is_some_and(|s| s.starts_with("halted(") && s.contains("control")), "{:?}", last.status);
 }
 
 /// The checkpoint keys among a run's frames.

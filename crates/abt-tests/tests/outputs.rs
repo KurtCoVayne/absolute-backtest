@@ -500,3 +500,115 @@ fn a_run_writes_its_outputs_at_every_checkpoint() {
         assert_eq!(plain(&scan(&client, &name)), plain(&scan(&other, &name)), "{}", rel);
     }
 }
+
+/// A run's id names its program, its configuration and its binding, not the
+/// way the run was made: the history it keeps while it runs, its worker
+/// threads and its evaluator are no part of it (`ExecConfig`, ERRATA E-133,
+/// E-180). So a plan can make the same run again another way into the store
+/// that holds it. The store holds the growing relations (`outputs::GROWING`)
+/// to "a row already there must be the same row", and they are the same
+/// rows whichever way comes first; every other relation is replaced, and of
+/// those only the counts follow the way the run was made (the report's
+/// `stats` row, the calls and tuples of `coverage` and `plans`): the
+/// contract, the binding, the calendars and the ledgers are the same rows.
+#[test]
+fn a_run_made_again_with_another_history_or_thread_count_writes_into_the_same_store() {
+    let weekly = StrategyParts {
+        name: "weekly_observed".into(),
+        calendars: Some("weekly = weeks(1)".into()),
+        params: "    qty : Quantity<Shares> = 10 shares".into(),
+        rules: [
+            "    rel up(A: Equity, @T)",
+            "    up(A, T) :- universe(A, T), log_price_return(A, T, R), R > 0.",
+            "    rel week_close(A: Equity, @W: weekly, C: Price<USD>)",
+            "    week_close(A, W, C) :- close@weekly(A, W, C).",
+            "    observe up",
+            "    observe week_close",
+        ]
+        .join("\n"),
+        decides: "    decide(T, trade(A, qty)) :- up(A, T), flat(A, T).".into(),
+        ..Default::default()
+    }
+    .render();
+    let prog = common::program(&weekly, "weekly_observed");
+    let ds = abt_kernel::data::synthetic_daily(&["AAA", "BBB", "CCC"], (2022, 1, 3), 400, 5);
+    let mut cases = vec![(prog, ds)];
+    for path in ["strategies/sma_crossover.dsl", "strategies/dividend_capture.dsl", "company/mw14.dsl", "company/r8l.dsl"] {
+        cases.push(golden_inputs(&common::corpus_dir().join(path)).unwrap());
+    }
+    // (history trimmed, threads, block evaluator)
+    let whole = (false, 1, false);
+    let orders: [&[(bool, usize, bool)]; 2] = [&[whole, (true, 1, false), (true, 4, false), (false, 4, true), (true, 4, true), whole], &[(true, 4, false), whole]];
+    let mut dropped = 0;
+    for (prog, ds) in &cases {
+        for order in orders {
+            let client = common::client(prog, ds);
+            let mut first: Option<(String, common::RunRows)> = None;
+            for &(trim, threads, block) in order {
+                let mut cfg = ExecConfig::from_program(prog);
+                cfg.trim_stores = trim;
+                cfg.threads = threads;
+                cfg.parallel_min_rows = 1;
+                cfg.block_eval = block;
+                let r = run_writing(prog, &client, cfg).unwrap_or_else(|e| panic!("{}: the run made again (trim {}, {} thread(s), block {}) is refused: {}", prog.strategy, trim, threads, block, e));
+                dropped += r.stats.trimmed_rows;
+                let prefix = format!("kernel.{}.", r.run_id);
+                let mut names: Vec<String> = client.schemas(Some("kernel")).unwrap().into_iter().map(|s| s.name).filter(|n| n.starts_with(&prefix)).collect();
+                names.sort();
+                let rows: common::RunRows = names.iter().map(|n| (n[prefix.len()..].to_string(), plain(&scan(&client, n)))).collect();
+                let Some((run, before)) = &first else {
+                    first = Some((r.run_id.clone(), rows));
+                    continue;
+                };
+                assert_eq!(run, &r.run_id, "{}: the way a run is made is no part of its id", prog.strategy);
+                assert_eq!(
+                    before.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+                    rows.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+                    "{}: the relations written",
+                    prog.strategy
+                );
+                for ((name, a), (_, b)) in before.iter().zip(&rows) {
+                    if a == b {
+                        continue;
+                    }
+                    let way = format!("{} (trim {}, {} thread(s), block {})", prog.strategy, trim, threads, block);
+                    match name.as_str() {
+                        // The counters of how the run was made (E-133's open
+                        // part): replaced, and read by no step of a plan.
+                        "report" => {
+                            assert_eq!(a.len(), b.len(), "{}: the report's rows", way);
+                            for (x, y) in a.iter().zip(b) {
+                                assert!(x == y || x.iter().any(|v| v == "stats"), "{}: the report differs outside its stats:\n  {:?}\n  {:?}", way, x, y);
+                            }
+                        }
+                        // What was demanded of each relation and each
+                        // literal, counted: a run that keeps its window
+                        // observes at its barriers, extends its recursive
+                        // relations there and derives on its workers.
+                        "coverage" | "plans" => {
+                            assert_eq!(a.len(), b.len(), "{}: the rows of `{}`", way, name);
+                            assert!(a.iter().zip(b).all(|(x, y)| x[0] == y[0]), "{}: `{}` lists other relations", way, name);
+                        }
+                        _ => {
+                            let i = (0..a.len().min(b.len())).find(|&i| a[i] != b[i]);
+                            panic!(
+                                "{}: `{}` differs ({} rows against {}), first at {:?}:\n  first: {:?}\n  again: {:?}",
+                                way,
+                                name,
+                                a.len(),
+                                b.len(),
+                                i,
+                                i.map(|i| &a[i]),
+                                i.map(|i| &b[i])
+                            );
+                        }
+                    }
+                }
+                for name in outputs::GROWING {
+                    assert!(before.iter().any(|(n, _)| n == name), "{}: `{}` was not written", prog.strategy, name);
+                }
+            }
+        }
+    }
+    assert!(dropped > 0, "no run dropped a row: the test exercised nothing");
+}

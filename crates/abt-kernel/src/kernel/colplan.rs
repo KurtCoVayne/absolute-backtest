@@ -929,9 +929,10 @@ impl<'p> Kernel<'p> {
         Some((rows, fresh))
     }
 
-    /// The memo was cleared (a late tuple, a resumed run): with the stores
-    /// trimmed, the memo's oldest bucket no longer marks where rows were
-    /// dropped (E-135), so no plan runs until the next trim sets the floor.
+    /// The memo was cleared (a resumed run): with the stores trimmed, what
+    /// it held behind the floor is gone and the checkpoint carries no
+    /// cutoff (E-135), so no plan runs until the next trim sets the floor.
+    /// A late tuple no longer clears it under trimming (E-181).
     pub(crate) fn memo_cleared(&mut self) {
         if self.cfg.trim_stores {
             self.horizon_floor = i64::MAX;
@@ -981,12 +982,12 @@ impl<'p> Kernel<'p> {
     /// Whether a plan or a column read may run at bar `t`: on the main
     /// kernel, in the order the plans were compiled for, recording no
     /// window summaries, and not behind the horizon -- the last cutoff of
-    /// the memo's eviction or the stores' trim, or, with the stores
-    /// trimmed, before the memo's oldest bucket, where `call` answers an
-    /// entity's read from the tuples the eviction kept (E-126, E-134,
-    /// E-135): there the row path reads what it reads today.
+    /// the memo's eviction or the stores' trim, which is no earlier than
+    /// the bar before which `call` answers an entity's read from the
+    /// tuples the eviction kept (`Kernel::behind_horizon`; E-126, E-134):
+    /// there the row path reads what it reads today.
     pub(crate) fn columns_at(&self, t: i64) -> bool {
-        self.worker.is_none() && !self.written_order && !self.recording && t >= self.horizon_floor && !(self.cfg.trim_stores && self.memo.oldest().is_some_and(|o| t < o))
+        self.worker.is_none() && !self.written_order && !self.recording && t >= self.horizon_floor && !self.behind_horizon(t)
     }
 
     /// `rel`'s tuples at bar `t` as columns: a stored relation's block

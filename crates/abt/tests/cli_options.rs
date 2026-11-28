@@ -260,6 +260,8 @@ fn timing_prints_one_stderr_line_with_every_field() {
         "prefetch_skipped",
         "rows_walks",
         "rows_walked_bars",
+        "horizon_reads",
+        "horizon_misses",
     ] {
         assert!(names.contains(&want), "timing lacks {}: {}", want, lines[0]);
     }

@@ -93,6 +93,9 @@ fn request(point: &[(&str, &str)]) -> KernelRequest {
         mode: None,
         session: None,
         deployment: None,
+        history: None,
+        threads: None,
+        evaluator: None,
     }
 }
 

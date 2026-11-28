@@ -1,0 +1,16 @@
+# proposition: E-180 (a run that keeps only its window refuses a query that reads its history)
+# mutation: a run that keeps only its window answers a query of its history from what it still holds
+# test: cargo test -p abt-tests --test kernel_service a_run_that_keeps_only_its_window_is_the_same_run_and_refuses_what_reads_its_history
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/service.rs b/crates/abt-kernel/src/kernel/service.rs
+--- a/crates/abt-kernel/src/kernel/service.rs
++++ b/crates/abt-kernel/src/kernel/service.rs
+@@ -692,7 +692,7 @@
+ /// `coverage` or `ledger` derives at bars whose rows the horizon dropped
+ /// (ERRATA E-180).
+ fn reads_history(cfg: &ExecConfig, q: &Query, text: &str) -> Result<(), RunError> {
+-    if cfg.trim_stores && !matches!(q, Query::Show(_)) {
++    if false && cfg.trim_stores && !matches!(q, Query::Show(_)) {
+         return Err(window_only(&format!("does not answer `{}`, which reads its history", text.trim())));
+     }
+     Ok(())

@@ -10,7 +10,8 @@
 //! window, the test windows stitched); a reveal runs one committed point
 //! over the whole sample and reports the embargoed bars only. Every run is
 //! a trial, written to `query.trials` with the plan's outcomes and the plan
-//! itself (A-D20).
+//! itself (A-D20). A run keeps only its window while it runs unless a
+//! `ledger` step queries it afterwards (`Options::history`, ERRATA E-180).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +19,7 @@ use std::sync::Mutex;
 
 use super::{At, Holdout, Normal, Plan, Point, Ref, Step};
 use crate::data::{Data, Error};
-use crate::kernel::{Kernel, Program, RunRequest, Sample};
+use crate::kernel::{History, Kernel, Program, RunRequest, Sample};
 use crate::metrics::validate::{self, Embargo, Surface, WalkForward};
 use crate::metrics::{self, DeflatedSharpe, Pbo, ReturnMetrics, Returns, TradeMetrics, TradingMetrics};
 use crate::run::Run;
@@ -42,6 +43,12 @@ pub struct Options {
     /// The execution's time, nanoseconds since the epoch (what its trials
     /// are stamped with).
     pub now: i64,
+    /// The history every run keeps (`--history`); `None` asks each step's
+    /// runs for what the plan reads of them (ERRATA E-180): all of it for a
+    /// step a `ledger` step reads, which queries the run the kernel holds,
+    /// and only the window for every other, whose outputs are all the plan
+    /// reads.
+    pub history: Option<History>,
 }
 
 impl Default for Options {
@@ -50,6 +57,7 @@ impl Default for Options {
             threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(4),
             reveal: None,
             now: now(),
+            history: None,
         }
     }
 }
@@ -324,7 +332,11 @@ impl<'a> Executor<'a> {
     }
 
     fn run_one(&self, kernel: &Kernel, a: &Ask) -> Result<Outcome, Error> {
-        let req = RunRequest {
+        // The history the run keeps (E-180): what `--history` says, else
+        // all of it for a run a `ledger` step will query and only the
+        // window for any other.
+        let history = self.opts.history.unwrap_or(if a.hold { History::All } else { History::Window });
+        let mut req = RunRequest {
             point: a.point.clone(),
             start: a.start,
             end: a.end,
@@ -333,8 +345,20 @@ impl<'a> Executor<'a> {
             plan_step: Some(self.pi(a)),
             mask: a.mask.clone(),
             observe: a.observe.clone(),
+            history: Some(history),
         };
-        let ran = kernel.run(self.prog, &req)?;
+        let mut ran = kernel.run(self.prog, &req)?;
+        // A run that kept only its window halts when a tuple is received
+        // too long after its bar to be derived again from what the run
+        // holds (E-181). The plan did not ask for the window: the run is
+        // made again with its whole history, under the same id (the rows
+        // the halted run wrote are the whole run's first rows).
+        let mut again = None;
+        if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::LATE_BEHIND_WINDOW) {
+            again = Some(ran.status.clone());
+            req.history = Some(History::All);
+            ran = kernel.run(self.prog, &req)?;
+        }
         let mut o = Outcome {
             step: a.step.clone(),
             canonical: a.canonical.clone(),
@@ -363,6 +387,16 @@ impl<'a> Executor<'a> {
         };
         if let Ok((binding, _)) = crate::run::binding_of(self.ends.data, &ran.run_id) {
             o.binding = binding;
+        }
+        if let Some(first) = again {
+            let why = first.strip_prefix("halted(").and_then(|s| s.strip_suffix(')')).unwrap_or(&first);
+            o.warnings.push(warn(
+                "execution",
+                format!(
+                    "run {} of step {} was made again with its whole history: keeping only its window, it halted ({})",
+                    ran.run_id, a.step, why
+                ),
+            ));
         }
         if ran.status == "completed" {
             let run = Run::read(self.ends.data, &ran.run_id)?;

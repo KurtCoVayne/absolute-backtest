@@ -762,6 +762,29 @@ impl LedgerAcc {
 /// the first barrier at or after it. The first barrier reads its own bar
 /// alone: a ledger begins at the run's first bar.
 pub fn observe_bar(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, acc: &mut LedgerAcc) -> Result<(), RunError> {
+    observe_from(prog, k, prev, t, i64::MIN, acc)
+}
+
+/// The rows observed at the bars from `from` on, read again: a tuple was
+/// received late at `from` by a run whose stores are trimmed, which has
+/// derived again what the tuple contradicts (ERRATA E-181). `decided` are
+/// the run's decision bars, each the barrier `observe_bar` read at; the run
+/// that keeps its history reads every bar's rows once it has ended, with
+/// the tuple.
+pub fn observe_again(prog: &Program, k: &mut Kernel, decided: &[i64], from: i64, acc: &mut LedgerAcc) -> Result<(), RunError> {
+    for rows in &mut acc.rows {
+        let keep = rows.partition_point(|r| r.0 < from);
+        rows.truncate(keep);
+    }
+    for i in decided.partition_point(|b| *b < from)..decided.len() {
+        let prev = i.checked_sub(1).map(|j| decided[j]);
+        observe_from(prog, k, prev, decided[i], from, acc)?;
+    }
+    Ok(())
+}
+
+/// `observe_bar` over the bars at or after `from`.
+fn observe_from(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, from: i64, acc: &mut LedgerAcc) -> Result<(), RunError> {
     let mask = k.cfg.embargo_mask.clone();
     let masked = |b: i64| mask.iter().any(|&(a, z)| a <= b && b < z);
     for (i, o) in prog.observes.iter().enumerate() {
@@ -778,7 +801,7 @@ pub fn observe_bar(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, ac
         }
         let bars: Vec<i64> = if sig.cal == prog.decision_cal { vec![t] } else { k.bars_between(&sig.cal, prev, t) };
         for b in bars {
-            if masked(b) {
+            if masked(b) || b < from {
                 continue;
             }
             let (live, stuck) = observed_at(k, rel, &info, &mut pattern, b, sig.cal == prog.decision_cal)?;

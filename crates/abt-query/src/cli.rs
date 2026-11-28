@@ -317,8 +317,8 @@ struct Args {
 }
 
 /// The options every command takes or the front consumes; the flags.
-const OPTS: [&str; 15] = [
-    "study", "threads", "reason", "data", "store", "kernel", "kernels", "run", "binding", "over", "relation", "seed", "briefs", "attempts", "out",
+const OPTS: [&str; 16] = [
+    "study", "threads", "history", "reason", "data", "store", "kernel", "kernels", "run", "binding", "over", "relation", "seed", "briefs", "attempts", "out",
 ];
 const FLAGS: [&str; 2] = ["json", "dry-run"];
 
@@ -449,7 +449,7 @@ fn short(h: &str) -> &str {
 
 fn plan_usage(io: &mut dyn Io) -> i32 {
     complain!(io,
-        "usage:\n  abt plan check  PLAN [SOURCES...] [--study NAME] [--json]   (the plan's normal form, its hash H(Π), its steps in order and the trials it will count)\n  abt plan run    PLAN [SOURCES...] [--study NAME] [--threads N] [--dry-run] [--json]   (every step but the reveals; the runs, trials and outcomes written to the data layer)\n  abt plan reveal PLAN STEP [SOURCES...] [--study NAME] [--json]   (one reveal step: the committed point over the whole sample, the embargoed bars reported)\n  abt plan report PLAN [SOURCES...] [--study NAME] [--json]   (the latest execution's outcomes, from the data layer)\n  abt plan drop   PLAN [SOURCES...] [--study NAME]   (the plan leaves query.plans; its bindings are unpinned; its trials stay)\n  (--store DIR | --data SOCKET) [--kernel SOCKET | --kernels N]: the data layer, and the kernels the runs are spread over; or --query SOCKET, the query service (abt query serve) that runs the command"
+        "usage:\n  abt plan check  PLAN [SOURCES...] [--study NAME] [--json]   (the plan's normal form, its hash H(Π), its steps in order and the trials it will count)\n  abt plan run    PLAN [SOURCES...] [--study NAME] [--threads N] [--history window|all] [--dry-run] [--json]   (every step but the reveals; the runs, trials and outcomes written to the data layer)\n  abt plan reveal PLAN STEP [SOURCES...] [--study NAME] [--history window|all] [--json]   (one reveal step: the committed point over the whole sample, the embargoed bars reported)\n  abt plan report PLAN [SOURCES...] [--study NAME] [--json]   (the latest execution's outcomes, from the data layer)\n  abt plan drop   PLAN [SOURCES...] [--study NAME]   (the plan leaves query.plans; its bindings are unpinned; its trials stay)\n  (--store DIR | --data SOCKET) [--kernel SOCKET | --kernels N]: the data layer, and the kernels the runs are spread over; or --query SOCKET, the query service (abt query serve) that runs the command\n  --history window|all: the history every run keeps while it runs. By default a run keeps only its window (the rows behind its retention horizon are dropped at every decision bar, E-126, E-180), and all of it when a `ledger` step reads it; a run that kept only its window and meets a tuple received too long after its bar is made again with all of it (E-181). `all` keeps every run's history; `window` keeps none, and a `ledger` step is then refused"
     );
     2
 }
@@ -632,6 +632,11 @@ fn plan_on(cmd: &str, a: &Args, reveal: Option<String>, p: Plan, prog: Program, 
                     .transpose()?
                     .unwrap_or_else(|| exec::Options::default().threads),
                 reveal,
+                history: a
+                    .opts
+                    .get("history")
+                    .map(|h| crate::kernel::History::parse(h).ok_or_else(|| format!("--history: `{}` is not `window` or `all`", h)))
+                    .transpose()?,
                 ..exec::Options::default()
             };
             let ex = exec::execute(&p, &prog, &exec::Endpoints { data: &data, kernels: &kernels }, &opts).map_err(|e| e.to_string())?;

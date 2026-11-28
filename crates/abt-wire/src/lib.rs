@@ -35,5 +35,12 @@ pub use hash::{BindingId, Hash, PlanHash, RunId, TrialId, VersionId};
 pub use scalar::{Entity, Label, Seq, Time};
 
 /// The protocol version a peer announces in `Hello` (P-2.3, P-7). 1.3 adds
-/// the fields the delivery of aggregate answers needs (ERRATA E-155).
-pub const PROTOCOL: &str = "1.3";
+/// the fields the delivery of aggregate answers needs (ERRATA E-155); 1.4
+/// adds a run request's `history`, `threads` and `evaluator` (ERRATA E-180).
+pub const PROTOCOL: &str = "1.4";
+
+/// The words of the halt of a run that keeps only its window (a run request's
+/// `history`, 1.4) when a tuple is received too long after its bar for what
+/// the run still holds (ERRATA E-181). The query layer reads them in the
+/// run's status and asks the run again with its whole history.
+pub const LATE_BEHIND_WINDOW: &str = "received behind the window the run keeps";

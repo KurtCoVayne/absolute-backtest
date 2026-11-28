@@ -51,6 +51,36 @@ pub struct Sample {
     pub embargo_from: Option<i64>,
 }
 
+/// The history a run keeps while it runs (a run request's `history`,
+/// protocol 1.4, ERRATA E-180): only its window, the rows and results behind
+/// its retention horizon dropped at every decision bar, or all of it. A run
+/// decides, fills and writes the same either way; one that keeps only its
+/// window answers no query that reads its history afterwards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum History {
+    Window,
+    All,
+}
+
+impl History {
+    /// The word the request carries.
+    pub fn name(self) -> &'static str {
+        match self {
+            History::Window => "window",
+            History::All => "all",
+        }
+    }
+
+    /// `window` or `all`.
+    pub fn parse(s: &str) -> Option<History> {
+        match s {
+            "window" => Some(History::Window),
+            "all" => Some(History::All),
+            _ => None,
+        }
+    }
+}
+
 /// A run to ask for.
 #[derive(Clone, Debug, Default)]
 pub struct RunRequest {
@@ -67,6 +97,9 @@ pub struct RunRequest {
     /// A block hold-out's spans, `[from, to)`.
     pub mask: Vec<(i64, i64)>,
     pub observe: Vec<String>,
+    /// The history the run keeps; `None` leaves it to the kernel, which
+    /// keeps all of it.
+    pub history: Option<History>,
 }
 
 /// A run's last frame.
@@ -108,6 +141,9 @@ fn request(op: KernelOp) -> KernelRequest {
         mode: None,
         session: None,
         deployment: None,
+        history: None,
+        threads: None,
+        evaluator: None,
     }
 }
 
@@ -218,6 +254,7 @@ impl Kernel {
         if !run.observe.is_empty() {
             r.observe = Some(run.observe.clone());
         }
+        r.history = run.history.map(|h| h.name().to_string());
         let (mut m, mut reply) = self.ask(r)?;
         let mut run_id = m.run_id.clone().unwrap_or_default();
         while m.status.as_deref() == Some("running") {

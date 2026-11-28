@@ -154,6 +154,8 @@ Two consequences for the fix. Address reuse depends on the allocator, so the tes
 
 **What the PR does not reach: runs made by a plan.** The retention horizon is switched on by `abt run`'s command line (`crates/abt-kernel/src/cli.rs:586`, where `--history window` is the default). In the configuration itself the switch is off by default (`crates/abt-kernel/src/kernel/mod.rs:1120`) and is not serialised. The kernel service builds a run's configuration without it (`crates/abt-kernel/src/kernel/service.rs:122`), and `KernelRequest` has no field for it (`crates/abt-wire/schema/abt.fbs`). A run made by `abt plan run` therefore keeps the whole history, as it did before the PR. ERRATA E-126 describes the switch as `abt run`'s and does not say this. It matters because the pipeline's backtests are plan runs (`/Users/alejandro/absolute-pipeline/agents-harness/agents_harness/local.py:493`). Found by reading the code on Nov 24; not run.
 
+**Built on Nov 28 (ERRATA E-180, E-181; branch `p7/plan-retention`).** A run request carries `history` (`window` or `all`, protocol 1.4). The plan executor asks `all` for the runs a `ledger` step reads and `window` for every other; `abt plan run --history window|all` overrides it. A window run answers no query of its history (refused, with the reason) and writes no checkpoint. It writes what the whole run writes on every corpus program and both books (`crates/abt-tests/tests/retention.rs`), a tuple received late included: the run derives again what the tuple contradicts, or halts where it no longer holds the rows and the plan makes it again whole. Not measured on a real store yet. Still open for a plan's runs: E-134 (now counted, `horizon_reads` and `horizon_misses` in the run's report), a chain of calendar lookbacks first demanded at an earlier bar (E-180, found by reading), and what is left to the next change: a trim before the window opens, a run that stops at its window's end, the stream's lower bound.
+
 **What the PR itself lists as not fixed.**
 
 - No column-block evaluator; `--threads 1` stays the default.
@@ -248,7 +250,7 @@ Deviations that `docs/spec/ERRATA.md` records as open or not built. The roadmap 
 | Erratum | What is open | Package |
 | --- | --- | --- |
 | E-125 | No column-block evaluator; threads are spawned per cut step, no persistent pool | 3, 4 |
-| E-126 | A program with an unbounded lookback trims nothing; `--history all` keeps everything. Not in the erratum: a run made by a plan is not trimmed at all (section 5) | 3; change (a) under package 7 |
+| E-126 | A program with an unbounded lookback trims nothing; `--history all` keeps everything. A run made by a plan was not trimmed at all (section 5); since E-180 it keeps only its window unless a `ledger` step reads it | 3; change (a) under package 7, built (E-180, E-181) |
 | E-127 | A primitive inside a pushed aggregate still streams; `dvol` has no data-layer form; `traded@weekly` is a `count` the pass refuses; columns are not projected | 2 |
 | E-89 | No reader consumes the ladder | 2 |
 | E-99 | An aggregate request has no instrument filter, so the data layer computes every instrument's answer | 2 |

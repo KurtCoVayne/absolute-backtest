@@ -24,6 +24,48 @@ fn scratch(tag: &str) -> PathBuf {
 
 const LIBRARY: [&str; 2] = ["corpus-v2/catalog", "corpus-v2/lib"];
 
+/// `abt plan run --history window|all` (ERRATA E-180): the history every run
+/// of the plan keeps while it runs. The outcomes are the same whichever it
+/// is and when the plan chooses (a run made again another way is the same
+/// run, into the same store); a word that is neither is refused, naming it.
+#[test]
+fn plan_run_takes_the_history_its_runs_keep() {
+    let dir = scratch("history");
+    let store = dir.join("store").to_string_lossy().to_string();
+    let mut args = vec!["data", "ingest", "--store", &store, "--adapter", "synthetic", "--class", "equity", "--days", "400"];
+    args.extend(LIBRARY);
+    assert_eq!(abt(&args).status.code(), Some(0));
+    let program = abt_tests::repo_root().join("corpus-v2/strategies/sma_crossover.dsl");
+    let plan = dir.join("one.plan");
+    std::fs::write(&plan, format!("study one {{\n  program {}\n  grid {{ fast = 10d, 20d }}\n}}\n", program.display())).unwrap();
+    let plan = plan.to_string_lossy().to_string();
+    let run = |history: Option<&str>| {
+        let mut a: Vec<&str> = vec!["plan", "run", "--json"];
+        if let Some(h) = history {
+            a.extend(["--history", h]);
+        }
+        a.push(&plan);
+        a.extend(LIBRARY);
+        a.extend(["--store", store.as_str()]);
+        abt(&a)
+    };
+    let outcomes = |history: Option<&str>| {
+        let o = run(history);
+        let (out, err) = text(&o);
+        assert_eq!(o.status.code(), Some(0), "{:?}: {}\n{}", history, out, err);
+        let ex: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(ex["outcomes"].as_array().map(|a| a.len()), Some(2), "{:?}", history);
+        ex["outcomes"].clone()
+    };
+    let chosen = outcomes(None);
+    assert_eq!(outcomes(Some("all")), chosen, "--history all");
+    assert_eq!(outcomes(Some("window")), chosen, "--history window");
+    let o = run(Some("recent"));
+    let (out, err) = text(&o);
+    assert_ne!(o.status.code(), Some(0), "{}\n{}", out, err);
+    assert!(err.contains("`recent` is not `window` or `all`"), "{}", err);
+}
+
 #[test]
 fn a_plan_is_checked_run_reported_and_dropped() {
     let dir = scratch("plan");

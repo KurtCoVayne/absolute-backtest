@@ -420,6 +420,30 @@ impl RowsState {
         self.rows.col(j, lo, hi)
     }
 
+    /// The bars from `key` on forgotten (a tuple received late there, with
+    /// the stores trimmed, E-181): the group is as it was when it had been
+    /// fed through the bar before `key`, and its next call feeds it the
+    /// bars from `key` again. The sums are dropped: the next request
+    /// rebuilds them at its checkpoint, along the walk every request
+    /// takes. `false` for a group that is then one no call has fed (it
+    /// held nothing before `key`, or its buffer no longer reaches back to
+    /// it), which is forgotten whole and walks back at its next call.
+    pub(crate) fn forget_from(&mut self, key: i64) -> bool {
+        if self.upto < key {
+            return true;
+        }
+        while self.anchors.back().is_some_and(|a| *a >= key) {
+            self.anchors.pop_back();
+        }
+        self.rows.truncate_from(key);
+        self.sums = None;
+        if self.anchors.is_empty() && !self.from_start {
+            return false;
+        }
+        self.upto = key - 1;
+        true
+    }
+
     /// Keep N plus a checkpoint's span plus slack anchored bars (a call a
     /// few bars back, and the rebuild at the checkpoint before any bar,
     /// are served from the buffer), and the rows from the oldest on.
@@ -477,6 +501,20 @@ impl FlatRows {
         self.times.push(t);
         for (c, v) in self.cols.iter_mut().zip(vals) {
             c.push(*v);
+        }
+    }
+
+    /// The rows at `key` or after dropped (the rows ascend by their bars).
+    fn truncate_from(&mut self, key: i64) {
+        let keep = self.start + self.partition_point(|t| *t < key);
+        self.times.truncate(keep);
+        for c in &mut self.cols {
+            c.truncate(keep);
+        }
+        if self.start == self.times.len() {
+            self.times.clear();
+            self.cols.iter_mut().for_each(Vec::clear);
+            self.start = 0;
         }
     }
 
@@ -538,6 +576,17 @@ impl EntRows {
         self.rest = None;
         self.states.clear();
         self.live = 0;
+    }
+
+    /// Every state's bars from `key` on forgotten (`RowsState::forget_from`);
+    /// a state that held nothing before `key` is dropped.
+    pub(crate) fn forget_from(&mut self, key: i64) {
+        for slot in &mut self.states {
+            if slot.as_mut().is_some_and(|st| !st.forget_from(key)) {
+                *slot = None;
+                self.live -= 1;
+            }
+        }
     }
 
     pub(crate) fn get(&self, s: Sym) -> Option<&RowsState> {
@@ -832,21 +881,25 @@ impl<'p> Kernel<'p> {
         if let Some(e) = self.memo_errors.get(&memo_key) {
             return Err(e.clone());
         }
-        // Behind the memo's oldest bucket with the stores trimmed (E-126),
-        // a derivation would read rows the horizon dropped: an entity's
+        // Behind the horizon of a run whose stores are trimmed (E-126), a
+        // derivation would read rows the horizon dropped: an entity's
         // read of its previous row is answered from the latest tuples the
         // eviction kept for it (at that bar, or none), and nothing is
-        // derived.
-        if self.cfg.trim_stores && !info.stored {
-            if let (Some(oldest), Some(e)) = (self.memo.oldest(), entity) {
-                if key < oldest {
-                    if let Some(v) = pattern[e].as_ref() {
-                        return Ok(match self.memo.latest_row(rel, v) {
-                            Some((t, d)) if t == key => narrow(d),
-                            _ => Arc::new(Vec::new()),
-                        });
+        // derived. The horizon is the kernel's own cutoff, whatever the
+        // memo holds (E-135, E-181), and there is none until a stored row
+        // was dropped: a run that has trimmed nothing derives what the
+        // whole history derives. The reads are counted, and those answered
+        // with nothing (E-134).
+        if self.behind_horizon(key) {
+            if let Some(v) = entity.and_then(|e| pattern[e].as_ref()) {
+                self.stats.horizon_reads += 1;
+                return Ok(match self.memo.latest_row(rel, v) {
+                    Some((t, d)) if t == key => narrow(d),
+                    _ => {
+                        self.stats.horizon_misses += 1;
+                        Arc::new(Vec::new())
                     }
-                }
+                });
             }
         }
         // WF-4 rules out a relation depending on itself at the same time;
@@ -3362,7 +3415,12 @@ impl<'p> Kernel<'p> {
                     // what the solve would read, with nothing derived.
                     Some(a) if cfg!(debug_assertions) => {
                         e[plan.wslot] = Some(Value::Time(t1));
+                        // The check's own reads behind the horizon are not
+                        // the run's: a release build counts what this one
+                        // does.
+                        let counted = (self.stats.horizon_reads, self.stats.horizon_misses);
                         let solved = plan.anchor.is_empty() || !self.solve(cr, &plan.anchor, vec![e.clone()])?.is_empty();
+                        (self.stats.horizon_reads, self.stats.horizon_misses) = counted;
                         assert_eq!(solved, a, "the anchor read at {} differs from the anchor solved", t1);
                         a
                     }
@@ -3420,14 +3478,17 @@ impl<'p> Kernel<'p> {
     /// Whether the anchor `rel(e, t1, _...)` holds, read as `Kernel::call`
     /// reads it where that reading is a lookup, branch for branch: a
     /// memoised result (the entity's tuples in it, found as `call` narrows
-    /// it), or, behind the memo's oldest bucket with the stores trimmed,
-    /// the latest tuples the eviction kept for the entity (E-126). `None`
-    /// where `call` would halt, meet a stuck instance or derive: the walk
-    /// then solves the anchor. `key` is the memo key, rewritten in place.
-    fn anchor_holds(&self, rel: usize, e: &Value, t1: i64, key: &mut super::MemoKey) -> Option<bool> {
+    /// it), or, behind the horizon of a run whose stores are trimmed
+    /// (`Kernel::behind_horizon`), the latest tuples the eviction kept for
+    /// the entity (E-126), counted as `call` counts them. `None` where
+    /// `call` would halt, meet a stuck instance or derive: the walk then
+    /// solves the anchor. `key` is the memo key, rewritten in place.
+    fn anchor_holds(&mut self, rel: usize, e: &Value, t1: i64, key: &mut super::MemoKey) -> Option<bool> {
         key.1[0] = Value::Time(t1);
-        let info = &self.rels[rel];
-        let (epos, kpos) = (info.entity_positions[0], info.key_pos);
+        let (epos, kpos) = {
+            let info = &self.rels[rel];
+            (info.entity_positions[0], info.key_pos)
+        };
         let held = |d: &super::Derived| {
             let at = |tu: &Tuple| tu[epos] == *e && tu[kpos] == Value::Time(t1);
             if d.len() > SORTED_MIN {
@@ -3447,13 +3508,17 @@ impl<'p> Kernel<'p> {
         if self.memo_errors.contains_key(key) {
             return None;
         }
-        match self.memo.oldest() {
-            Some(oldest) if self.cfg.trim_stores && t1 < oldest => Some(match self.memo.latest_row(rel, e) {
-                Some((t, d)) if t == t1 => held(d),
-                _ => false,
-            }),
-            _ => None,
+        if !self.behind_horizon(t1) {
+            return None;
         }
+        self.stats.horizon_reads += 1;
+        Some(match self.memo.latest_row(rel, e) {
+            Some((t, d)) if t == t1 => held(d),
+            _ => {
+                self.stats.horizon_misses += 1;
+                false
+            }
+        })
     }
 
     /// The window's conjunction at bar `t1` for the call's bindings: whether

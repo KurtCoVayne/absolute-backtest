@@ -138,8 +138,28 @@ impl Memo {
     }
 
     /// The oldest bucket held, if any.
+    #[cfg(test)]
     pub(crate) fn oldest(&self) -> Option<i64> {
         self.by_time.keys().next().copied()
+    }
+
+    /// Every result keyed at `key` or after dropped, with the blocks beside
+    /// them, and their keys returned: what a tuple received late at `key`
+    /// may contradict (E-181). The results before `key` read nothing at it
+    /// and stand, and so does what the eviction kept (`latest`,
+    /// `latest_rows`, `latest_block`), which is of bars before every bucket
+    /// held; a kept tuple of `key` or after, were there one, is dropped.
+    fn drop_from(&mut self, key: i64) -> Vec<MemoKey> {
+        self.blocks.drop_from(key);
+        let mut keys = Vec::new();
+        for (_, bucket) in self.by_time.split_off(&key) {
+            self.len -= bucket.len();
+            keys.extend(bucket.into_keys());
+        }
+        self.latest.retain(|_, (t, _)| *t < key);
+        self.latest_rows.retain(|_, (t, _)| *t < key);
+        self.latest_block.retain(|_, b| b.t < key);
+        keys
     }
 
     /// An entity's latest tuples of `rel` among the evicted buckets, with
@@ -278,6 +298,14 @@ impl Memo {
     }
 }
 pub(crate) type Derived = Arc<Vec<(Tuple, usize)>>;
+
+/// With the stores trimmed, the bars of a calendar the program reads a
+/// `rows` window over that may follow a late tuple's bar for the run to
+/// derive again what the tuple contradicts (`Kernel::recomputable`, E-181):
+/// a group's buffer keeps `ROWS_SLACK` anchored bars beyond its window and
+/// its checkpoint's span, so a group cut back by no more bars than that
+/// still serves each of them along its canonical walk.
+pub(crate) const LATE_ROWS_BARS: usize = eval::ROWS_SLACK - 4;
 /// The instances a call left stuck: partial head tuples with their errors.
 pub(crate) type StuckSet = Vec<(Vec<Option<Value>>, RunError)>;
 
@@ -824,6 +852,18 @@ pub struct KernelStats {
     /// Stored rows dropped behind the retention horizon.
     #[serde(default)]
     pub trimmed_rows: usize,
+    /// With the stores trimmed, the reads of a derived relation with its
+    /// entity bound at a bar behind the horizon, which nothing derives: each
+    /// is answered from the tuples the eviction kept for the entity
+    /// (`Kernel::call`, the walk's anchor). `horizon_misses` are those
+    /// answered with nothing, the entity having no tuple kept at that bar:
+    /// where the whole history may have derived one (ERRATA E-134, open).
+    /// Zero in a run that keeps its history. A row of the report's `stats`,
+    /// which is replaced and not held to its first writing (E-180).
+    #[serde(default)]
+    pub horizon_reads: usize,
+    #[serde(default)]
+    pub horizon_misses: usize,
     /// Seconds in the fold's phases: the stream's tuples met at the door and
     /// stored (one clock a batch: its time less its barriers and checkpoints),
     /// the barriers' fills, decisions and executor steps, and the wait for the
@@ -2787,11 +2827,22 @@ pub struct Kernel<'p> {
     pub(crate) closed_rels: Vec<bool>,
     /// The bar before which no plan runs and no relation is read as
     /// columns: the last cutoff of the memo's eviction and of the stores'
-    /// trim, `i64::MAX` once the memo is cleared under trimming (a late
-    /// tuple, a resumed run) until the next trim. `evict_cutoff` is the
-    /// eviction's last.
+    /// trim, `i64::MAX` once the memo is cleared under trimming (a resumed
+    /// run) until the next trim. `evict_cutoff` is the eviction's last: no
+    /// bucket before it is held, and what the eviction kept is of bars
+    /// before it. `trim_cutoff` is the latest cutoff the stores were trimmed
+    /// at once a row was dropped (`i64::MIN` while they hold every row):
+    /// with the two the kernel knows where its history ends whatever the
+    /// memo holds (E-135, E-181).
     pub(crate) horizon_floor: i64,
     pub(crate) evict_cutoff: i64,
+    pub(crate) trim_cutoff: i64,
+    /// The results a late tuple dropped with the stores trimmed, to be
+    /// derived again at the next decision barrier before the bar reads any
+    /// of them (`rederive_late`, E-181), and the earliest bar such a tuple
+    /// was received at since (`i64::MAX`: none).
+    pub(crate) redo: Vec<MemoKey>,
+    pub(crate) late_from: i64,
     /// Per `rows_lookback` entry, the latest bar of its calendar the
     /// eviction last walked back from and the bar it reached.
     pub(crate) rows_back: Vec<(i64, i64)>,
@@ -3644,6 +3695,9 @@ impl<'p> Kernel<'p> {
             closed_rels: vec![true; n_rels],
             horizon_floor: i64::MIN,
             evict_cutoff: i64::MIN,
+            trim_cutoff: i64::MIN,
+            redo: Vec::new(),
+            late_from: i64::MAX,
             rows_back: Vec::new(),
             run_warnings,
         };
@@ -3759,36 +3813,188 @@ impl<'p> Kernel<'p> {
     /// A tuple keyed at `key` arrived after its bar closed: everything
     /// derived at or after `key` may have read its absence. Derived values
     /// are recomputed on demand; the windowed groups forget the bars from
-    /// `key` on. Decisions already emitted stand (`decided` is a log).
-    pub fn invalidate_from(&mut self, key: i64) {
-        self.memo.clear();
-        self.memo_cleared();
-        self.asof_memo.clear();
-        self.memo_errors.clear();
-        self.memo_stuck.clear();
+    /// `key` on, and keep what they solved before it: the rows of those
+    /// bars and, since E-181, which of them their anchor holds at (they
+    /// were forgotten whole, so a bar before `key` whose anchor holds and
+    /// whose conjunction does not stopped counting among a window's rows
+    /// while its cached, empty solution stood). Decisions already emitted
+    /// stand (`decided` is a log).
+    ///
+    /// A run that keeps its whole history forgets every derived value and
+    /// derives again what it is asked, from stores that hold every row. A
+    /// run whose stores are trimmed cannot (E-135): what it derived before
+    /// `key` it may no longer be able to derive, and what the eviction kept
+    /// for the entities behind the horizon is all it has of them. It keeps
+    /// both, which read nothing at `key`; it drops what was derived at
+    /// `key` or after, and derives that again at the next decision barrier,
+    /// in the order of the bars, before the bar reads any of it
+    /// (`rederive_late`); its rows window groups forget the bars from `key`
+    /// on and are fed them again. That is the whole run's recomputation
+    /// wherever the rows the bars from `key` on read are still held
+    /// (`recomputable`); where they are not the run halts, saying so
+    /// (E-181).
+    pub fn invalidate_from(&mut self, key: i64) -> Result<(), RunError> {
+        self.stats.late_tuples += 1;
+        if !self.cfg.trim_stores {
+            self.memo.clear();
+            self.memo_cleared();
+            self.asof_memo.clear();
+            self.memo_errors.clear();
+            self.memo_stuck.clear();
+            for cache in self.windows.values_mut() {
+                let keep = std::mem::take(cache);
+                *cache = keep.into_iter().filter(|(t, _)| *t < key).collect();
+            }
+            self.rows_floor.clear();
+            for anchored in self.rows_anchor.values_mut() {
+                anchored.retain(|t| *t < key);
+            }
+            self.clear_rows_states();
+            // The worker kernels hold the same caches for the rows they are cut
+            // (parallel.rs): what the late tuple contradicts here it contradicts
+            // there.
+            for w in &mut self.workers {
+                w.asof_memo.clear();
+                w.memo_errors.clear();
+                w.memo_stuck.clear();
+                for cache in w.windows.values_mut() {
+                    let keep = std::mem::take(cache);
+                    *cache = keep.into_iter().filter(|(t, _)| *t < key).collect();
+                }
+                w.rows_floor.clear();
+                for anchored in w.rows_anchor.values_mut() {
+                    anchored.retain(|t| *t < key);
+                }
+                w.clear_rows_states();
+            }
+            return Ok(());
+        }
+        if let Err(why) = self.recomputable(key) {
+            return Err(RunError::Request(format!(
+                "a tuple at {} was {}: {}. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
+                time::format_timestamp(key),
+                abt_wire::LATE_BEHIND_WINDOW,
+                why
+            )));
+        }
+        let dropped = self.memo.drop_from(key);
+        self.redo.extend(dropped);
+        self.late_from = self.late_from.min(key);
+        self.forget_from(key);
+        for w in &mut self.workers {
+            w.forget_from(key);
+        }
+        Ok(())
+    }
+
+    /// The caches beside the memo cut back to the bars before `key` (a late
+    /// tuple there, with the stores trimmed): the as-of shortcuts walked
+    /// from `key` or after, the halts and stuck instances memoised there,
+    /// the window caches' bars with the bars their anchors hold at, each
+    /// rows window group's bars, which its next call feeds again, and the
+    /// floors of the walks that stopped after `key` (a floor at or before
+    /// it stands: no bar before it holds a row, and the tuple is not
+    /// before it).
+    fn forget_from(&mut self, key: i64) {
+        self.asof_memo.retain(|(_, _, k), _| *k < key);
+        self.memo_errors.retain(|k, _| Memo::time_of(k) < key);
+        self.memo_stuck.retain(|k, _| Memo::time_of(k) < key);
         for cache in self.windows.values_mut() {
             let keep = std::mem::take(cache);
             *cache = keep.into_iter().filter(|(t, _)| *t < key).collect();
         }
-        self.rows_floor.clear();
-        self.rows_anchor.clear();
-        self.clear_rows_states();
-        // The worker kernels hold the same caches for the rows they are cut
-        // (parallel.rs): what the late tuple contradicts here it contradicts
-        // there.
-        for w in &mut self.workers {
-            w.asof_memo.clear();
-            w.memo_errors.clear();
-            w.memo_stuck.clear();
-            for cache in w.windows.values_mut() {
-                let keep = std::mem::take(cache);
-                *cache = keep.into_iter().filter(|(t, _)| *t < key).collect();
-            }
-            w.rows_floor.clear();
-            w.rows_anchor.clear();
-            w.clear_rows_states();
+        self.rows_floor.retain(|_, floor| *floor <= key);
+        for anchored in self.rows_anchor.values_mut() {
+            anchored.retain(|t| *t < key);
         }
-        self.stats.late_tuples += 1;
+        self.rows_state.retain(|_, st| st.forget_from(key));
+        for group in &mut self.ent_rows {
+            group.forget_from(key);
+        }
+    }
+
+    /// Whether a run whose stores are trimmed can derive again what a tuple
+    /// received late at `key` contradicts, or why not (E-181). It can when
+    /// `key` is not behind the memo's eviction (what the eviction kept is
+    /// then of bars before `key`, and stands) and, once rows were dropped,
+    /// when the run still holds what a bar at `key` reads: the stored rows
+    /// over the memo's horizon back from it and over its decision bucket,
+    /// the derived results over the lookback, and, for a calendar with a
+    /// `rows` window, when no more than `LATE_ROWS_BARS` of its bars
+    /// follow `key`.
+    fn recomputable(&self, key: i64) -> Result<(), String> {
+        let at = |t: i64| time::format_timestamp(t);
+        if key < self.evict_cutoff {
+            return Err(format!("what was derived before {} is no longer held", at(self.evict_cutoff)));
+        }
+        if self.trim_cutoff == i64::MIN {
+            return Ok(());
+        }
+        let Some(h) = self.memo_horizon else { return Ok(()) };
+        if key.saturating_sub(h) < self.trim_cutoff || self.decision_bucket(key).0 < self.trim_cutoff {
+            return Err(format!("the rows before {} are no longer held", at(self.trim_cutoff)));
+        }
+        if key.saturating_sub(h - 7 * time::DAY) < self.evict_cutoff {
+            return Err(format!("what was derived before {} is no longer held", at(self.evict_cutoff)));
+        }
+        for (res, _) in &self.rows_lookback {
+            let after = (std::ops::Bound::Excluded(key), std::ops::Bound::Unbounded);
+            if self.domains.get(res).is_some_and(|d| d.range(after).nth(LATE_ROWS_BARS).is_some()) {
+                return Err(format!("more than {} bars of a calendar the program reads a `rows` window over have closed since", LATE_ROWS_BARS));
+            }
+        }
+        Ok(())
+    }
+
+    /// The results a late tuple dropped (`invalidate_from`, with the stores
+    /// trimmed), derived again in the order of their bars, and the earliest
+    /// bar such a tuple was received at; `None` when none was. At the next
+    /// decision barrier before anything else, and before the run ends: each
+    /// result is derived while the stores hold what its bar reads, a rows
+    /// window group is fed its bars forward, and the eviction keeps of them
+    /// what it kept before. A result is the function of the stored rows it
+    /// was (now with the late tuple), so the run that keeps its history,
+    /// deriving each again when it is next asked, derives the same. A halt
+    /// met here is memoised and raised where a decision demands it.
+    pub(crate) fn rederive_late(&mut self) -> Option<i64> {
+        if self.late_from == i64::MAX {
+            return None;
+        }
+        let from = std::mem::replace(&mut self.late_from, i64::MAX);
+        let started = std::time::Instant::now();
+        let mut keys = std::mem::take(&mut self.redo);
+        keys.sort_by(|a, b| Memo::time_of(a).cmp(&Memo::time_of(b)).then_with(|| a.cmp(b)));
+        keys.dedup();
+        for (rel, vals) in keys {
+            let Some(Value::Time(t)) = vals.first().cloned() else { continue };
+            let (key_pos, inputs, arity) = {
+                let info = &self.rels[rel];
+                (info.key_pos, info.inputs.clone(), self.prog.relations.get(&info.name).map(|s| s.args.len()).unwrap_or(0))
+            };
+            if arity == 0 || inputs.len() + 1 != vals.len() || self.memo.get(&(rel, vals.clone())).is_some() {
+                continue;
+            }
+            let mut pattern = vec![None; arity];
+            pattern[key_pos] = Some(Value::Time(t));
+            for (&i, v) in inputs.iter().zip(&vals[1..]) {
+                pattern[i] = Some(v.clone());
+            }
+            let _ = self.call(rel, &pattern);
+        }
+        self.stats.warm_secs += started.elapsed().as_secs_f64();
+        Some(from)
+    }
+
+    /// Whether bar `t` is behind the horizon of a run whose stores are
+    /// trimmed: before the eviction's last cutoff, once a stored row was
+    /// dropped. A derivation there would read rows the horizon dropped, so
+    /// nothing is derived there (`eval.rs`, `colplan.rs`). The cutoffs are
+    /// the kernel's own, so the answer does not move when the memo is cut
+    /// back (E-135, E-181); while the stores hold every row a derivation
+    /// reads what the whole history holds, and nothing is behind anything.
+    #[inline]
+    pub(crate) fn behind_horizon(&self, t: i64) -> bool {
+        self.cfg.trim_stores && self.trim_cutoff != i64::MIN && t < self.evict_cutoff
     }
 
     /// Drop memo entries no later bar needs (see `memo_horizon`): those keyed
@@ -3907,6 +4113,9 @@ impl<'p> Kernel<'p> {
             i64::MAX => self.evict_cutoff.max(cutoff),
             h => h.max(cutoff),
         };
+        if dropped > 0 || self.trim_cutoff != i64::MIN {
+            self.trim_cutoff = self.trim_cutoff.max(cutoff);
+        }
         self.stats.trimmed_rows += dropped;
         self.stats.trim_secs += started.elapsed().as_secs_f64();
     }
@@ -5506,6 +5715,10 @@ pub fn replay_observed<'p>(
         return Err(e);
     }
     let writing = std::time::Instant::now();
+    // What a tuple received late after the last decision bar dropped, with
+    // the stores trimmed: derived and observed again before the ledgers
+    // are taken (E-181).
+    fold.settle_late()?;
     let ledger_acc = fold.take_ledger_acc();
     let (mut result, mut kernel) = fold.finish()?;
     result.run_id = run.clone();
