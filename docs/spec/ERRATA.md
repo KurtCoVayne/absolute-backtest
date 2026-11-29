@@ -1549,7 +1549,8 @@ batch driver agree on every corpus program. Each bless since:
       - `continuous` names each bar's contract and adjustment.
         `future_spec` holds the terms: `first_trade` the activation,
         `expiry` and `last_trade` the expiration, `tick` the minimum
-        increment, and `point_value` the `unit_of_measure_qty` unless
+        increment, or the root's of `--tick-sizes` where the definition states
+        none (E-182), and `point_value` the `unit_of_measure_qty` unless
         `--point-values` gives the root's (a bond's points are a percent of
         its size). `settlement` is as configured per root, else `unstated`.
       - `point_value` is stated per root at each session's day, and
@@ -5424,6 +5425,82 @@ batch driver agree on every corpus program. Each bless since:
   three on a grid no `ledger` step reads; no duration is asserted, and the
   one wait, of the first runs for each other, ends by itself only in a
   failing case); falsified: `scripts/mutations/e-179-threads.patch`.
+
+- **E-182 (D-2.3, D-2.4, D-7.7, E-102; a root's tick where its contracts'
+  definitions state none).** The Databento adapter states a root's
+  minimum price increment from the definition of the contract its series
+  holds (`min_price_increment`): at each session's day in `future.tick`
+  (E-102), and per contract in `future_spec` (D-2.4). Where the
+  definition has none, no tick is stated for that day, and a program
+  that reads `tick(A, T, Tk)` derives nothing there, silently. The
+  vendor's definitions lack it for most of the history of 18 of the
+  pipeline's 50 roots. Counted on the pulls on Nov 29, 2026, the outright
+  definitions with a tick of all: MES 7 of 35, MNQ 7 of 35, UB 5 of 65,
+  TN 5 of 49, QM 79 of 184, NIY 24 of 140, QG 79 of 184, 6B 43 of 141,
+  MGC 15 of 95, 6N 8 of 65, 6Z 24 of 106, CNH 6 of 155, RP 18 of 96, RY 0
+  of 8, DC 31 of 195, CSC 31 of 194, CB 31 of 191, DY 31 of 193. Every
+  definition of the other 32 roots has one. A store staged on Nov 27
+  states MES's tick from 2026-03-17 only, and a strategy sized with a
+  tick floor traded nothing on MES before that day. [D] The adapter
+  takes a root's tick (`tick_sizes`, `--tick-sizes 'ROOT=V;...'`) and reads it
+  where a contract's definition states none, that is no value or one
+  that is not a positive finite number. The day of a session whose held
+  contract's definition has none states the root's in `future.tick`, and
+  a contract of the root without one carries it in `future_spec`, held
+  or not. [D] It is a fallback and not an override: a definition's own
+  tick is kept wherever it has one. A root's tick has changed over the
+  years (ZT, 6E) and the definitions carry that history, which one value
+  per root would flatten. `--point-values` goes the other way and
+  replaces the definitions' `unit_of_measure_qty` for the whole root,
+  since that field is not the currency per point where the two differ
+  (E-68). [D] A value that is not a positive finite number is refused at
+  the option; `--point-values` refuses only what is not a number. A root
+  the option names that the read does not hold is passed over without a
+  note, as one named in `--point-values` is. [D] The stated tick is not
+  read for the root's grid (A-D53). That grid is the adapter's own, for
+  the back-adjustment: nothing stores it, `future.tick` and
+  `future_spec` are rows of the log, and the hot store takes a bar
+  relation's exponents from the prices it holds. Read there, a stated
+  tick would change no bar's price while the prices are on a decimal
+  grid (the same integers summed and divided once at a finer exponent
+  give the same `f64`), and a value on no grid up to 1e-9 would cost the
+  root its own. Left out, `--tick-sizes` changes `future.tick` and the `tick`
+  of `future_spec` and nothing else. A settlement price finer than the
+  root's grid is shifted in `f64` with the option as without it. [D] A
+  day states one tick. Two sessions of a root can close on one day (a
+  day session, then an evening that prints for minutes after the break
+  and not again until a later day), and each states its tick at that
+  day. Where the series rolls between them from a contract without a
+  definition tick to one with it, or the other way, the stated tick
+  beside the definition's would be two rows of one key that differ,
+  which a store refuses, ending the whole ingest. The day states the
+  definition's: a stated tick adds no row to a day that has one, and a
+  definition's takes the place of a stated one on its day. (Two
+  definitions' ticks that differ on such a day are refused as before.)
+  [D] The read's report counts, per root, the sessions whose day states
+  a definition's tick and those whose day states the root's
+  (`roots.ROOT.ticks_from_definition`, `ticks_stated`, in `--report
+  FILE`), and the ingest prints the two for each root the option names
+  and the read holds. An ingest without `--tick-sizes` writes the versions it
+  wrote before, and so does one that names a root whose definitions all
+  state a tick. [D] The option is `--tick-sizes` and not `--ticks`,
+  which is a flag of `abt data query` with another meaning (E-88): one
+  name could not be both a flag and an option with a value. Open, and
+  not changed here: `cli.rs::FLAGS` does not name `ticks`, so the
+  commands' one parser takes `query --ticks` for an option with a value
+  and `query` never sees the flag. For the same reason an ingest given
+  `--ticks 'ROOT=V'` would take it and read it nowhere: the Databento
+  ingest refuses it and names `--tick-sizes`.
+  `abt-data/tests/databento.rs::a_stated_tick_fills_the_days_whose_held_contract_states_none_and_replaces_no_definitions`,
+  `::a_stated_tick_changes_nothing_where_every_definition_states_one`,
+  `::a_tick_that_is_not_a_positive_finite_number_is_refused`,
+  `::a_day_of_two_sessions_states_the_definitions_tick_and_never_the_stated_one_beside_it`,
+  `::a_definitions_tick_that_is_no_increment_is_no_tick`,
+  `::the_tick_sizes_option_of_an_ingest_is_noted_counted_and_stored` (the
+  data layer's own program, `abt-data ingest`, which `abt data ingest`
+  runs too); falsified: `scripts/mutations/e-182-ticks.patch` (the stated
+  tick in the definition's place) and `e-182-one-tick-a-day.patch` (a
+  definition's tick a second row beside the stated one of its day).
 - **E-98 (D-2.3, D-7.7; the GICS levels below the sector).** The Norgate
   adapter emitted only level 1 of `classification/classification_full`
   (the sector), while the lake holds the four GICS levels of its snapshot.
