@@ -158,7 +158,7 @@ const WINDOW_SPAN: (i64, i64) = (3 * 60 * MINUTE, 19 * 60 * MINUTE);
 /// opens and closes: the last of `windows` in force on the bar's day. A bar
 /// that starts outside 03:00 to 19:00 New York is given the window of its
 /// UTC day, which it cannot lie inside.
-fn window_at(windows: &[Window], start: i64) -> Option<(i64, i64)> {
+pub fn window_at(windows: &[Window], start: i64) -> Option<(i64, i64)> {
     let day = start.div_euclid(DAY);
     let w = windows.iter().rev().find(|w| w.from <= day)?;
     let midnight = day * DAY + new_york_offset(day);
@@ -1463,6 +1463,14 @@ impl Databento {
             _ => return Err(DataError::Malformed("a databento source names `files` or `api`, one of them".into())),
         };
         Ok(Databento::new(locator, opts))
+    }
+
+    /// A `session_windows` setting (`ES=09:30-16:00;ZC=10:30-14:15,09:30-14:20@2012-04-09`)
+    /// read as a source's is, for a reader of the same bars that is not
+    /// this adapter (the live gateway's recording, E-187).
+    pub fn session_windows(setting: &str) -> Result<BTreeMap<String, Vec<Window>>, DataError> {
+        let settings: BTreeMap<String, String> = [("files".to_string(), String::new()), ("session_windows".to_string(), setting.to_string())].into_iter().collect();
+        Ok(Databento::from_settings(&settings)?.opts.session_windows)
     }
 
     /// What the locator holds over the options' window, read and made the
