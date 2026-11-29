@@ -139,6 +139,23 @@ fn a_kernel_service_runs_and_answers_over_a_data_service() {
     let o = abt(&["metrics", "--run", &"0".repeat(64), "--data", &d]);
     assert_eq!(o.status.code(), Some(1), "{:?}", text(&o));
 
+    // `abt kernel run --history` (ERRATA E-180): the run keeps what is
+    // asked and its report says which; one that keeps only its window
+    // answers no query of its history, with the reason, and the same run
+    // made again with all of it answers; a word that is neither is refused.
+    let o = with(&["run", "--strategy", "sma_crossover", "--history", "window", FILES[0], FILES[1], FILES[2]]);
+    let (out, err) = text(&o);
+    assert!(o.status.success(), "{}\n{}", out, err);
+    assert!(out.starts_with(&format!("run {}", run)) && out.contains("\"history\":\"window\""), "{}", out);
+    let o = with(&["query", "--run", &run, "--text", "? decide(T, D) at T"]);
+    assert!(!o.status.success() && text(&o).1.contains("keeps only its window"), "{:?}", text(&o));
+    let o = with(&["run", "--strategy", "sma_crossover", "--history", "all", FILES[0], FILES[1], FILES[2]]);
+    assert!(o.status.success() && text(&o).0.contains("\"history\":\"all\""), "{:?}", text(&o));
+    let o = with(&["query", "--run", &run, "--text", "? decide(T, D) at T"]);
+    assert!(text(&o).0.contains(&format!("{} row(s)", decisions)), "{:?}", text(&o));
+    let o = with(&["run", "--strategy", "sma_crossover", "--history", "recent", FILES[0], FILES[1], FILES[2]]);
+    assert!(!o.status.success() && text(&o).1.contains("`recent`"), "{:?}", text(&o));
+
     let _ = kernel_service.kill();
     let _ = data_service.kill();
     let _ = kernel_service.wait();

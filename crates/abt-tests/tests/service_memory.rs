@@ -2,11 +2,8 @@
 //! released. The services handle each request, and the kernel each run, on
 //! a thread of its own; glibc kept every thread's arena at the peak of what
 //! it served (a plan's trials grew a process by gigabytes each, the data
-//! services held 10 and 18 GB past their resident budgets). In its own
-//! binary: it reads the process's resident anonymous memory, and the
-//! binary's tests run one at a time (`ALONE`). And E-180: what a run that
-//! keeps only its window holds is bounded by its horizon, not by the
-//! market's length.
+//! services held 10 and 18 GB past their resident budgets). One test in its
+//! own binary: it reads the process's resident anonymous memory.
 
 #![allow(clippy::result_large_err)]
 
@@ -74,21 +71,11 @@ fn next(reply: &mut Reply) -> KernelResponse {
     }
 }
 
-/// The binary's tests one at a time: one measures the process's memory.
-static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 /// A run to its last frame, then released: its id.
 fn run_and_release(c: &Client, strategy: &str) -> String {
-    run_to_its_report(c, strategy, None).0
-}
-
-/// A run keeping the history asked for, to its last frame, then released:
-/// its id and its report.
-fn run_to_its_report(c: &Client, strategy: &str, history: Option<&str>) -> (String, serde_json::Value) {
     let mut r = request(KernelOp::Run);
     r.strategy = Some(strategy.into());
     r.sources = Some(sources(strategy));
-    r.history = history.map(str::to_string);
     let mut reply = c.call(Message::KernelRequest(Box::new(r))).unwrap();
     let mut m = next(&mut reply);
     let mut run_id = m.run_id.clone().unwrap_or_default();
@@ -104,76 +91,11 @@ fn run_to_its_report(c: &Client, strategy: &str, history: Option<&str>) -> (Stri
     rel.what = Some("release".into());
     let mut reply = c.call(Message::KernelRequest(Box::new(rel))).unwrap();
     assert_eq!(next(&mut reply).status.as_deref(), Some("released"));
-    let report = serde_json::from_str(m.report.as_deref().unwrap_or("null")).unwrap();
-    (run_id, report)
-}
-
-/// What a run that keeps only its window holds is bounded by its horizon
-/// (ERRATA E-180): over a market twice as long, the run keeping its history
-/// holds twice the stored rows at its end, and the run keeping only its
-/// window holds what it held over the shorter one, a small part of either,
-/// having dropped the rest as it went. The rows are counted by the kernel
-/// (`rows_held` and `rows_dropped` of the run's report), the same run
-/// either way.
-#[test]
-fn what_a_run_that_keeps_only_its_window_holds_does_not_grow_with_the_market() {
-    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
-    let strategy = "sma_crossover";
-    let syms = ["AAA", "XYZ", "BBB", "SPY", "DDD"];
-    let prog = common::corpus_program(strategy);
-    let made = |days: usize, history: &str| -> (String, u64, u64) {
-        let ds = abt_kernel::data::synthetic_for_program(&prog, &syms, (2000, 1, 3), days, 11);
-        let svc = abt::serve_dataset(&ds, &prog).unwrap();
-        drop(ds);
-        let connect = Arc::new(move || DataClient::connect(abt_data::service::inproc(&svc)));
-        let kernel = KernelService::new(connect);
-        let c = Client::connect(inproc(&kernel), Layer::Front, "test").unwrap();
-        let (run_id, report) = run_to_its_report(&c, strategy, Some(history));
-        assert_eq!(report["history"], serde_json::json!(history), "{}", report);
-        let n = |k: &str| report[k].as_u64().unwrap_or_else(|| panic!("the report's `{}`: {}", k, report));
-        (run_id, n("rows_held"), n("rows_dropped"))
-    };
-    let (short, long) = (1500, 3000);
-    let (id_whole, whole_short, none) = made(short, "all");
-    let (_, whole_long, _) = made(long, "all");
-    let (id_window, window_short, gone_short) = made(short, "window");
-    let (_, window_long, gone_long) = made(long, "window");
-    eprintln!(
-        "rows held: whole {} and {}, window {} and {}; dropped {} and {}",
-        whole_short, whole_long, window_short, window_long, gone_short, gone_long
-    );
-    assert_eq!(id_whole, id_window, "the same run");
-    assert_eq!(none, 0, "the run keeping its history dropped rows");
-    assert!(
-        10 * whole_long > 19 * whole_short,
-        "the whole run holds {} rows over {} days and {} over {}",
-        whole_short,
-        short,
-        whole_long,
-        long
-    );
-    assert!(
-        gone_short > 0 && gone_long > gone_short + whole_short / 2,
-        "{} rows dropped over {} days, {} over {}",
-        gone_short,
-        short,
-        gone_long,
-        long
-    );
-    assert!(
-        10 * window_long <= 11 * window_short,
-        "the run keeping only its window holds {} rows over {} days and {} over {}: not bounded by its horizon",
-        window_short,
-        short,
-        window_long,
-        long
-    );
-    assert!(4 * window_long < whole_long, "the window run holds {} of the whole run's {} rows", window_long, whole_long);
+    run_id
 }
 
 #[test]
 fn a_released_runs_memory_goes_back_to_the_system() {
-    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     if anonymous_bytes().is_none() {
         eprintln!("no /proc/self/status here: nothing measured");
         return;

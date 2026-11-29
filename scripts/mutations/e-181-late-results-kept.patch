@@ -5,9 +5,9 @@
 diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
 --- a/crates/abt-kernel/src/kernel/mod.rs
 +++ b/crates/abt-kernel/src/kernel/mod.rs
-@@ -3877,7 +3877,7 @@
-                 why
-             )));
+@@ -4066,7 +4066,7 @@
+         if let Err(why) = self.recomputable(key) {
+             return Err(Self::late_behind(key, &why));
          }
 -        let dropped = self.memo.drop_from(key);
 +        let dropped: Vec<MemoKey> = Vec::new();

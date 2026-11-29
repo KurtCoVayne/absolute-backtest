@@ -348,17 +348,24 @@ impl<'a> Executor<'a> {
             history: Some(history),
         };
         let mut ran = kernel.run(self.prog, &req)?;
-        // A run that kept only its window halts when a tuple is received
-        // too long after its bar to be derived again from what the run
-        // holds (E-181). The plan did not ask for the window: the run is
-        // made again with its whole history, under the same id (the rows
-        // the halted run wrote are the whole run's first rows).
+        // A run that kept only its window halts when it meets what is
+        // behind it: a read whose rows its horizon dropped (E-180), or a
+        // tuple received too long after its bar to be derived again from
+        // what the run holds (E-181). The plan did not ask for the window:
+        // the run is made again with its whole history, under the same id
+        // (the rows the halted run wrote are the whole run's first rows).
+        // That run is not bounded by the horizon: it holds what every run
+        // held before E-180.
         let mut again = None;
-        if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::LATE_BEHIND_WINDOW) {
+        if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::BEHIND_WINDOW) {
             again = Some(ran.status.clone());
             req.history = Some(History::All);
             ran = kernel.run(self.prog, &req)?;
         }
+        // A kernel service of protocol 1.3 does not read `history` and
+        // keeps every run whole, saying nothing: the report of a run this
+        // side asked to keep only its window says what it kept.
+        let unheeded = req.history == Some(History::Window) && ran.status == "completed" && ran.report["history"].as_str() != Some(History::Window.name());
         let mut o = Outcome {
             step: a.step.clone(),
             canonical: a.canonical.clone(),
@@ -395,6 +402,20 @@ impl<'a> Executor<'a> {
                 format!(
                     "run {} of step {} was made again with its whole history: keeping only its window, it halted ({})",
                     ran.run_id, a.step, why
+                ),
+            ));
+        }
+        if unheeded {
+            o.warnings.push(warn(
+                "execution",
+                format!(
+                    "run {} of step {} was asked to keep only its window and its kernel kept {}: a kernel service older than protocol 1.4 does not read a run request's `history`",
+                    ran.run_id,
+                    a.step,
+                    match ran.report["history"].as_str() {
+                        Some(h) => format!("history `{}`", h),
+                        None => "its whole history (its report names none)".to_string(),
+                    }
                 ),
             ));
         }
@@ -482,12 +503,32 @@ pub fn embargo(holdout: &Holdout, sample: &Sample, window: &Option<super::Window
     }
 }
 
+/// Whether the plan's steps can run with the history asked for every run
+/// (`--history`, ERRATA E-180): a `ledger` step queries the run its kernel
+/// holds, and a run that keeps only its window answers no such query. The
+/// refusal the kernel would give at that step, after every run was made
+/// and before any trial was written, given before the first run.
+pub fn history_fits(plan: &Plan, history: Option<History>) -> Result<(), Error> {
+    let ledger = plan.steps.iter().find_map(|s| if let Step::Ledger { name, .. } = s { Some(name) } else { None });
+    match (history, ledger) {
+        (Some(History::Window), Some(name)) => Err(Error::Malformed(format!(
+            "study {}: step `{}` reads a ledger of a run from the kernel that holds it, and a run that keeps only its window (`--history window`) answers no such query. Leave `--history` out (a run a `ledger` step reads then keeps its whole history, and every other only its window) or ask for history `all` (`--history all`)",
+            plan.name, name
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The plan's steps run against its program's sample, each run through the
 /// endpoints, and every trial, outcome and the plan written to the data
 /// layer. The order (Q-5.1): the `run` steps the `before` claims read, the
 /// `before` claims, every other step (none that runs the kernel when a
 /// `block` claim failed), the `after` claims, the reports.
 pub fn execute(plan: &Plan, prog: &Program, ends: &Endpoints, opts: &Options) -> Result<Execution, Error> {
+    // Before any run is made: a reveal runs its reveal step alone.
+    if opts.reveal.is_none() {
+        history_fits(plan, opts.history)?;
+    }
     let kernel = ends.kernels.first().ok_or_else(|| Error::Missing("a plan runs on at least one kernel".into()))?;
     let checked = kernel.check(prog)?;
     let normal = super::normal_form(plan, &checked.program_hash).map_err(Error::Malformed)?;

@@ -1,0 +1,16 @@
+# proposition: E-180 (a ledger step under --history window is refused before any run)
+# mutation: the plan's runs are made before the ledger step's query is refused
+# test: cargo test -p abt-tests --test plan_exec a_run_a_ledger_step_reads_keeps_its_history_and_every_other_run_only_its_window
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-query/src/plan/exec.rs b/crates/abt-query/src/plan/exec.rs
+--- a/crates/abt-query/src/plan/exec.rs
++++ b/crates/abt-query/src/plan/exec.rs
+@@ -527,7 +527,7 @@
+ pub fn execute(plan: &Plan, prog: &Program, ends: &Endpoints, opts: &Options) -> Result<Execution, Error> {
+     // Before any run is made: a reveal runs its reveal step alone.
+     if opts.reveal.is_none() {
+-        history_fits(plan, opts.history)?;
++        history_fits(plan, None)?;
+     }
+     let kernel = ends.kernels.first().ok_or_else(|| Error::Missing("a plan runs on at least one kernel".into()))?;
+     let checked = kernel.check(prog)?;

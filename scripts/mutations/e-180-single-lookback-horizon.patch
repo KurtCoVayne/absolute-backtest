@@ -1,0 +1,16 @@
+# proposition: E-180 (the retention horizon is the longest chain of lookbacks)
+# mutation: the horizon is the longest single lookback of any rule, as E-126 took it
+# test: cargo test -p abt-tests --test retention a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a_lag_reads_a_relation_with_a_lag_of_its_own
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -3779,7 +3779,7 @@
+         // first step back to a bar is the week of slack below.
+         let reach = chain_reach(prog, &rels, &rel_ids, &params);
+         horizon = match (horizon, reach.as_ref().and_then(|r| r.iter().copied().max())) {
+-            (Some(h), Some(chain)) => Some(h.max(chain - LINK_GAP)),
++            (Some(h), Some(_)) => Some(h),
+             _ => None,
+         };
+         // A week of slack covers `prev` across weekends and holidays at any resolution.

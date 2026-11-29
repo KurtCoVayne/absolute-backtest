@@ -258,9 +258,9 @@ The forty-bias table's owners after the split: *data* (historical revision, poin
 
 ```
 abt query serve   [--socket PATH] [--data SOCKET|inproc] [--kernel SOCKET|inproc]
-abt plan check    PLAN                         # the plan's normal form, hash, DAG and the trials it will count
-abt plan run      PLAN [--threads N] [--dry-run]
-abt plan reveal   PLAN STEP
+abt plan check    PLAN [--history window|all]  # the plan's normal form, hash, DAG and the trials it will count
+abt plan run      PLAN [--threads N] [--dry-run] [--history window|all]   # the history every run keeps (ERRATA E-180)
+abt plan reveal   PLAN STEP [--history window|all]
 abt plan report   PLAN [--text|--json|--tables]
 abt plan drop     PLAN
 abt metrics       --run ID [--periods N] [--calendar C]

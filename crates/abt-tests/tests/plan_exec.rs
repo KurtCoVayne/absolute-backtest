@@ -13,7 +13,8 @@
 //! renamed is the same plan; one kernel or four give the same outcomes. A
 //! run keeps only its window while it runs unless a `ledger` step reads it
 //! afterwards, `--history` says otherwise, or a tuple received behind the
-//! window halts it, and then it is made again whole (ERRATA E-180, E-181).
+//! window halts it, and then it is made again whole (ERRATA E-180, E-181;
+//! a read behind the window does the same, `tests/retention.rs`).
 
 #![allow(clippy::result_large_err)]
 
@@ -73,7 +74,8 @@ fn rows_dropped(data: &Data, ex: &Execution, step: &str) -> u64 {
 /// its whole history, and every other run with only its window, whose
 /// outputs are all the plan reads. `--history all` keeps every run whole,
 /// with the same outcomes; `--history window` keeps only every run's
-/// window, and the ledger step's query is then refused with the reason.
+/// window, which the ledger step's query cannot read: the plan is refused
+/// with the reason before any run is made.
 #[test]
 fn a_run_a_ledger_step_reads_keeps_its_history_and_every_other_run_only_its_window() {
     let src = momentum_with("kept", FRICTIONLESS);
@@ -96,9 +98,18 @@ fn a_run_a_ledger_step_reads_keeps_its_history_and_every_other_run_only_its_wind
     assert_eq!(json(&all.outcomes), json(&ex.outcomes), "the outcomes do not follow the history the runs keep");
     assert_eq!(abt_query::relation::read(&data_all, &all.ledgers[0].1).unwrap().unwrap().num_rows(), ledger.num_rows());
 
-    let (_, window) = executed(&p, &src, &ds, Some(History::Window));
+    // Refused before any run is made (`exec::history_fits`), naming the
+    // step: no run is in the store, where the refusal of the kernel at the
+    // ledger step's query came after every run and before any trial row.
+    let (data_window, window) = executed(&p, &src, &ds, Some(History::Window));
     let refused = window.map(|_| ()).expect_err("a ledger step over a run that keeps only its window");
-    assert!(refused.contains("keeps only its window") && refused.contains("history `all`"), "{}", refused);
+    assert!(
+        refused.contains("step `rows`") && refused.contains("keeps only its window") && refused.contains("history `all`"),
+        "{}",
+        refused
+    );
+    assert_eq!(data_window.relations("kernel.", ".report").unwrap(), vec![], "runs were made before the refusal");
+    assert!(abt_query::plan::exec::history_fits(&p, None).is_ok() && abt_query::plan::exec::history_fits(&p, Some(History::All)).is_ok());
 }
 
 /// A run that keeps only its window halts when a tuple is received so long

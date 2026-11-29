@@ -134,6 +134,81 @@ fn a_query_binds_a_variable() {
     assert!(!out.status.success() && stderr.contains("ZZZ"), "stderr: {}", stderr);
 }
 
+/// `abt query` reads the kernel after the run, at any bar: its run keeps
+/// the whole history, whatever `--history` says (the window is `abt run`'s,
+/// ERRATA E-126, E-180). Over a market far longer than the program's
+/// retention horizon, a relation asked at four bars of the market's first
+/// months has its four rows, as it has over the short market above; `abt
+/// run` over the same market does drop the rows behind its horizon.
+#[test]
+fn a_query_reads_bars_behind_the_retention_horizon_of_its_run() {
+    let files = strategy_files("trailing_stop");
+    let query = "? momentum(A, T, M) for A = AAA over 2022-04-11 .. 2022-04-14";
+    for history in [None, Some("window")] {
+        let mut args = vec!["query", "--strategy", "trailing_stop", "--text", query, "--synthetic", "--days", "700", "--symbols", "AAA,BBB"];
+        if let Some(h) = history {
+            args.extend(["--history", h]);
+        }
+        args.extend(files.iter().map(|s| s.as_str()));
+        let out = abt(&args);
+        let (stdout, stderr) = text(&out);
+        assert!(out.status.success(), "{:?}\nstdout: {}\nstderr: {}", history, stdout, stderr);
+        assert!(stdout.contains("4 row(s)") && stdout.contains("trailing_stop::momentum#1"), "{:?}: stdout: {}", history, stdout);
+    }
+    let mut args = vec!["run", "--strategy", "trailing_stop", "--synthetic", "--days", "700", "--symbols", "AAA,BBB", "--timing", "--quiet"];
+    args.extend(files.iter().map(|s| s.as_str()));
+    let out = abt(&args);
+    let (stdout, stderr) = text(&out);
+    assert!(out.status.success(), "stdout: {}\nstderr: {}", stdout, stderr);
+    let trimmed = stderr
+        .lines()
+        .find(|l| l.starts_with("timing "))
+        .and_then(|l| l.split(' ').find_map(|kv| kv.strip_prefix("trimmed_rows=")))
+        .and_then(|n| n.parse::<u64>().ok());
+    assert!(trimmed.is_some_and(|n| n > 0), "the run dropped no row behind its horizon: {}", stderr);
+}
+
+/// `abt run` drops the stored rows behind its horizon as it goes (its
+/// default, `--history window`), and keeps every row when it writes
+/// checkpoints or resumes from one, whatever `--history` says (ERRATA
+/// E-135, E-180): a checkpoint carries neither the horizon nor what the
+/// eviction kept behind it. Read from the run's `--timing` line.
+#[test]
+fn a_run_that_writes_or_resumes_checkpoints_keeps_its_whole_history() {
+    let dir = scratch("checkpoints-history");
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = dir.to_string_lossy().to_string();
+    let files = strategy_files("sma_crossover");
+    let run = |more: &[&str]| -> u64 {
+        let mut args = vec!["run", "--strategy", "sma_crossover", "--synthetic", "--days", "700", "--quiet", "--timing"];
+        args.extend(more);
+        args.extend(files.iter().map(String::as_str));
+        let o = abt(&args);
+        let (stdout, stderr) = text(&o);
+        assert_eq!(o.status.code(), Some(0), "{:?}: {}\n{}", more, stdout, stderr);
+        stderr
+            .lines()
+            .find(|l| l.starts_with("timing "))
+            .and_then(|l| l.split(' ').find_map(|kv| kv.strip_prefix("trimmed_rows=")))
+            .and_then(|n| n.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("{:?}: no trimmed_rows in the timing line: {}", more, stderr))
+    };
+    assert!(run(&[]) > 0, "a plain run over a market longer than its horizon dropped no row");
+    assert!(run(&["--history", "window"]) > 0);
+    assert_eq!(run(&["--history", "all"]), 0);
+    assert_eq!(
+        run(&["--history", "window", "--checkpoint-every", "month", "--checkpoint-dir", &out]),
+        0,
+        "a run that writes checkpoints"
+    );
+    let mut written: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().to_string()).collect();
+    written.sort();
+    assert!(written.len() >= 20, "{:?}", written);
+    let from = dir.join(&written[written.len() / 2]).to_string_lossy().to_string();
+    assert_eq!(run(&["--history", "window", "--resume", &from]), 0, "a run resumed from a checkpoint");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `ledger R into NAME` over a store directory writes R's extension to the
 /// store, as over a data service's socket; over a temporary store it is
 /// refused, naming what it needs.

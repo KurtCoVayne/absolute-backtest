@@ -615,6 +615,15 @@ impl<'p, 'e> Fold<'p, 'e> {
             super::outputs::observe_bar(prog, &mut self.kernel, self.last_bar, label, acc)?;
             self.kernel.stats.observe_secs += started.elapsed().as_secs_f64();
         }
+        // A read behind the window whose halt a caller took for no answer:
+        // the run asked to halt on such a read goes no further (E-180).
+        if self.kernel.cfg.halt_behind_window && self.kernel.stats.horizon_misses > 0 {
+            return Err(RunError::BehindWindow(format!(
+                "a read at the bar {} was {}: the rows and results it needed are no longer held. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
+                time::format_timestamp(label),
+                abt_wire::BEHIND_WINDOW
+            )));
+        }
         self.recent.push_back(label);
         if self.recent.len() > 4 {
             self.recent.pop_front();
@@ -691,8 +700,6 @@ impl<'p, 'e> Fold<'p, 'e> {
         out
     }
 
-    /// The stream ended: close every open bucket (finer first) and let the
-    /// executor finish. Returns the run and the kernel (for `explain`).
     /// With the stores trimmed, what the tuples received late since the
     /// last decision barrier dropped, derived again in the order of the
     /// bars before anything reads it (`Kernel::rederive_late`), and the
@@ -700,19 +707,35 @@ impl<'p, 'e> Fold<'p, 'e> {
     /// on read again: the run that keeps its history reads every bar's
     /// rows once it has ended, with the tuple (E-181). At a decision
     /// barrier before the bar is filled and decided, and before the run
-    /// ends.
+    /// ends. What is derived again may read behind the horizon where no
+    /// constant bounds the read (a name's previous row, a `rows` window's
+    /// bars): a read there answered with nothing is a result the run can
+    /// no longer derive, whatever `Kernel::recomputable` allowed, and the
+    /// run halts on it as on a tuple that function refuses.
     pub(crate) fn settle_late(&mut self) -> Result<(), RunError> {
-        let Some(from) = self.kernel.rederive_late() else { return Ok(()) };
+        let missed = self.kernel.stats.horizon_misses;
+        let Some((from, mut behind)) = self.kernel.rederive_late() else { return Ok(()) };
         // The bars observed are the bars the executor recorded.
         if let (Some(acc), true) = (&mut self.ledger_acc, self.result.bars.last().copied() == self.last_bar) {
             let started = std::time::Instant::now();
             let prog = self.kernel.prog;
-            super::outputs::observe_again(prog, &mut self.kernel, &self.result.bars, from, acc)?;
+            match super::outputs::observe_again(prog, &mut self.kernel, &self.result.bars, from, acc) {
+                Err(RunError::BehindWindow(_)) => behind = true,
+                other => other?,
+            }
             self.kernel.stats.observe_secs += started.elapsed().as_secs_f64();
+        }
+        if behind || self.kernel.stats.horizon_misses > missed {
+            return Err(Kernel::late_behind(
+                from,
+                "what the bars from it on read behind the run's horizon is no longer held, so they cannot be derived again",
+            ));
         }
         Ok(())
     }
 
+    /// The stream ended: close every open bucket (finer first) and let the
+    /// executor finish. Returns the run and the kernel (for `explain`).
     pub fn finish(mut self) -> Result<(RunResult, Kernel<'p>), RunError> {
         if self.halted {
             return Err(RunError::Internal("the fold halted on an earlier event".into()));

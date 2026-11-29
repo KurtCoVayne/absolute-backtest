@@ -7,9 +7,9 @@
 
 #![allow(clippy::result_large_err)]
 
-use abt_kernel::kernel::{on_kernel_thread, outputs, replay, CheckpointEvery, DataClient, EventKind, ExecConfig, Replay, RunError, RunResult, SimExecutor};
+use abt_kernel::kernel::{on_kernel_thread, outputs, replay, CheckpointEvery, DataClient, EventKind, ExecConfig, Replay, RunError, SimExecutor};
 use abt_tests as common;
-use abt_tests::{golden_inputs, StrategyParts};
+use abt_tests::{golden_inputs, run_writing, StrategyParts};
 use abt_wire::generated::abt::wire::{QueryForm, Scan, View};
 use arrow::array::{Array, AsArray, RecordBatch};
 use arrow::datatypes::{Float64Type, TimestampNanosecondType, UInt64Type};
@@ -67,15 +67,6 @@ fn bytes(b: &RecordBatch, col: &str) -> Vec<Option<String>> {
 fn bools(b: &RecordBatch, col: &str) -> Vec<Option<bool>> {
     let a = b.column_by_name(col).unwrap_or_else(|| panic!("no column {}", col)).as_boolean();
     (0..a.len()).map(|i| (!a.is_null(i)).then(|| a.value(i))).collect()
-}
-
-/// A run over a data service that writes its outputs there.
-fn run_writing(prog: &abt_kernel::check::Program, client: &DataClient, cfg: ExecConfig) -> Result<RunResult, RunError> {
-    let opts = Replay {
-        write_outputs: true,
-        ..Default::default()
-    };
-    abt_kernel::kernel::run_on(prog, None, client, cfg, &opts)
 }
 
 /// The rows of a relation in the order of a column of sequence numbers.
@@ -552,58 +543,17 @@ fn a_run_made_again_with_another_history_or_thread_count_writes_into_the_same_st
                 cfg.block_eval = block;
                 let r = run_writing(prog, &client, cfg).unwrap_or_else(|e| panic!("{}: the run made again (trim {}, {} thread(s), block {}) is refused: {}", prog.strategy, trim, threads, block, e));
                 dropped += r.stats.trimmed_rows;
-                let prefix = format!("kernel.{}.", r.run_id);
-                let mut names: Vec<String> = client.schemas(Some("kernel")).unwrap().into_iter().map(|s| s.name).filter(|n| n.starts_with(&prefix)).collect();
-                names.sort();
-                let rows: common::RunRows = names.iter().map(|n| (n[prefix.len()..].to_string(), plain(&scan(&client, n)))).collect();
+                let rows = common::run_rows(&client, &r.run_id);
                 let Some((run, before)) = &first else {
                     first = Some((r.run_id.clone(), rows));
                     continue;
                 };
                 assert_eq!(run, &r.run_id, "{}: the way a run is made is no part of its id", prog.strategy);
-                assert_eq!(
-                    before.iter().map(|(n, _)| n).collect::<Vec<_>>(),
-                    rows.iter().map(|(n, _)| n).collect::<Vec<_>>(),
-                    "{}: the relations written",
-                    prog.strategy
-                );
-                for ((name, a), (_, b)) in before.iter().zip(&rows) {
-                    if a == b {
-                        continue;
-                    }
-                    let way = format!("{} (trim {}, {} thread(s), block {})", prog.strategy, trim, threads, block);
-                    match name.as_str() {
-                        // The counters of how the run was made (E-133's open
-                        // part): replaced, and read by no step of a plan.
-                        "report" => {
-                            assert_eq!(a.len(), b.len(), "{}: the report's rows", way);
-                            for (x, y) in a.iter().zip(b) {
-                                assert!(x == y || x.iter().any(|v| v == "stats"), "{}: the report differs outside its stats:\n  {:?}\n  {:?}", way, x, y);
-                            }
-                        }
-                        // What was demanded of each relation and each
-                        // literal, counted: a run that keeps its window
-                        // observes at its barriers, extends its recursive
-                        // relations there and derives on its workers.
-                        "coverage" | "plans" => {
-                            assert_eq!(a.len(), b.len(), "{}: the rows of `{}`", way, name);
-                            assert!(a.iter().zip(b).all(|(x, y)| x[0] == y[0]), "{}: `{}` lists other relations", way, name);
-                        }
-                        _ => {
-                            let i = (0..a.len().min(b.len())).find(|&i| a[i] != b[i]);
-                            panic!(
-                                "{}: `{}` differs ({} rows against {}), first at {:?}:\n  first: {:?}\n  again: {:?}",
-                                way,
-                                name,
-                                a.len(),
-                                b.len(),
-                                i,
-                                i.map(|i| &a[i]),
-                                i.map(|i| &b[i])
-                            );
-                        }
-                    }
-                }
+                // The counters of how the run was made (the report's
+                // `stats` row, the calls and tuples of `coverage` and
+                // `plans`) are replaced, and read by no step of a plan:
+                // every other row is the same row.
+                common::assert_same_run_rows(&format!("{} (trim {}, {} thread(s), block {})", prog.strategy, trim, threads, block), before, &rows);
                 for name in outputs::GROWING {
                     assert!(before.iter().any(|(n, _)| n == name), "{}: `{}` was not written", prog.strategy, name);
                 }

@@ -144,3 +144,16 @@ fn a_1_3_run_request_keeps_its_canonical_bytes_and_1_4_adds_its_history_threads_
     let text = one.canonical().unwrap();
     assert!(text.contains(r#""history":"all""#) && !text.contains("threads") && !text.contains("evaluator"), "{}", text);
 }
+
+/// The words of the halt of a run that keeps only its window are protocol
+/// (ERRATA E-180, E-181): a kernel service writes them into the last
+/// frame's `status`, a free string, and the query layer reads them there to
+/// make the run again with its whole history. Pinned, so that rewording the
+/// halt is a visible change of 1.4; a tuple's halt carries the words every
+/// such halt does.
+#[test]
+fn the_words_of_a_window_runs_halt_are_pinned() {
+    assert_eq!(abt_wire::BEHIND_WINDOW, "behind the window the run keeps");
+    assert_eq!(abt_wire::LATE_BEHIND_WINDOW, "received behind the window the run keeps");
+    assert!(abt_wire::LATE_BEHIND_WINDOW.contains(abt_wire::BEHIND_WINDOW));
+}

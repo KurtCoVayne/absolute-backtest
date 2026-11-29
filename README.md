@@ -1093,8 +1093,8 @@ abt contract --strategy NAME [--json] [(--data STORE|SOCKET | --synthetic ...)] 
 abt table --strategy NAME --table coverage|plan|book|binding|summary|extension|carried|derivation|failure [--rel R] [--at T] [--symbol SYM] [--out FILE] [--json] (--data STORE|SOCKET | --synthetic ...) <files...>
 abt query --strategy NAME --text QUERY [--text QUERY]... [--json] [--out FILE] (--data STORE|SOCKET | --synthetic ...) <files...>
 abt metrics --run RUN (--data SOCKET | --store DIR) [--json]
-abt plan check|run|report|drop PLAN [SOURCES...] [--study NAME] [--threads N] [--dry-run] [--json] (--data SOCKET | --store DIR) [--kernel SOCKET... | --kernels N]
-abt plan reveal PLAN STEP [SOURCES...] [--study NAME] [--json] (--data SOCKET | --store DIR) [--kernel SOCKET... | --kernels N]
+abt plan check|run|report|drop PLAN [SOURCES...] [--study NAME] [--threads N] [--dry-run] [--history window|all] [--json] (--data SOCKET | --store DIR) [--kernel SOCKET... | --kernels N]   (--history: check and run)
+abt plan reveal PLAN STEP [SOURCES...] [--study NAME] [--history window|all] [--json] (--data SOCKET | --store DIR) [--kernel SOCKET... | --kernels N]
 abt lineage PROGRAM [SOURCES...] [--json] (--data SOCKET | --store DIR)
 abt dispute PROGRAM --reason TEXT [SOURCES...] (--data SOCKET | --store DIR)
 abt test TEST on INPUT [--run RUN] [--with NAME=VALUE]... [--over FROM..TO] [--json] (--data SOCKET | --store DIR)
@@ -1110,7 +1110,7 @@ abt data stats [--store DIR] [--relation R] [--json]
 abt data pin|unpin [--store DIR] VERSION | --binding B
 abt data gc [--store DIR] [--disk-budget BYTES]
 abt kernel serve [--socket PATH] --data SOCKET
-abt kernel run|check|contract [--kernel SOCKET] --strategy NAME [--param NAME=VALUE]... [--start DATE] [--end DATE] [--progress N] [--checkpoint-every month|N] [--resume KEY] <files...>
+abt kernel run|check|contract [--kernel SOCKET] --strategy NAME [--param NAME=VALUE]... [--start DATE] [--end DATE] [--progress N] [--checkpoint-every month|N] [--resume KEY] [--history window|all] <files...>
 abt kernel run ... [--mode replay-sim|live-sim|live-broker] [--session S] [--deployment FILE]
 abt kernel query|show|status|control [--kernel SOCKET] --run RUN [--text QUERY | --what FORM | halt | checkpoint | flatten | release]
 abt query serve [--socket PATH] (--data SOCKET | --store DIR) [--kernel SOCKET... | --kernels N]

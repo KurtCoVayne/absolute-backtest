@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
 --- a/crates/abt-kernel/src/kernel/mod.rs
 +++ b/crates/abt-kernel/src/kernel/mod.rs
-@@ -3869,7 +3869,7 @@
+@@ -4063,7 +4063,7 @@
              }
              return Ok(());
          }
 -        if let Err(why) = self.recomputable(key) {
 +        if let (Err(why), false) = (self.recomputable(key), true) {
-             return Err(RunError::Request(format!(
-                 "a tuple at {} was {}: {}. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
-                 time::format_timestamp(key),
+             return Err(Self::late_behind(key, &why));
+         }
+         let dropped = self.memo.drop_from(key);

@@ -289,6 +289,23 @@ fn a_run_that_keeps_only_its_window_is_the_same_run_and_refuses_what_reads_its_h
     assert_eq!((&report["history"], &report["rows_dropped"]), (&serde_json::json!("all"), &serde_json::json!(0)));
     let (_, rows) = query(&c, &run_id, &asked[0]).unwrap();
     assert_eq!(rows, Some(local.decisions.len()));
+    // So does a run resumed from a checkpoint: the checkpoint carries
+    // neither the horizon nor what the eviction kept behind it (E-135).
+    let mut r = of("sma_crossover", KernelOp::Run);
+    r.history = Some("window".into());
+    r.checkpoint_every = Some("month".into());
+    let keys = checkpoint_keys(&run(&c, r));
+    assert!(keys.len() >= 3, "{} checkpoints", keys.len());
+    let mut r = of("sma_crossover", KernelOp::Run);
+    r.history = Some("window".into());
+    r.from_checkpoint = Some(keys[keys.len() / 2].clone());
+    let frames = run(&c, r);
+    let last = frames.last().unwrap();
+    assert_eq!(last.status.as_deref(), Some("completed"), "{:?}", last.report);
+    let report: serde_json::Value = serde_json::from_str(last.report.as_deref().unwrap()).unwrap();
+    assert_eq!((&report["history"], &report["rows_dropped"]), (&serde_json::json!("all"), &serde_json::json!(0)));
+    let (_, rows) = query(&c, &run_id, &asked[0]).unwrap();
+    assert_eq!(rows, Some(local.decisions.len()));
 
     let mut r = of("sma_crossover", KernelOp::Run);
     r.history = Some("recent".into());
@@ -300,7 +317,7 @@ fn a_run_that_keeps_only_its_window_is_the_same_run_and_refuses_what_reads_its_h
 /// trimmed stores carries neither the horizon nor what the eviction kept,
 /// ERRATA E-135, E-180); `show` is answered and the run halts on request.
 #[test]
-fn a_live_run_that_keeps_only_its_window_refuses_a_query_of_its_history_and_a_checkpoint() {
+fn a_running_run_that_keeps_only_its_window_refuses_a_query_of_its_history_and_a_checkpoint() {
     let (prog, _) = common::golden_inputs(&common::corpus_dir().join("strategies/sma_crossover.dsl")).unwrap();
     let ds = abt_kernel::data::synthetic_for_program(&prog, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2000, 1, 3), 4000, 11);
     let c = services(&prog, &ds);
@@ -328,6 +345,71 @@ fn a_live_run_that_keeps_only_its_window_refuses_a_query_of_its_history_and_a_ch
         last = next(&mut reply).unwrap();
     }
     assert!(last.status.as_deref().is_some_and(|s| s.starts_with("halted(") && s.contains("control")), "{:?}", last.status);
+}
+
+/// What a run that keeps only its window holds is bounded by its horizon
+/// (ERRATA E-180): over a market twice as long, the run keeping its history
+/// holds twice the stored rows at its end, and the run keeping only its
+/// window holds what it held over the shorter one, a small part of either,
+/// having dropped the rest as it went. The rows are counted by the kernel
+/// (`rows_held` and `rows_dropped` of the run's report), the same run
+/// either way.
+#[test]
+fn what_a_run_that_keeps_only_its_window_holds_does_not_grow_with_the_market() {
+    let strategy = "sma_crossover";
+    let syms = ["AAA", "XYZ", "BBB", "SPY", "DDD"];
+    let prog = common::corpus_program(strategy);
+    let made = |days: usize, history: &str| -> (String, u64, u64) {
+        let ds = abt_kernel::data::synthetic_for_program(&prog, &syms, (2000, 1, 3), days, 11);
+        let c = services(&prog, &ds);
+        drop(ds);
+        let mut r = of(strategy, KernelOp::Run);
+        r.history = Some(history.into());
+        let frames = run(&c, r);
+        let last = frames.last().unwrap();
+        assert_eq!(last.status.as_deref(), Some("completed"), "{:?}", last.report);
+        let report: serde_json::Value = serde_json::from_str(last.report.as_deref().unwrap()).unwrap();
+        assert_eq!(report["history"], serde_json::json!(history), "{}", report);
+        let n = |k: &str| report[k].as_u64().unwrap_or_else(|| panic!("the report's `{}`: {}", k, report));
+        (last.run_id.clone().unwrap_or_default(), n("rows_held"), n("rows_dropped"))
+    };
+    let (short, long) = (1500, 3000);
+    let (id_whole, whole_short, none) = made(short, "all");
+    let (_, whole_long, _) = made(long, "all");
+    let (id_window, window_short, gone_short) = made(short, "window");
+    let (_, window_long, gone_long) = made(long, "window");
+    eprintln!(
+        "rows held: whole {} and {}, window {} and {}; dropped {} and {}",
+        whole_short, whole_long, window_short, window_long, gone_short, gone_long
+    );
+    assert!(!id_whole.is_empty());
+    assert_eq!(id_whole, id_window, "the same run");
+    assert_eq!(none, 0, "the run keeping its history dropped rows");
+    assert!(
+        10 * whole_long > 19 * whole_short,
+        "the whole run holds {} rows over {} days and {} over {}",
+        whole_short,
+        short,
+        whole_long,
+        long
+    );
+    assert!(
+        gone_short > 0 && gone_long > gone_short + whole_short / 2,
+        "{} rows dropped over {} days, {} over {}",
+        gone_short,
+        short,
+        gone_long,
+        long
+    );
+    assert!(
+        10 * window_long <= 11 * window_short,
+        "the run keeping only its window holds {} rows over {} days and {} over {}: not bounded by its horizon",
+        window_short,
+        short,
+        window_long,
+        long
+    );
+    assert!(4 * window_long < whole_long, "the window run holds {} of the whole run's {} rows", window_long, whole_long);
 }
 
 /// The checkpoint keys among a run's frames.

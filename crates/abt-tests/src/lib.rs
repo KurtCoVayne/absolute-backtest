@@ -282,6 +282,15 @@ pub fn client(prog: &Program, ds: &Dataset) -> abt_kernel::kernel::DataClient {
 /// is not another store's.
 pub type RunRows = Vec<(String, Vec<Vec<String>>)>;
 
+/// A run over a data service that writes its outputs there.
+pub fn run_writing(prog: &Program, client: &abt_kernel::kernel::DataClient, cfg: abt_kernel::kernel::ExecConfig) -> Result<abt_kernel::kernel::RunResult, abt_kernel::kernel::RunError> {
+    let opts = abt_kernel::kernel::Replay {
+        write_outputs: true,
+        ..Default::default()
+    };
+    abt_kernel::kernel::run_on(prog, None, client, cfg, &opts)
+}
+
 /// The outputs of `run` in the store `client` reaches.
 pub fn run_rows(client: &abt_kernel::kernel::DataClient, run: &str) -> RunRows {
     use abt_wire::generated::abt::wire::{QueryForm, Scan, View};

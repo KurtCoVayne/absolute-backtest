@@ -306,6 +306,164 @@ pub(crate) type Derived = Arc<Vec<(Tuple, usize)>>;
 /// its checkpoint's span, so a group cut back by no more bars than that
 /// still serves each of them along its canonical walk.
 pub(crate) const LATE_ROWS_BARS: usize = eval::ROWS_SLACK - 4;
+
+/// A week: what one step back to a bar adds to its duration at a daily or
+/// finer resolution (a weekend with its holidays), and the slack the
+/// retention horizon adds to its longest lookback.
+pub(crate) const LINK_GAP: i64 = 7 * time::DAY;
+
+/// The longest step between two consecutive bars of a calendar: what `prev`
+/// reaches back over, and a lag beyond its duration (it takes the latest
+/// bar at or before `T - D`).
+fn bar_gap(cal: &Cal) -> i64 {
+    match cal {
+        Cal::Weeks(n) => 7 * i64::from(*n) * time::DAY + LINK_GAP,
+        Cal::Months(n) => 31 * i64::from(*n) * time::DAY + LINK_GAP,
+        Cal::Years(n) => 366 * i64::from(*n) * time::DAY + LINK_GAP,
+        Cal::Minutes(n) => i64::from(*n) * time::MIN + LINK_GAP,
+        Cal::Base | Cal::Days | Cal::Sessions | Cal::SessionsOf(_) => LINK_GAP,
+    }
+}
+
+/// The longest span of one bucket of a calendar, from its first base bar to
+/// its label (a session's bars with it: a week holds them).
+fn bucket_span(cal: &Cal) -> i64 {
+    match cal {
+        Cal::Weeks(n) => 7 * i64::from(*n) * time::DAY,
+        Cal::Months(n) => 31 * i64::from(*n) * time::DAY,
+        Cal::Years(n) => 366 * i64::from(*n) * time::DAY,
+        Cal::Minutes(n) => i64::from(*n) * time::MIN,
+        Cal::Base | Cal::Days => time::DAY,
+        Cal::Sessions | Cal::SessionsOf(_) => LINK_GAP,
+    }
+}
+
+/// Per relation, how far back of its bar a derivation of it reads stored
+/// rows (ERRATA E-180): the deepest read of its rules, a read's depth being
+/// the lookbacks that bind its time from the head's (a lag and `prev` with
+/// their calendar's step, a calendar window, a bucket or a session with its
+/// span; nested ones add up; a `rows` window, which `rows_lookback` counts
+/// in bars, adds nothing) plus the reach of the relation read. The
+/// relations of one recursion share its longest reach: a relation read at
+/// an earlier bar of its own recursion is extended bar by bar and read
+/// from the memo (E-126). A time no lookback binds from the head's (the key
+/// an as-of read found, a tuple's own column) is read at the sum of the
+/// rule's lookbacks: no constant bounds it, and such a read behind the
+/// horizon is met where it happens (`Kernel::call`). One entry more than
+/// the relations, for the rules of a head that is none of them. `None`
+/// when a lookback is not a constant.
+fn chain_reach(prog: &Program, rels: &[Arc<RelInfo>], rel_ids: &HashMap<String, usize>, params: &FxHashMap<(String, String), Value>) -> Option<Vec<i64>> {
+    let n = rels.len();
+    // Per relation, its rules' reads: the relation read and the depth.
+    let mut reads: Vec<Vec<(usize, i64)>> = vec![Vec::new(); n + 1];
+    for rule in &prog.rules {
+        let head = rel_ids.get(&rule.head.name).copied();
+        let cal = prog.relations.get(&rule.head.name).map(|s| s.cal.clone()).unwrap_or(prog.decision_cal.clone());
+        let gap = bar_gap(&cal);
+        let secs = |e: &Expr| -> Option<i64> {
+            let d = match e {
+                Expr::Lit(Lit::Duration(d), _) => *d,
+                Expr::Param(p, _) => match params.get(&(rule.unit.clone(), p.clone())) {
+                    Some(Value::Dur(d)) => **d,
+                    _ => return None,
+                },
+                _ => return None,
+            };
+            Some((d.months * 31 + d.days) * time::DAY + d.nanos)
+        };
+        let mut lits: Vec<&Literal> = Vec::new();
+        for l in &rule.body {
+            l.walk(&mut lits);
+        }
+        // The lookbacks: the time each starts from, the time it binds and
+        // its span.
+        let mut steps: Vec<(&Term, &Term, i64)> = Vec::new();
+        for l in &lits {
+            match l {
+                Literal::Builtin(Builtin::Lag { t, n, t1 }, _) => steps.push((t, t1, secs(n)? + gap)),
+                Literal::Builtin(Builtin::Prev { t, t1 }, _) => steps.push((t, t1, gap)),
+                Literal::Builtin(Builtin::SessionOf { t, s, .. }, _) => steps.push((t, s, 0)),
+                Literal::Window { var, kind, base, dur, .. } => {
+                    let span = match kind {
+                        WindowKind::Window | WindowKind::Prior => secs(dur)?,
+                        WindowKind::Rows | WindowKind::PriorRows => 0,
+                        WindowKind::Bucket(c) => bucket_span(c),
+                        WindowKind::Session => LINK_GAP,
+                    };
+                    steps.push((base, var, span));
+                }
+                _ => {}
+            }
+        }
+        let total: i64 = steps.iter().map(|s| s.2).sum();
+        let mut depth: FxHashMap<&str, i64> = FxHashMap::default();
+        if let Some(Term::Var(v, _)) = head.and_then(|h| rule.head.terms.get(rels[h].key_pos)) {
+            depth.insert(v.as_str(), 0);
+        }
+        // Each pass binds the times one lookback further from the head's.
+        for _ in 0..=steps.len() {
+            let mut moved = false;
+            for (from, to, span) in &steps {
+                let (Term::Var(a, _), Term::Var(b, _)) = (from, to) else { continue };
+                let Some(&d) = depth.get(a.as_str()) else { continue };
+                let d = (d + span).min(total);
+                if depth.get(b.as_str()).is_none_or(|&at| at < d) {
+                    depth.insert(b.as_str(), d);
+                    moved = true;
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+        let at = |term: Option<&Term>| match term {
+            Some(Term::Var(v, _)) => depth.get(v.as_str()).copied().unwrap_or(total),
+            _ => total,
+        };
+        for l in &lits {
+            let read = match l {
+                Literal::Atom(a) | Literal::Neg(a) | Literal::Top { atom: a, .. } => rel_ids.get(&a.name).map(|&rel| (rel, at(a.terms.get(rels[rel].key_pos)))),
+                // The latest key at or before its time, of its bucket when
+                // it has one (every key of the bucket with `every`).
+                Literal::AsOf { atom, at: t, within_bucket, .. } => rel_ids.get(&atom.name).map(|&rel| (rel, at(Some(t)) + within_bucket.as_ref().map(bucket_span).unwrap_or(0))),
+                _ => None,
+            };
+            reads[head.unwrap_or(n)].extend(read);
+        }
+    }
+    // The relations of one recursion: each reaches the other.
+    let mut reaches: Vec<Vec<bool>> = Vec::with_capacity(n + 1);
+    for start in &reads {
+        let mut seen = vec![false; n + 1];
+        let mut stack: Vec<usize> = start.iter().map(|r| r.0).collect();
+        while let Some(q) = stack.pop() {
+            if !std::mem::replace(&mut seen[q], true) {
+                stack.extend(reads[q].iter().map(|r| r.0));
+            }
+        }
+        reaches.push(seen);
+    }
+    let mut reach: Vec<i64> = reads.iter().map(|rs| rs.iter().map(|r| r.1).max().unwrap_or(0)).collect();
+    // The longest paths over the recursions, which form no cycle: a pass
+    // per relation at most.
+    for _ in 0..=n + 1 {
+        let mut moved = false;
+        for (r, rs) in reads.iter().enumerate() {
+            for &(q, d) in rs {
+                let through = if reaches[q][r] { reach[q] } else { d.saturating_add(reach[q]) };
+                if through > reach[r] {
+                    reach[r] = through;
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            return Some(reach);
+        }
+    }
+    None
+}
+
 /// The instances a call left stuck: partial head tuples with their errors.
 pub(crate) type StuckSet = Vec<(Vec<Option<Value>>, RunError)>;
 
@@ -1241,6 +1399,17 @@ pub struct ExecConfig {
     /// state tables, a query at an old bar).
     #[serde(skip)]
     pub trim_stores: bool,
+    /// With `trim_stores`: halt at the first read behind the horizon the
+    /// run cannot answer as its whole history would (a derived relation
+    /// read where its results were evicted and no tuple was kept, a walk
+    /// back over bars whose rows were dropped), saying so in the words the
+    /// query layer reads (`abt_wire::BEHIND_WINDOW`), instead of answering
+    /// with nothing and counting it (`KernelStats::horizon_misses`). What a
+    /// run made through the kernel service sets (ERRATA E-180): the plan
+    /// executor then makes the run again with its whole history. `abt run`
+    /// counts, as it has since E-126. Not part of the identity.
+    #[serde(skip)]
+    pub halt_behind_window: bool,
     /// Memo entries below which no eviction pass runs (200,000; the suites
     /// set 0 to evict at every barrier). Not part of the identity.
     #[serde(skip, default = "memo_min_default")]
@@ -1418,6 +1587,7 @@ impl Default for ExecConfig {
             threads: 1,
             parallel_min_rows: 64,
             trim_stores: false,
+            halt_behind_window: false,
             memo_min: 200_000,
             limits: Vec::new(),
             late_reject: false,
@@ -1770,6 +1940,11 @@ pub enum RunError {
     /// explain inputs, a binding of a variable the rule does not have, a
     /// parameter override outside its type or range.
     Request(String),
+    /// A run that keeps only its window met what is behind it (ERRATA
+    /// E-180, E-181): a tuple received too long after its bar, or a read
+    /// whose rows the horizon dropped. The run halts, in the words
+    /// `abt_wire::BEHIND_WINDOW`; the run that keeps its history answers.
+    BehindWindow(String),
     /// An executor configuration the program cannot honour.
     Config(String),
     /// The demand has no binding (K-3.2): the data layer's refusal, naming
@@ -1821,7 +1996,7 @@ impl std::fmt::Display for RunError {
                     (None, None) => write!(f, "the time domain is empty"),
                 }
             }
-            RunError::Request(m) => write!(f, "{}", m),
+            RunError::Request(m) | RunError::BehindWindow(m) => write!(f, "{}", m),
             RunError::Unbound(m) => write!(f, "the demand has no binding: {}", m),
             RunError::Precondition { clause, message } => write!(f, "precondition `{}` refused the run: {}", clause, message),
             RunError::Invariant { clause, t, message } => write!(f, "invariant `{}` failed at {}: {}", clause, time::format_timestamp(*t), message),
@@ -2837,6 +3012,14 @@ pub struct Kernel<'p> {
     pub(crate) horizon_floor: i64,
     pub(crate) evict_cutoff: i64,
     pub(crate) trim_cutoff: i64,
+    /// Per relation, how far back of its bar a derivation of it reads
+    /// stored rows through its rules' calendar lookbacks and those of the
+    /// relations they read (`chain_reach`; nothing for a stored relation).
+    /// The retention horizon holds the longest of them, and a derivation
+    /// at a bar whose reach starts before `trim_cutoff` would read rows
+    /// the trim dropped (`Kernel::call`, E-180). Empty when a lookback is
+    /// not a constant: nothing is trimmed then.
+    pub(crate) reach: Vec<i64>,
     /// The results a late tuple dropped with the stores trimmed, to be
     /// derived again at the next decision barrier before the bar reads any
     /// of them (`rederive_late`, E-181), and the earliest bar such a tuple
@@ -3589,8 +3772,18 @@ impl<'p> Kernel<'p> {
                 stores[cid].insert(b, smallvec::smallvec![Value::Equity(sym), Value::Time(b)]);
             }
         }
+        // The longest chain of lookbacks (E-180): a relation read at a
+        // lagged or a window's bar is first derived there, and reads its
+        // own lookback back from it; the longest single lookback above is
+        // the horizon E-126 gave, which the chain never shortens. A chain's
+        // first step back to a bar is the week of slack below.
+        let reach = chain_reach(prog, &rels, &rel_ids, &params);
+        horizon = match (horizon, reach.as_ref().and_then(|r| r.iter().copied().max())) {
+            (Some(h), Some(chain)) => Some(h.max(chain - LINK_GAP)),
+            _ => None,
+        };
         // A week of slack covers `prev` across weekends and holidays at any resolution.
-        let memo_horizon = horizon.map(|h| h + 7 * time::DAY);
+        let memo_horizon = horizon.map(|h| h + LINK_GAP);
         let n_rels = rels.len();
         let literal_counts: Vec<Vec<(u64, u64, u64)>> = prog.rules.iter().map(|r| vec![(0, 0, 0); r.body.len()]).collect();
         let memo_min = cfg.memo_min;
@@ -3696,6 +3889,7 @@ impl<'p> Kernel<'p> {
             horizon_floor: i64::MIN,
             evict_cutoff: i64::MIN,
             trim_cutoff: i64::MIN,
+            reach: reach.unwrap_or_default(),
             redo: Vec::new(),
             late_from: i64::MAX,
             rows_back: Vec::new(),
@@ -3870,12 +4064,7 @@ impl<'p> Kernel<'p> {
             return Ok(());
         }
         if let Err(why) = self.recomputable(key) {
-            return Err(RunError::Request(format!(
-                "a tuple at {} was {}: {}. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
-                time::format_timestamp(key),
-                abt_wire::LATE_BEHIND_WINDOW,
-                why
-            )));
+            return Err(Self::late_behind(key, &why));
         }
         let dropped = self.memo.drop_from(key);
         self.redo.extend(dropped);
@@ -3885,6 +4074,52 @@ impl<'p> Kernel<'p> {
             w.forget_from(key);
         }
         Ok(())
+    }
+
+    /// The halt of a run that keeps only its window on a tuple at `key`
+    /// received too long after its bar (E-181), in the words the query
+    /// layer reads (`abt_wire::LATE_BEHIND_WINDOW`).
+    pub(crate) fn late_behind(key: i64, why: &str) -> RunError {
+        RunError::BehindWindow(format!(
+            "a tuple at {} was {}: {}. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
+            time::format_timestamp(key),
+            abt_wire::LATE_BEHIND_WINDOW,
+            why
+        ))
+    }
+
+    /// A read behind the horizon the run cannot answer as its whole history
+    /// would (E-134, E-180): `what` at `key`, where its results were
+    /// evicted and no tuple of that bar was kept, or where the rows it
+    /// would be derived from were dropped. Counted
+    /// (`KernelStats::horizon_misses`); a run asked to halt on it
+    /// (`ExecConfig::halt_behind_window`: one made through the kernel
+    /// service) halts before the answer is used, in the words the query
+    /// layer reads (`abt_wire::BEHIND_WINDOW`), so that what it wrote are
+    /// the whole run's first rows.
+    pub(crate) fn missed_behind(&mut self, what: &str, key: i64) -> Result<(), RunError> {
+        self.stats.horizon_misses += 1;
+        if !self.cfg.halt_behind_window {
+            return Ok(());
+        }
+        Err(RunError::BehindWindow(format!(
+            "`{}` was read at {}, {}: the rows and results before {} are no longer held. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
+            what,
+            time::format_timestamp(key),
+            abt_wire::BEHIND_WINDOW,
+            time::format_timestamp(self.evict_cutoff.max(self.trim_cutoff))
+        )))
+    }
+
+    /// Whether a derivation of `rel` at `key` would read stored rows the
+    /// trim dropped: its reach (`chain_reach`) starts before the trim's
+    /// cutoff. The retention horizon holds the reach of every relation
+    /// asked for at the bar decided and of what its lookbacks reach from
+    /// there, so this is a derivation the horizon was not computed for: a
+    /// relation first asked for at a bar already behind (E-180).
+    #[inline]
+    pub(crate) fn reads_dropped(&self, rel: usize, key: i64) -> bool {
+        self.cfg.trim_stores && self.trim_cutoff != i64::MIN && self.reach.get(rel).is_some_and(|reach| key.saturating_sub(*reach) < self.trim_cutoff)
     }
 
     /// The caches beside the memo cut back to the bars before `key` (a late
@@ -3956,10 +4191,11 @@ impl<'p> Kernel<'p> {
     /// was (now with the late tuple), so the run that keeps its history,
     /// deriving each again when it is next asked, derives the same. A halt
     /// met here is memoised and raised where a decision demands it.
-    pub(crate) fn rederive_late(&mut self) -> Option<i64> {
+    pub(crate) fn rederive_late(&mut self) -> Option<(i64, bool)> {
         if self.late_from == i64::MAX {
             return None;
         }
+        let mut behind = false;
         let from = std::mem::replace(&mut self.late_from, i64::MAX);
         let started = std::time::Instant::now();
         let mut keys = std::mem::take(&mut self.redo);
@@ -3979,10 +4215,10 @@ impl<'p> Kernel<'p> {
             for (&i, v) in inputs.iter().zip(&vals[1..]) {
                 pattern[i] = Some(v.clone());
             }
-            let _ = self.call(rel, &pattern);
+            behind |= matches!(self.call(rel, &pattern), Err(RunError::BehindWindow(_)));
         }
         self.stats.warm_secs += started.elapsed().as_secs_f64();
-        Some(from)
+        Some((from, behind))
     }
 
     /// Whether bar `t` is behind the horizon of a run whose stores are

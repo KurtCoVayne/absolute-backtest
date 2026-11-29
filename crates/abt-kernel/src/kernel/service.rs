@@ -124,7 +124,9 @@ impl KernelService {
     /// that neither writes checkpoints at an interval nor resumes from
     /// one: a checkpoint carries neither the horizon nor what the eviction
     /// kept behind it (E-135), and a live run is read while it runs. Any
-    /// other run keeps its whole history, as every run did.
+    /// other run keeps its whole history, as every run did. A run that
+    /// keeps only its window halts at a read behind it that it cannot
+    /// answer as its whole history would (`ExecConfig::halt_behind_window`).
     fn config(prog: &Program, r: &KernelRequest) -> Result<ExecConfig, ErrorMessage> {
         let mut cfg = ExecConfig::from_program(prog);
         cfg.pushdown = r.pushdown;
@@ -136,6 +138,10 @@ impl KernelService {
         };
         let replay = matches!(r.mode.as_deref(), None | Some("replay-sim"));
         cfg.trim_stores = window && replay && r.checkpoint_every.is_none() && r.from_checkpoint.is_none();
+        // A read behind the window that the run cannot answer as its whole
+        // history would halts it, in the words the query layer reads: the
+        // plan executor makes the run again with its whole history.
+        cfg.halt_behind_window = cfg.trim_stores;
         // The request's window, when it has one, over the report block's.
         if r.start.is_some() {
             cfg.start = r.start;

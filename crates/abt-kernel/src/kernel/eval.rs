@@ -889,18 +889,34 @@ impl<'p> Kernel<'p> {
         // memo holds (E-135, E-181), and there is none until a stored row
         // was dropped: a run that has trimmed nothing derives what the
         // whole history derives. The reads are counted, and those answered
-        // with nothing (E-134).
+        // with nothing (E-134): the whole history may hold a row there, so
+        // a run asked to halt on such a read does, before the answer is
+        // used (`Kernel::missed_behind`, E-180).
         if self.behind_horizon(key) {
             if let Some(v) = entity.and_then(|e| pattern[e].as_ref()) {
                 self.stats.horizon_reads += 1;
-                return Ok(match self.memo.latest_row(rel, v) {
-                    Some((t, d)) if t == key => narrow(d),
-                    _ => {
-                        self.stats.horizon_misses += 1;
-                        Arc::new(Vec::new())
+                let kept = match self.memo.latest_row(rel, v) {
+                    Some((t, d)) if t == key => Some(narrow(d)),
+                    _ => None,
+                };
+                return match kept {
+                    Some(d) => Ok(d),
+                    None => {
+                        self.missed_behind(&info.name, key)?;
+                        Ok(Arc::new(Vec::new()))
                     }
-                });
+                };
             }
+        }
+        // A derivation whose lookbacks start before the stores' trim reads
+        // rows the trim dropped: a relation first asked for at a bar the
+        // horizon was not computed for (a walk back, a row's own time
+        // column). Counted as a read behind the horizon answered with
+        // nothing, and derived from what is held unless the run halts on
+        // it (E-180).
+        if self.reads_dropped(rel, key) {
+            self.stats.horizon_reads += 1;
+            self.missed_behind(&info.name, key)?;
         }
         // WF-4 rules out a relation depending on itself at the same time;
         // debug builds (the tests) still check that the checker did its job.
@@ -3403,13 +3419,30 @@ impl<'p> Kernel<'p> {
         let mut e = env.to_vec();
         let probe = self.anchor_probe(cr, plan, env);
         let mut key: super::MemoKey = (probe.as_ref().map(|p| p.0).unwrap_or(0), vec![Value::Time(t)]);
+        let prog = self.prog;
+        let head = prog.rules[cr.idx].head.name.as_str();
         'walk: loop {
             let chunk: Vec<i64> = self.domain(cr, env)?.range(..=upper).rev().take(64).copied().collect();
             if chunk.is_empty() {
                 break;
             }
             for &t1 in &chunk {
+                let missed = self.stats.horizon_misses;
                 let read = probe.as_ref().and_then(|(rel, ent)| self.anchor_holds(*rel, ent, t1, &mut key));
+                // The walk went behind the horizon (E-180): the anchor read
+                // there was answered with nothing (`anchor_holds`), or the
+                // bar's stored rows were dropped and the anchor is solved
+                // over them. The whole history may hold a row there: a
+                // group first called once rows were dropped cannot be
+                // rebuilt as its whole history builds it, and a run asked
+                // to halt on that does, before the group is fed.
+                if self.stats.horizon_misses > missed {
+                    self.stats.horizon_misses = missed;
+                    self.missed_behind(head, t1)?;
+                } else if read.is_none() && self.cfg.trim_stores && t1 < self.trim_cutoff {
+                    self.stats.horizon_reads += 1;
+                    self.missed_behind(head, t1)?;
+                }
                 let anchored = match read {
                     // Debug builds (the tests) solve it too: a lookup is
                     // what the solve would read, with nothing derived.
