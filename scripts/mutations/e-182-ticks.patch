@@ -1,0 +1,17 @@
+# proposition: E-182 (a stated tick fills the days whose held contract's definition states none, and replaces no definition's)
+# mutation: the stated tick in the definition's place
+# test: cargo test -p abt-data --test databento a_stated_tick_fills_the_days_whose_held_contract_states_none_and_replaces_no_definitions
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
+index 0c0fe31..e00cdac 100644
+--- a/crates/abt-data/src/adapters/databento.rs
++++ b/crates/abt-data/src/adapters/databento.rs
+@@ -1222,7 +1222,7 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
+                     tick_day = Some((day, stated, n + 1));
+                 }
+                 _ => {
+-                    if let Some(tk) = defined.or(stated_tick) {
++                    if let Some(tk) = stated_tick.or(defined) {
+                         tick_rows.keys.push(root_key.clone());
+                         tick_rows.t.push(day);
+                         tick_rows.r.push(day);

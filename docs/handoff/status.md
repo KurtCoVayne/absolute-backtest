@@ -278,7 +278,7 @@ From the pipeline's two iteration records. Paths are under `/Users/alejandro/abs
 | 6 | Point values 100 times too large on 17 roots; the store refuses to restate a fact | `02-chat.md:101` | A rebuilt store exists, not verified, not served (`02-chat.md:211`) |
 | 7 | A run's records (4,254 relations) cannot be copied between stores | `02-chat.md:211` | Open |
 | 8 | The full equity store is disabled: one binding took the service to 45 GB in three minutes | `01-mvp.md:125` | Open (E-120) |
-| 9 | Contract specs: no tick size in the minute store; a few old contracts have no point value | `02-chat.md:110` | Open |
+| 9 | Contract specs: no tick size in the minute store; a few old contracts have no point value | `02-chat.md:110` | Open until the store is staged again: `--tick-sizes` states a root's tick where the vendor's definitions have none (E-182) |
 | 10 | Missing data: a daily VIX series, ETFs, industry classification; equity bars end 2026-10-14 | `02-chat.md:111`, `02-chat.md:209` | Open, blocked by 8 |
 
 ### Kernel

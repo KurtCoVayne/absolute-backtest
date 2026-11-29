@@ -9,7 +9,7 @@
 //!                  [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake]
 //!                  [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...]
 //! abt-data ingest  [--store DIR] --adapter databento --from PATH|URL [--class future|equity] [--processing-delay S] [--roll volume|expiry]
-//!                  [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--point-values 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE]
+//!                  [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--point-values 'ROOT=V;...'] [--tick-sizes 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE]
 //!                  [--dataset D --schema ohlcv-1m --symbols A,B --stype-in parent --key-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]
 //! abt-data ingest  [--store DIR] --adapter orats --from PATH|URL [--tickers SPY,SPX] [--terms 'SPX=european:cash:am;...'] [--multiplier 100]
 //!                  [--snapshots true] [--start DATE] [--end DATE] [--token-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]
@@ -28,6 +28,10 @@
 //! `databento` reads DBN or Parquet files, or the historical API at a URL
 //! (`adapters::databento`): futures keyed by `instrument_id` and rolled into
 //! continuous series, equities joined to the store's tickers.
+//! `--point-values` gives a root's currency per point in place of its
+//! definitions' size; `--tick-sizes` gives a root's minimum price increment only
+//! where a definition states none, and a definition's own tick is kept
+//! (ERRATA E-182).
 //! `orats` reads ORATS's strikes files, or its Data API at a URL
 //! (`adapters::orats`): option contracts keyed by their OCC symbols, their
 //! underlyings joined to the store's tickers.
@@ -98,8 +102,8 @@ fn fail(m: &str) -> ! {
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  abt data serve   [--store DIR] [--socket PATH] [--config FILE] [--profile workstation|dedicated] [--clock-rate R [--clock-origin T]] [--grace 'CAL=SECONDS;...'] [--record synthetic --session S --start T --end T [--symbols A,B] [--bar 1m] [--delay MS] [--seed N]]   (a live session recorded while the service serves; abt run --mode live-sim --session S reads it)\n  abt data ingest  [--store DIR] --adapter norgate --from LAKE [--lists 'NAME=LABEL;...'] [--series 'TICKER=NAME;...'] [--tickers 'QQQ=ETF;...'] [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake] [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...] [--measure]\n  abt data ingest  [--store DIR] --adapter databento --from PATH|URL [--class future|equity] [--processing-delay S] [--roll volume|expiry] [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--level bars|session] [--undefined refuse|drop] [--point-values 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE] [--dataset D --schema ohlcv-1m --symbols A,B --stype-in parent --key-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter orats --from PATH|URL [--tickers SPY,SPX] [--terms 'SPX=european:cash:am;...'] [--multiplier 100] [--snapshots true] [--start DATE] [--end DATE] [--token-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]   (the option class from ORATS strikes; the underlyings must be in the store)\n  abt data ingest  [--store DIR] --adapter bundle_v2 --from DIR --class CLASS [--base CAL] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter synthetic --class CLASS [--base CAL] [--days N] [--start DATE] [--symbols A,B,C] [--seed N] [--measure]   (--measure: every hot version's staging report as a JSON line: S2 counts, S3 bytes per structure, S4 checks, the milliseconds of S1 to S5)\n  abt data catalog [--store DIR] [--class CLASS | --sources [--config FILE]]\n  abt data resolve [--store DIR] --demand FILE|- [--config FILE] [--explain] [--dry-run] [--json]\n  abt data query   [--store DIR] 'REL [latest] [at T | over T0..T1] [for KEY,...] [where COL OP VALUE [and ...]] [r <= T]' [--view BINDING|VERSION] [--as-of-seq N] [--explain] [--ticks] [--parquet FILE]\n  abt data stats   [--store DIR] [--relation R] [--json] [--measure]   (--json: each version's record, its attributes included; a hot version's line carries its segment and append bytes, tail rows and journal records; --measure: ST-9's lines of each hot version from its files, bytes per row)
-  abt data consolidate [--store DIR] RELATION [--tails]   (ST-8.7: the journaled appends folded into base segments under the same version id; --tails: the tails too, for a store staged and then served, E-173)\n  abt data pin|unpin [--store DIR] VERSION | --binding B\n  abt data gc      [--store DIR] [--disk-budget BYTES]\n\n  --store DIR   the store (default $ABT_STORE, else ./abt-store)\n  --config FILE the source catalog (D-7.1): the sources beside the store, their offers, prices and quotas, as JSON; without it the store is the only source\n  --demand FILE a demand (D-7.2) as JSON, `-` for standard input; --dry-run plans it and buys nothing, --explain prints the plan's steps, costs and notes\n  --parquet F   write a query's answer to F as Parquet (labels and text as strings) instead of printing it; a run's outputs are kernel.<run>.<relation>\n  --ticks       a hot relation's price and quantity columns as exact decimals (Decimal128 at the finest scale, ST-10.4) instead of their f64 views
+        "usage:\n  abt data serve   [--store DIR] [--socket PATH] [--config FILE] [--profile workstation|dedicated] [--clock-rate R [--clock-origin T]] [--grace 'CAL=SECONDS;...'] [--record synthetic --session S --start T --end T [--symbols A,B] [--bar 1m] [--delay MS] [--seed N]]   (a live session recorded while the service serves; abt run --mode live-sim --session S reads it)\n  abt data ingest  [--store DIR] --adapter norgate --from LAKE [--lists 'NAME=LABEL;...'] [--series 'TICKER=NAME;...'] [--tickers 'QQQ=ETF;...'] [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake] [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...] [--measure]\n  abt data ingest  [--store DIR] --adapter databento --from PATH|URL [--class future|equity] [--processing-delay S] [--roll volume|expiry] [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--level bars|session] [--undefined refuse|drop] [--point-values 'ROOT=V;...'] [--tick-sizes 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE] [--dataset D --schema ohlcv-1m --symbols A,B --stype-in parent --key-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter orats --from PATH|URL [--tickers SPY,SPX] [--terms 'SPX=european:cash:am;...'] [--multiplier 100] [--snapshots true] [--start DATE] [--end DATE] [--token-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]   (the option class from ORATS strikes; the underlyings must be in the store)\n  abt data ingest  [--store DIR] --adapter bundle_v2 --from DIR --class CLASS [--base CAL] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter synthetic --class CLASS [--base CAL] [--days N] [--start DATE] [--symbols A,B,C] [--seed N] [--measure]   (--measure: every hot version's staging report as a JSON line: S2 counts, S3 bytes per structure, S4 checks, the milliseconds of S1 to S5)\n  abt data catalog [--store DIR] [--class CLASS | --sources [--config FILE]]\n  abt data resolve [--store DIR] --demand FILE|- [--config FILE] [--explain] [--dry-run] [--json]\n  abt data query   [--store DIR] 'REL [latest] [at T | over T0..T1] [for KEY,...] [where COL OP VALUE [and ...]] [r <= T]' [--view BINDING|VERSION] [--as-of-seq N] [--explain] [--ticks] [--parquet FILE]\n  abt data stats   [--store DIR] [--relation R] [--json] [--measure]   (--json: each version's record, its attributes included; a hot version's line carries its segment and append bytes, tail rows and journal records; --measure: ST-9's lines of each hot version from its files, bytes per row)
+  abt data consolidate [--store DIR] RELATION [--tails]   (ST-8.7: the journaled appends folded into base segments under the same version id; --tails: the tails too, for a store staged and then served, E-173)\n  abt data pin|unpin [--store DIR] VERSION | --binding B\n  abt data gc      [--store DIR] [--disk-budget BYTES]\n\n  --store DIR   the store (default $ABT_STORE, else ./abt-store)\n  --config FILE the source catalog (D-7.1): the sources beside the store, their offers, prices and quotas, as JSON; without it the store is the only source\n  --demand FILE a demand (D-7.2) as JSON, `-` for standard input; --dry-run plans it and buys nothing, --explain prints the plan's steps, costs and notes\n  --parquet F   write a query's answer to F as Parquet (labels and text as strings) instead of printing it; a run's outputs are kernel.<run>.<relation>\n  --ticks       (query) a hot relation's price and quantity columns as exact decimals (Decimal128 at the finest scale, ST-10.4) instead of their f64 views\n  --tick-sizes 'ROOT=V;...'   (ingest --adapter databento) a root's minimum price increment where a contract's definition states none (E-182): the tick of its sessions' days and the contract's in future_spec; a definition's own tick is kept, where --point-values replaces the definitions' size; --report FILE counts each root's sessions by where their day's tick came from
   --profile P   the memory profile (ST-9.2): workstation (the default: two kernels at a time) or dedicated (four); the served store is prefaulted and locked best effort, the shortfall reported by stats"
     );
     exit(1)
@@ -844,6 +848,11 @@ fn vendor_ingest(a: &Args, adapter: &str) {
             (got, "norgate", serde_json::to_value(&r).unwrap_or_default())
         }
         "databento" => {
+            // `--ticks` is `query`'s flag (E-88); given here it would be
+            // taken and read by nothing (E-182).
+            if a.opts.contains_key("ticks") {
+                fail("--ticks is a flag of `query`; an ingest states a root's tick size with --tick-sizes 'ROOT=V;...'");
+            }
             let mut settings = BTreeMap::new();
             let key = if from.starts_with("http://") || from.starts_with("https://") { "api" } else { "files" };
             settings.insert(key.to_string(), from);
@@ -857,6 +866,7 @@ fn vendor_ingest(a: &Args, adapter: &str) {
                 ("level", "level"),
                 ("undefined", "undefined"),
                 ("point-values", "point_values"),
+                ("tick-sizes", "tick_sizes"),
                 ("settlement", "settlement"),
                 ("commission", "commission"),
                 ("start", "from"),
@@ -889,6 +899,16 @@ fn vendor_ingest(a: &Args, adapter: &str) {
             );
             for (why, n) in r.dropped.iter().filter(|(_, n)| **n > 0) {
                 eprintln!("note: {} rows left out: {}", n, why.replace('_', " "));
+            }
+            // What `--tick-sizes` did to each root it names and the read holds
+            // (E-182); the report carries the two counts for every root.
+            for (root, tick) in &d.options().tick_sizes {
+                if let Some(x) = r.roots.get(root) {
+                    eprintln!(
+                        "note: {}: {} sessions take the tick --tick-sizes states ({}), {} the definition's",
+                        root, x.ticks_stated, tick, x.ticks_from_definition
+                    );
+                }
             }
             (got, "databento", serde_json::to_value(&r).unwrap_or_default())
         }
