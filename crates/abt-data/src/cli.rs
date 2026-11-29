@@ -5,6 +5,8 @@
 //! ```text
 //! abt-data serve   [--store DIR] [--socket PATH] [--config FILE] [--clock-rate R [--clock-origin T]] [--grace 'CAL=SECONDS;...']
 //!                  [--record synthetic --session S --start T --end T [--symbols A,B] [--bar 1m] [--delay MS] [--seed N]]
+//!                  [--record databento_live --session S --symbols ES.v.0,NQ.v.0 --end T [--start T] [--session-windows 'ROOT=HH:MM-HH:MM;...']
+//!                   [--dataset D] [--schema ohlcv-1m] [--stype-in S] [--processing-delay S] [--addr HOST:PORT] [--key-env VAR]]
 //! abt-data ingest  [--store DIR] --adapter norgate --from LAKE [--lists 'NAME=LABEL;...'] [--series 'TICKER=NAME;...'] [--tickers 'QQQ=ETF;...']
 //!                  [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake]
 //!                  [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...]
@@ -102,8 +104,9 @@ fn fail(m: &str) -> ! {
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  abt data serve   [--store DIR] [--socket PATH] [--config FILE] [--profile workstation|dedicated] [--clock-rate R [--clock-origin T]] [--grace 'CAL=SECONDS;...'] [--record synthetic --session S --start T --end T [--symbols A,B] [--bar 1m] [--delay MS] [--seed N]]   (a live session recorded while the service serves; abt run --mode live-sim --session S reads it)\n  abt data ingest  [--store DIR] --adapter norgate --from LAKE [--lists 'NAME=LABEL;...'] [--series 'TICKER=NAME;...'] [--tickers 'QQQ=ETF;...'] [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake] [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...] [--measure]\n  abt data ingest  [--store DIR] --adapter databento --from PATH|URL [--class future|equity] [--processing-delay S] [--roll volume|expiry] [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--level bars|session] [--undefined refuse|drop] [--point-values 'ROOT=V;...'] [--tick-sizes 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE] [--dataset D --schema ohlcv-1m --symbols A,B --stype-in parent --key-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter orats --from PATH|URL [--tickers SPY,SPX] [--terms 'SPX=european:cash:am;...'] [--multiplier 100] [--snapshots true] [--start DATE] [--end DATE] [--token-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]   (the option class from ORATS strikes; the underlyings must be in the store)\n  abt data ingest  [--store DIR] --adapter bundle_v2 --from DIR --class CLASS [--base CAL] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter synthetic --class CLASS [--base CAL] [--days N] [--start DATE] [--symbols A,B,C] [--seed N] [--measure]   (--measure: every hot version's staging report as a JSON line: S2 counts, S3 bytes per structure, S4 checks, the milliseconds of S1 to S5)\n  abt data catalog [--store DIR] [--class CLASS | --sources [--config FILE]]\n  abt data resolve [--store DIR] --demand FILE|- [--config FILE] [--explain] [--dry-run] [--json]\n  abt data query   [--store DIR] 'REL [latest] [at T | over T0..T1] [for KEY,...] [where COL OP VALUE [and ...]] [r <= T]' [--view BINDING|VERSION] [--as-of-seq N] [--explain] [--ticks] [--parquet FILE]\n  abt data stats   [--store DIR] [--relation R] [--json] [--measure]   (--json: each version's record, its attributes included; a hot version's line carries its segment and append bytes, tail rows and journal records; --measure: ST-9's lines of each hot version from its files, bytes per row)
+        "usage:\n  abt data serve   [--store DIR] [--socket PATH] [--config FILE] [--profile workstation|dedicated] [--clock-rate R [--clock-origin T]] [--grace 'CAL=SECONDS;...'] [--record synthetic --session S --start T --end T [--symbols A,B] [--bar 1m] [--delay MS] [--seed N] | --record databento_live --session S --symbols ES.v.0,NQ.v.0 --end T [--start T] [--session-windows 'ROOT=HH:MM-HH:MM;...'] [--dataset D] [--schema ohlcv-1m] [--processing-delay S] [--addr HOST:PORT] [--key-env VAR]]   (a live session recorded while the service serves; abt run --mode live-sim --session S reads it)\n  abt data ingest  [--store DIR] --adapter norgate --from LAKE [--lists 'NAME=LABEL;...'] [--series 'TICKER=NAME;...'] [--tickers 'QQQ=ETF;...'] [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake] [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...] [--measure]\n  abt data ingest  [--store DIR] --adapter databento --from PATH|URL [--class future|equity] [--processing-delay S] [--roll volume|expiry] [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--level bars|session] [--undefined refuse|drop] [--point-values 'ROOT=V;...'] [--tick-sizes 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE] [--dataset D --schema ohlcv-1m --symbols A,B --stype-in parent --key-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter orats --from PATH|URL [--tickers SPY,SPX] [--terms 'SPX=european:cash:am;...'] [--multiplier 100] [--snapshots true] [--start DATE] [--end DATE] [--token-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]   (the option class from ORATS strikes; the underlyings must be in the store)\n  abt data ingest  [--store DIR] --adapter bundle_v2 --from DIR --class CLASS [--base CAL] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter synthetic --class CLASS [--base CAL] [--days N] [--start DATE] [--symbols A,B,C] [--seed N] [--measure]   (--measure: every hot version's staging report as a JSON line: S2 counts, S3 bytes per structure, S4 checks, the milliseconds of S1 to S5)\n  abt data catalog [--store DIR] [--class CLASS | --sources [--config FILE]]\n  abt data resolve [--store DIR] --demand FILE|- [--config FILE] [--explain] [--dry-run] [--json]\n  abt data query   [--store DIR] 'REL [latest] [at T | over T0..T1] [for KEY,...] [where COL OP VALUE [and ...]] [r <= T]' [--view BINDING|VERSION] [--as-of-seq N] [--explain] [--ticks] [--parquet FILE]\n  abt data stats   [--store DIR] [--relation R] [--json] [--measure]   (--json: each version's record, its attributes included; a hot version's line carries its segment and append bytes, tail rows and journal records; --measure: ST-9's lines of each hot version from its files, bytes per row)
   abt data consolidate [--store DIR] RELATION [--tails]   (ST-8.7: the journaled appends folded into base segments under the same version id; --tails: the tails too, for a store staged and then served, E-173)\n  abt data pin|unpin [--store DIR] VERSION | --binding B\n  abt data gc      [--store DIR] [--disk-budget BYTES]\n\n  --store DIR   the store (default $ABT_STORE, else ./abt-store)\n  --config FILE the source catalog (D-7.1): the sources beside the store, their offers, prices and quotas, as JSON; without it the store is the only source\n  --demand FILE a demand (D-7.2) as JSON, `-` for standard input; --dry-run plans it and buys nothing, --explain prints the plan's steps, costs and notes\n  --parquet F   write a query's answer to F as Parquet (labels and text as strings) instead of printing it; a run's outputs are kernel.<run>.<relation>\n  --ticks       (query) a hot relation's price and quantity columns as exact decimals (Decimal128 at the finest scale, ST-10.4) instead of their f64 views\n  --tick-sizes 'ROOT=V;...'   (ingest --adapter databento) a root's minimum price increment where a contract's definition states none (E-182): the tick of its sessions' days and the contract's in future_spec; a definition's own tick is kept, where --point-values replaces the definitions' size; --report FILE counts each root's sessions by where their day's tick came from
+
   --profile P   the memory profile (ST-9.2): workstation (the default: two kernels at a time) or dedicated (four); the served store is prefaulted and locked best effort, the shortfall reported by stats"
     );
     exit(1)
@@ -750,11 +753,10 @@ fn bar_of(a: &Args) -> i64 {
 /// recorded through the data layer's `DataService::record` with its
 /// adapter's subscription (ERRATA E-69).
 fn record(a: &Args, svc: &Arc<DataService>, source: &str, clock: Arc<dyn crate::live::Clock>) -> crate::live::Recording {
-    if source != "synthetic" {
-        fail(&format!(
-            "--record {}: the command line records the synthetic feed; a vendor's live feed is recorded through its adapter's subscription (ERRATA E-69)",
-            source
-        ));
+    match source {
+        "synthetic" => {}
+        "databento_live" => return record_databento(a, svc),
+        _ => fail(&format!("--record {}: the sources recorded are `synthetic` and `databento_live`", source)),
     }
     let session = a.opts.get("session").cloned().unwrap_or_else(|| fail("--record names its session with --session S"));
     let (start, end) = (
@@ -776,6 +778,113 @@ fn record(a: &Args, svc: &Arc<DataService>, source: &str, clock: Arc<dyn crate::
     svc.open_session(&session, "synthetic", &prelude, &labels).unwrap_or_else(|e| fail(&e.to_string()));
     eprintln!("recording session `{}`: {} bars of {} from {}", session, labels.len(), symbols.join(", "), Time(start).iso());
     svc.record(&session, "synthetic", Box::new(feed))
+}
+
+/// `abt data serve --record databento_live --session S --symbols ES.v.0,NQ.v.0
+/// --end T [--start T] [--dataset GLBX.MDP3] [--schema ohlcv-1m] [--stype-in
+/// continuous] [--session-windows 'ES=09:30-16:00;...'] [--processing-delay S]
+/// [--addr HOST:PORT] [--key-env VAR]`: Databento's live gateway recorded into
+/// the store while the service serves (ERRATA E-69, E-187). The key is read
+/// from `$DATABENTO_API_KEY` (or `--key-env`) and never printed. `--start`
+/// asks the gateway to replay from that instant (its intraday replay, the
+/// last 24 hours); without it the session is live from its subscription.
+/// The session plans the base bars closing after the start and by `--end`,
+/// and of those, where roots are named in `--session-windows`, the bars that
+/// lie in some named root's window; the feed ends at `--end`. A root named
+/// in `--session-windows` keeps its bars inside its day's window, as its
+/// ingest does (E-176); its symbols are continuous (`ES.v.0`) and their
+/// rows are keyed so, with `continuous` naming each bar's contract.
+fn record_databento(a: &Args, svc: &Arc<DataService>) -> crate::live::Recording {
+    use crate::adapters::databento::{window_at, Databento, DAY};
+    use crate::adapters::databento_live::{root_of, Gateway, LiveFeed};
+    let opt = |k: &str| a.opts.get(k).map(String::as_str);
+    let session = opt("session").unwrap_or_else(|| fail("--record names its session with --session S")).to_string();
+    let symbols: Vec<String> = opt("symbols")
+        .unwrap_or_else(|| fail("--record databento_live names its --symbols (ES.v.0,NQ.v.0)"))
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let end = parse_time(opt("end").unwrap_or_else(|| fail("--record needs --end T")));
+    let start = opt("start").map(parse_time);
+    let continuous = symbols.iter().all(|s| s.split('.').count() == 3);
+    let gateway = Gateway {
+        addr: opt("addr").unwrap_or("").to_string(),
+        dataset: opt("dataset").unwrap_or("GLBX.MDP3").to_string(),
+        schema: opt("schema").unwrap_or("ohlcv-1m").to_string(),
+        stype_in: opt("stype-in").unwrap_or(if continuous { "continuous" } else { "raw_symbol" }).to_string(),
+        symbols: symbols.clone(),
+        start,
+        key_env: opt("key-env").unwrap_or("").to_string(),
+        ..Gateway::default()
+    };
+    let windows = opt("session-windows")
+        .map(|v| Databento::session_windows(v).unwrap_or_else(|e| fail(&e.to_string())))
+        .unwrap_or_default();
+    let delay = opt("processing-delay")
+        .map(|d| (d.parse::<f64>().unwrap_or_else(|_| fail("--processing-delay takes seconds")) * 1e9).round() as i64)
+        .unwrap_or(0);
+    let bar = crate::resolver::calendar_nanos(gateway.schema.trim_start_matches("ohlcv-")).unwrap_or_else(|| fail(&format!("--schema {}: not a bar schema", gateway.schema)));
+    let now = crate::live::Clock::now(&crate::live::WallClock);
+    let from = start.unwrap_or(now).div_euclid(bar) * bar;
+    if end <= from {
+        fail(&format!("--end {} is not after the session's start {}", Time(end).iso(), Time(from).iso()));
+    }
+    let labels: Vec<i64> = (1..)
+        .map(|k| from + k * bar)
+        .take_while(|t| *t <= end)
+        .filter(|&t| windows.is_empty() || windows.values().any(|w| window_at(w, t - bar).is_some_and(|(o, c)| o <= t - bar && t <= c)))
+        .collect();
+    let live = gateway.connect().unwrap_or_else(|e| fail(&e.to_string()));
+    let mut prelude = live.rows("future", &[], delay).unwrap_or_else(|e| fail(&e.to_string()));
+    prelude.securities = symbols
+        .iter()
+        .map(|s| crate::adapter::Security {
+            key: s.clone(),
+            ticker: root_of(s).to_string(),
+            from: from - DAY,
+            to: None,
+        })
+        .collect();
+    prelude.terms = symbols
+        .iter()
+        .map(|s| crate::adapter::Terms {
+            key: s.clone(),
+            class: "future".into(),
+            multiplier: None,
+            commission_per_contract: None,
+        })
+        .collect();
+    // What a demand binds the session's versions by, as an ingest of the same
+    // bars states it: the calendar, and the roll a continuous symbol names.
+    let mut stated: BTreeMap<String, String> = BTreeMap::new();
+    stated.insert("calendar".into(), gateway.schema.trim_start_matches("ohlcv-").to_string());
+    let rolls: std::collections::BTreeSet<&str> = symbols.iter().filter_map(|s| s.split('.').nth(1)).collect();
+    if continuous && rolls.len() == 1 {
+        match rolls.iter().next().copied() {
+            Some("v") => stated.insert("roll".into(), "volume".into()),
+            Some("c") => stated.insert("roll".into(), "expiry".into()),
+            _ => None,
+        };
+    }
+    prelude.attributes.extend(stated.clone());
+    svc.open_session(&session, "databento", &prelude, &labels).unwrap_or_else(|e| fail(&e.to_string()));
+    eprintln!(
+        "recording session `{}` (gateway session {}): {} planned bars of {} from {} to {}{}",
+        session,
+        live.session_id,
+        labels.len(),
+        symbols.join(", "),
+        Time(from).iso(),
+        Time(end).iso(),
+        if windows.is_empty() {
+            String::new()
+        } else {
+            format!(", {} roots in their windows", windows.len())
+        }
+    );
+    let feed = LiveFeed::new(live, "future", delay).until(end).windows(windows).stated(stated);
+    svc.record(&session, "databento", Box::new(feed))
 }
 
 /// `--measure` (ST-7.4, G-ST2's harness): what staging counted, wrote,

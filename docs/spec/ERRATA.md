@@ -1647,6 +1647,61 @@ batch driver agree on every corpus program. Each bless since:
     session declares its names in its prelude. A tuple of a closed bucket
     that arrives after its barrier is late and is handled by the fold's
     late rule (K-4.4), as in replay.
+- **E-187 (D-5.4, D-7.7, E-69, E-176, A-D56; a vendor's live feed
+  recorded from the command line).** E-69 left the command line for a
+  vendor's live source to the live deployment (M-10). [D] `abt data serve
+  --record databento_live --session S --symbols ES.v.0,NQ.v.0 --end T
+  [--start T] [--session-windows 'ROOT=HH:MM-HH:MM;...'] [--dataset D]
+  [--schema ohlcv-1m] [--stype-in S] [--processing-delay S] [--addr
+  HOST:PORT] [--key-env VAR]` records Databento's live gateway into the
+  store while the service serves, through `DataService::open_session` and
+  `record`, as the synthetic feed is recorded:
+  - **The prelude.** The symbols are keyed as the vendor's (`databento`),
+    as an ingest keys them, so a key the store already holds is the
+    instrument it names. Every relation the adapter records
+    (`future.open` to `future.volume`, `continuous`) is opened empty.
+    `calendar` (the schema's interval) and `roll` (the one a continuous
+    symbol names) are stated, as an ingest of the same bars states them,
+    so a demand binds the session's versions by them (A-D56).
+  - **The plan.** The base bars closing after the start and by `--end`.
+    The start is the gateway's replay start (`--start`, its intraday
+    replay), else the instant of subscription. Where roots are named in
+    `--session-windows`, only the bars that lie in some named root's
+    window.
+  - **The feed.** Each bar as it is accepted. A root named in
+    `--session-windows` keeps its bars inside its day's window, read by
+    the historical adapter's own parser (`Databento::session_windows`).
+    The others are dropped and counted (`LiveFeed::outside_window`), so a
+    recorded day of the root holds the bars a staged day holds (E-176).
+  - **The end.** The feed ends at the first bar closing after `--end`, or
+    at the first message of the gateway's own (a heartbeat, one every 30
+    seconds when nothing is sent) read at or after it. So a replay of the
+    past keeps the bars it replays, and a quiet session still ends on
+    time.
+  - **The key** is read from `$DATABENTO_API_KEY` (or `--key-env`) and
+    never printed.
+  - **Not yet.** What a live R8L needs beyond the recording:
+    - (a) **The recorded day's sessions.** The historical adapter labels a
+      root's session at its last bar's close (E-176), which is not known
+      until the session has ended. So the recording writes no
+      `future.session` row, and `sessions of "ROOT"` has no label on the
+      recorded day until a restaging. A live session needs a label stated
+      before its bars, such as its window's close.
+    - (b) **A roll inside the recorded stretch.** The store's continuous
+      series is back-adjusted to its last contract, so its newest segment
+      is unadjusted. `ES.v.0` at the gateway is the contract the vendor's
+      own volume rule holds. While the two hold the same contract, the
+      recorded bars continue the staged series. When they differ, the
+      series before the roll needs the new gap, which only a restaging
+      gives.
+    - (c) **A contract first met live.** Its terms (`future_spec`,
+      `point_value`, `tick`) are not recorded.
+    - (d) **`reviewed`.** A demand that requires it does not bind the
+      session's versions, which state none.
+  `abt-data/tests/databento.rs::a_recorded_live_session_keeps_a_roots_window_and_ends_at_its_end`;
+  falsified: `scripts/mutations/e-187-window-ignored.patch`,
+  `e-187-end-ignored.patch`.
+
 - **E-70 (D-2.3, D-2.4, D-4.4, D-7.6, D-7.7, Q-6; the option class's data
   as built).**
   - **The option class** (`corpus-v2/catalog/option.dsl`, rendered from the

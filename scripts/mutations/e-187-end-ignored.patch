@@ -1,0 +1,18 @@
+# proposition: E-187 (a recorded live session ends at its end: the first bar closing after it)
+# mutation: a bar closing after the end is recorded
+# test: cargo test -p abt-data --test databento a_recorded_live_session_keeps_a_roots_window_and_ends_at_its_end
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/adapters/databento_live.rs b/crates/abt-data/src/adapters/databento_live.rs
+--- a/crates/abt-data/src/adapters/databento_live.rs
++++ b/crates/abt-data/src/adapters/databento_live.rs
+@@ -461,9 +461,7 @@
+             };
+             let start = hd.ts_event as i64;
+             let close = start + bar_step(hd.rtype);
+-            if self.until.is_some_and(|u| close > u) {
+-                return Ok(None);
+-            }
++            let _ = close;
+             let symbol = self.session.symbol(hd.instrument_id).unwrap_or("").to_string();
+             if !self.inside(&symbol, start, close) {
+                 self.outside_window += 1;
