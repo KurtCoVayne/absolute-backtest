@@ -824,6 +824,15 @@ impl<'p> Kernel<'p> {
         let matches = |tu: &[Value]| pattern.iter().zip(tu.iter()).all(|(p, v)| p.as_ref().map(|p| p == v).unwrap_or(true));
         if info.stored {
             let entity = info.entity_positions.first().and_then(|&e| pattern[e].as_ref());
+            // Behind the trim, at a key no chain of reads keeps (E-184).
+            if let Some(found) = self.stored_behind(rel, key, entity) {
+                let tuples: Vec<(Tuple, usize)> = found?.into_iter().filter(|tu| matches(tu)).map(|tu| (tu, usize::MAX)).collect();
+                let cov = &mut self.coverage[rel];
+                cov.0 += 1;
+                cov.1 += usize::from(!tuples.is_empty());
+                cov.2 += tuples.len();
+                return Ok(Arc::new(tuples));
+            }
             let tuples: Vec<(Tuple, usize)> = self
                 .store_lookup(rel, key, entity)
                 .iter()
@@ -899,11 +908,16 @@ impl<'p> Kernel<'p> {
         // history may hold a row there, so a run asked to halt on such a
         // read does, before the answer is used (`Kernel::missed_behind`,
         // E-180).
+        // Of a relation kept per entity (E-184) an entity with none of its
+        // tuples kept at the key, none after it, had none there once the
+        // relation is known derived at every label from the key on.
         if self.behind_horizon(key) {
             if let Some(v) = entity.and_then(|e| pattern[e].as_ref()) {
                 self.stats.horizon_reads += 1;
                 let kept = match self.memo.latest_row(rel, v) {
                     Some((t, d)) if t == key => Some(narrow(d)),
+                    Some((t, _)) if t > key => None,
+                    _ if self.knows_absent(rel, key) => Some(Arc::new(Vec::new())),
                     _ => None,
                 };
                 return match kept {
@@ -1606,10 +1620,21 @@ impl<'p> Kernel<'p> {
         shared[key_pos] = Some(Value::Time(key));
         let slots = Self::atom_slots(cr, atom);
         // The relation, whole at the bar, read where it lives: a stored
-        // relation's block, a derived one's memoised result.
+        // relation's block, a derived one's memoised result. Behind the
+        // trim each row's entity is read alone (E-184).
         if stored {
+            if self.behind_trim(rel, key) {
+                return Ok(false);
+            }
             let rows = self.store_lookup(rel, key, None);
             return Ok(merge_join_rows(live, next, eslot, entity_pos, &slots, &shared, rows.len(), |j| rows.row(j)));
+        }
+        // Behind the horizon a derived relation is read entity by entity,
+        // each from what was kept of it (`Kernel::call`, E-184): demanded
+        // whole there, its cross-section would be derived from the trimmed
+        // stores.
+        if self.behind_horizon(key) {
+            return Ok(false);
         }
         let mkey: super::MemoKey = (rel, vec![Value::Time(key)]);
         // A halt the whole demand meets is the row-at-a-time path's to
@@ -1641,6 +1666,15 @@ impl<'p> Kernel<'p> {
             };
             let slots = Self::atom_slots(cr, atom);
             let entity = entity_pos.and_then(|e| pat[e].clone());
+            // Behind the trim, at a key no chain of reads keeps (E-184).
+            if let Some(found) = self.stored_behind(rel, key, entity.as_ref()) {
+                for tu in found? {
+                    if pat.iter().zip(tu.iter()).all(|(p, v)| p.as_ref().map(|p| p == v).unwrap_or(true)) {
+                        bind_row(env, &slots, &tu, out);
+                    }
+                }
+                return Ok(());
+            }
             for tu in self.store_lookup(rel, key, entity.as_ref()) {
                 if !pat.iter().zip(tu.iter()).all(|(p, v)| p.as_ref().map(|p| p == v).unwrap_or(true)) {
                     continue;
@@ -1691,7 +1725,7 @@ impl<'p> Kernel<'p> {
                 }
                 return self.bind_tuples_into(cr, atom, env, &Arc::new(found), out);
             }
-            self.asof_stored_into(rel, floor, t, &pat, &mut found);
+            self.asof_stored_into(rel, floor, t, &pat, &mut found)?;
             Arc::new(found)
         } else {
             for &i in &info.inputs {
@@ -1799,10 +1833,13 @@ impl<'p> Kernel<'p> {
     /// from the entity's run of each block when `pat` binds the entity;
     /// with no such key and no floor, the latest row of each identity the
     /// trimmed blocks held behind the retention horizon
-    /// (`Store::trim_before`) that `pat` admits. Appended to `found` in the
-    /// block's order. The one walk the row path (`asof_matches`) and the
-    /// block evaluator (`ColOp::AsofStored`) take.
-    pub(crate) fn asof_stored_into(&mut self, rel: usize, floor: i64, t: i64, pat: &[Option<Value>], found: &mut Vec<(Tuple, usize)>) {
+    /// (`Store::trim_before`) that `pat` admits -- at a `t` behind the trim
+    /// itself, what `Kernel::asof_behind` finds of them, or a read behind
+    /// the horizon (ERRATA E-184). Appended to `found` in the block's order.
+    /// The one walk the row path (`asof_matches`) and the block evaluator
+    /// (`ColOp::AsofStored`, which leaves a read behind the trim to the row
+    /// path) take.
+    pub(crate) fn asof_stored_into(&mut self, rel: usize, floor: i64, t: i64, pat: &[Option<Value>], found: &mut Vec<(Tuple, usize)>) -> Result<(), RunError> {
         let matches = |tu: &[Value]| pat.iter().zip(tu.iter()).all(|(p, v)| p.as_ref().map(|p| p == v).unwrap_or(true));
         let e = self.rels[rel].entity_positions.first().copied();
         let entity = e.and_then(|e| pat[e].as_ref());
@@ -1819,6 +1856,10 @@ impl<'p> Kernel<'p> {
             cur = k - 1;
         }
         if found.len() == start && floor == i64::MIN {
+            if let Some(rows) = self.asof_behind(rel, t, pat) {
+                found.extend(rows?.into_iter().map(|tu| (tu, usize::MAX)));
+                return Ok(());
+            }
             found.extend(
                 self.store(rel)
                     .kept
@@ -1827,6 +1868,7 @@ impl<'p> Kernel<'p> {
                     .map(|tu| (tu.clone(), usize::MAX)),
             );
         }
+        Ok(())
     }
 
     /// The bindings of `env` extended by each of `tuples` the atom's terms
@@ -3432,6 +3474,13 @@ impl<'p> Kernel<'p> {
         let mut key: super::MemoKey = (probe.as_ref().map(|p| p.0).unwrap_or(0), vec![Value::Time(t)]);
         let prog = self.prog;
         let head = prog.rules[cr.idx].head.name.as_str();
+        // An anchor of a relation kept per entity is answered behind the
+        // trim from what was kept, or counted where nothing kept says
+        // (E-184): solved there, it is no read of dropped rows.
+        let anchor_kept = match plan.anchor.as_slice() {
+            [Literal::Atom(a)] => self.rel_ids.get(&a.name).is_some_and(|&r| self.entity_kept[r] || self.stored_kept[r]),
+            _ => false,
+        };
         'walk: loop {
             let chunk: Vec<i64> = self.domain(cr, env)?.range(..=upper).rev().take(64).copied().collect();
             if chunk.is_empty() {
@@ -3450,7 +3499,7 @@ impl<'p> Kernel<'p> {
                 if self.stats.horizon_misses > missed {
                     self.stats.horizon_misses = missed;
                     self.missed_behind(head, t1)?;
-                } else if read.is_none() && self.cfg.trim_stores && t1 < self.trim_cutoff {
+                } else if read.is_none() && self.cfg.trim_stores && t1 < self.trim_cutoff && !anchor_kept {
                     self.stats.horizon_reads += 1;
                     self.missed_behind(head, t1)?;
                 }
@@ -3558,6 +3607,10 @@ impl<'p> Kernel<'p> {
         self.stats.horizon_reads += 1;
         Some(match self.memo.latest_row(rel, e) {
             Some((t, d)) if t == t1 => held(d),
+            // Kept per entity and known derived at every label from `t1`
+            // on: no tuple kept there, none after, none there (E-184).
+            Some((t, _)) if t < t1 && self.knows_absent(rel, t1) => false,
+            None if self.knows_absent(rel, t1) => false,
             _ => {
                 self.stats.horizon_misses += 1;
                 false

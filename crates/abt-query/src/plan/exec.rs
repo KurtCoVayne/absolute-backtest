@@ -130,6 +130,11 @@ pub struct Outcome {
     /// The plan's objective's value (NaN when undefined).
     pub objective: f64,
     pub warnings: Vec<Warning>,
+    /// Why the run was made again with its whole history, when the run
+    /// asked to keep only its window halted on what was behind it (E-180,
+    /// E-181, E-183, E-184): the halted run's status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_whole: Option<String>,
     /// The equity curve over the bars kept.
     #[serde(skip)]
     pub curve: Vec<(i64, f64)>,
@@ -220,6 +225,9 @@ pub struct Execution {
     pub var_trials: f64,
     pub dsr: Option<DeflatedSharpe>,
     pub warnings: Vec<Warning>,
+    /// How many of the outcomes' runs were made again with their whole
+    /// history (each says why, `Outcome::made_whole`).
+    pub made_whole: usize,
     /// When it ran.
     pub at: i64,
 }
@@ -383,6 +391,7 @@ impl<'a> Executor<'a> {
             trading: TradingMetrics::default(),
             trades: TradeMetrics::default(),
             objective: f64::NAN,
+            made_whole: None,
             warnings: ran.report["warnings"]
                 .as_array()
                 .map(|ws| {
@@ -398,6 +407,7 @@ impl<'a> Executor<'a> {
         }
         if let Some(first) = again {
             let why = first.strip_prefix("halted(").and_then(|s| s.strip_suffix(')')).unwrap_or(&first);
+            o.made_whole = Some(why.to_string());
             o.warnings.push(warn(
                 "execution",
                 format!(
@@ -639,6 +649,7 @@ pub fn execute(plan: &Plan, prog: &Program, ends: &Endpoints, opts: &Options) ->
         var_trials: 0.0,
         dsr: None,
         warnings: vec![],
+        made_whole: 0,
         at: opts.now,
     };
     if let Some(w) = &opened.warning {
@@ -1069,6 +1080,7 @@ pub fn execute(plan: &Plan, prog: &Program, ends: &Endpoints, opts: &Options) ->
             out.reports = crate::report::write(ends.data, &out, &report, &plan.report)?;
         }
     }
+    out.made_whole = out.outcomes.iter().filter(|o| o.made_whole.is_some()).count();
     Ok(out)
 }
 

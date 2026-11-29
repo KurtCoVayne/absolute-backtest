@@ -310,6 +310,174 @@ fn a_trimmed_run_resumes_from_a_checkpoint_taken_before_it_dropped_a_row_to_the_
     );
 }
 
+/// A trimmed run resumed from a checkpoint taken while a name is away, once
+/// rows were dropped (ERRATA E-184), on three books: a name's previous row
+/// and a first row bought otherwise, and two recursions over the previous
+/// row from the first (a mean that forgets, a count of the name's rows that
+/// does not). The restore clears the memo and what was kept of each entity,
+/// and the resumed run had no eviction cutoff until its first barrier: its
+/// first warm-up derived every label of the history from the trimmed
+/// stores, and took every old absence for one it knew, so S007, back at the
+/// 120th bar, was bought as a first row, and the recursion restarted from
+/// the rows held, without a word. The checkpoint holds the cutoffs and the
+/// resumed run warms from its bar: a read behind them is answered from what
+/// the run has kept since, or counted. Asked to halt on such a read, every
+/// resumed run halts or is the unbroken run; made to go on, one that
+/// differs counts what it answered with nothing.
+#[test]
+fn a_trimmed_run_resumed_from_a_checkpoint_taken_while_a_name_is_away_reads_behind_its_window_as_the_unbroken_run_or_halts() {
+    let books = [
+        (
+            "resume_away",
+            "    w : Scalar = 0.02\n    w0 : Scalar = 0.03",
+            [
+                "    rel back(A: Equity, @T, T0: Timestamp, P0: Price<USD>)",
+                "    back(A, T, T0, P0) :- universe(A, T), prev_row(A, T, T0), close(A, T0, P0).",
+                "    rel fresh(A: Equity, @T)",
+                "    fresh(A, T) :- first_row(A, T).",
+            ]
+            .join("\n"),
+            [
+                "    decide(T, hold(A, w)) :- back(A, T, T0, P0), close(A, T, P), P > P0.",
+                "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, P0), close(A, T, P), P <= P0.",
+                "    decide(T, hold(A, w0)) :- fresh(A, T).",
+            ]
+            .join("\n"),
+        ),
+        (
+            "resume_away_rec",
+            "    w : Scalar = 0.02",
+            [
+                "    rel lvl(A: Equity, @T, X: Price<USD>)",
+                "    lvl(A, T, P) :- first_row(A, T), close(A, T, P).",
+                "    lvl(A, T, X) :- universe(A, T), close(A, T, P), prev_row(A, T, T0), lvl(A, T0, X0), X = 0.9 * X0 + 0.1 * P.",
+            ]
+            .join("\n"),
+            [
+                "    decide(T, hold(A, w)) :- lvl(A, T, X), close(A, T, P), P > X.",
+                "    decide(T, hold(A, 0)) :- held(A, T, _), lvl(A, T, X), close(A, T, P), P <= X.",
+            ]
+            .join("\n"),
+        ),
+        // A count of each name's rows, which a start from the rows held
+        // changes at every bar.
+        (
+            "resume_away_count",
+            "    w : Scalar = 0.0002",
+            [
+                "    rel seen(A: Equity, @T, K: Scalar)",
+                "    seen(A, T, K) :- first_row(A, T), K = 1.",
+                "    seen(A, T, K) :- universe(A, T), prev_row(A, T, T0), seen(A, T0, K0), K = K0 + 1.",
+            ]
+            .join("\n"),
+            ["    decide(T, hold(A, W)) :- seen(A, T, K), W = w * K."].join("\n"),
+        ),
+    ];
+    for (name, params, rules, decides) in books {
+        let src = common::StrategyParts {
+            name: name.into(),
+            params: params.into(),
+            rules,
+            decides,
+            execution: common::FRICTIONLESS.into(),
+            ..Default::default()
+        }
+        .render();
+        let p = common::program(&src, name);
+        let names: Vec<String> = (0..8).map(|i| format!("S{:03}", i)).collect();
+        let syms: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut ds = abt_kernel::data::synthetic_for_program(&p, &syms, (2018, 1, 2), 200, 29);
+        let mut bars: Vec<i64> = ds.facts["close"].iter().filter_map(|tu| tu[1].as_time()).collect();
+        bars.sort_unstable();
+        bars.dedup();
+        // S007 has no bar from the 30th to the 119th.
+        let away = bars[30]..bars[120];
+        for rel in ["open", "high", "low", "close", "volume"] {
+            ds.facts.get_mut(rel).unwrap().retain(|tu| {
+                let (Some(e), Some(t)) = (tu[0].as_equity(), tu[1].as_time()) else { return true };
+                !(e == 7 && away.contains(&t))
+            });
+        }
+        let client = common::client(&p, &ds);
+        let whole = replayed(&p, &client, &ExecConfig::from_program(&p), &Replay::default()).unwrap().0;
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.trim_stores = true;
+        cfg.halt_behind_window = true;
+        let every = Replay {
+            checkpoint_every: Some(CheckpointEvery::Bars(5)),
+            ..Replay::default()
+        };
+        let (full, keys) = replayed(&p, &client, &cfg, &every).unwrap_or_else(|e| panic!("{}: the unbroken run: {}", name, e));
+        eprintln!(
+            "{}: unbroken, {} rows dropped, {} reads behind the horizon, {} answered with nothing",
+            name, full.stats.trimmed_rows, full.stats.horizon_reads, full.stats.horizon_misses
+        );
+        let unbroken_equal = digest(&full) == digest(&whole);
+        let (mut tried, mut back, mut failed) = (0, 0, Vec::new());
+        for key in &keys {
+            let cp = checkpoints::read(&client, key).unwrap();
+            // Once S007 is back, nothing the book with no recursion reads is
+            // behind the window: resumed, it is the unbroken run.
+            if name == "resume_away" && cp.stats.trimmed_rows > 0 && cp.last_bar >= bars[125] {
+                back += 1;
+                let at = abt_kernel::kernel::time::format_timestamp(cp.last_bar);
+                match replayed(&p, &client, &cfg, &Replay { from: Some(cp), ..Replay::default() }) {
+                    Ok((r, _)) if digest(&r) == digest(&full) => {}
+                    Ok(_) => failed.push(format!("from {}, after S007 is back: differs from the unbroken run", at)),
+                    Err(e) => failed.push(format!("from {}, after S007 is back: {}", at, e)),
+                }
+                continue;
+            }
+            // Every other checkpoint once rows were dropped: taken while
+            // S007 was away, or after it was back (a recursion resumed reads
+            // behind the cutoffs at its first bar, every name's chain).
+            if cp.stats.trimmed_rows == 0 || cp.last_bar <= bars[45] {
+                continue;
+            }
+            if cp.last_bar < bars[115] {
+                tried += 1;
+            } else {
+                back += 1;
+            }
+            let at = abt_kernel::kernel::time::format_timestamp(cp.last_bar);
+            let before = cp.stats.horizon_misses;
+            let mut going = cfg.clone();
+            going.halt_behind_window = false;
+            let (r, _) = replayed(
+                &p,
+                &client,
+                &going,
+                &Replay {
+                    from: Some(cp.clone()),
+                    ..Replay::default()
+                },
+            )
+            .unwrap_or_else(|e| panic!("{} from {}: {}", name, at, e));
+            let misses = r.stats.horizon_misses - before;
+            eprintln!(
+                "{} from {}, going on: {}, {} answered with nothing since",
+                name,
+                at,
+                if digest(&r) == digest(&full) { "the unbroken run" } else { "differs" },
+                misses
+            );
+            if digest(&r) != digest(&full) && misses == 0 {
+                failed.push(format!("from {}, going on: differs from the unbroken run and counts no read behind its window", at));
+            }
+            match replayed(&p, &client, &cfg, &Replay { from: Some(cp), ..Replay::default() }) {
+                Ok((r, _)) if digest(&r) != digest(&full) => failed.push(format!("from {}, asked to halt: it went on and differs from the unbroken run", at)),
+                Ok(_) => {}
+                Err(e) if e.to_string().contains(abt_wire::BEHIND_WINDOW) => {}
+                Err(e) => failed.push(format!("from {}: {}", at, e)),
+            }
+        }
+        assert!(tried >= 5, "{}: {} checkpoints taken while S007 was away", name, tried);
+        assert!(back >= 3, "{}: {} checkpoints taken once S007 was back", name, back);
+        assert!(failed.is_empty(), "{}:\n  {}", name, failed.join("\n  "));
+        assert!(unbroken_equal && full.stats.horizon_misses == 0, "{}: the unbroken run differs from the whole run", name);
+    }
+}
+
 fn golden() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("golden").join("program_hashes.tsv")
 }

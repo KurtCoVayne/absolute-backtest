@@ -45,7 +45,7 @@ Errata E-138 and E-139 are package 2's first part (below); E-141 to E-178 are wr
 
 **Open items found on Nov 25** (a review of the batch by reading; none reproduced by a test yet):
 
-- E-134: a trimmed run restarts the chains of a name absent for longer than the horizon. It can move MW14 through the adapter, so package 5 takes it.
+- E-134: a trimmed run restarts the chains of a name absent for longer than the horizon. It can move MW14 through the adapter, so package 5 takes it. (Closed on Nov 29 by E-184, but for a run with a late `start`.)
 - E-135: a resumed run, or a run with a late tuple, under trimming reads nothing at earlier bars. With package 7's change (a). (Closed on Nov 28 by E-180 and E-181.)
 - E-133's open part: the stats row of a run's report follows the thread count and the history kept, which are not in the run id.
 - E-136: after a restart the hot store's replay keeps the earliest row of a label where the append kept the latest (two rows of one instrument at one new label in one batch). Not reproduced. E-137, found with it, was met on real data on Nov 26 and is fixed.

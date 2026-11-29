@@ -936,6 +936,8 @@ impl<'p> Kernel<'p> {
     pub(crate) fn memo_cleared(&mut self) {
         if self.cfg.trim_stores {
             self.horizon_floor = i64::MAX;
+            // What the eviction kept of each entity went with it (E-184).
+            self.forget_kept();
         }
     }
 

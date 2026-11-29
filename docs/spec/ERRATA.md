@@ -3286,8 +3286,9 @@ batch driver agree on every corpus program. Each bless since:
   store an earlier build's run was written to: `scripts/bench-mw14.sh`
   refuses a store that holds `kernel.*`.
 - **E-134 (E-126, A-D56; a trimmed run and an entity absent for longer
-  than the horizon) -- open, found by reading (Nov 25), reproduced by
-  the review of E-180 (Nov 28).**
+  than the horizon) -- found by reading (Nov 25), reproduced by the
+  review of E-180 (Nov 28), closed by E-184 (Nov 29) but for a run with a
+  late `start` (E-184's open item 1).**
   With the stores trimmed, a call of a derived relation behind the
   memo's oldest bucket with its entity bound is answered from the
   latest tuples the eviction kept for that entity (`eval.rs`, "Behind
@@ -3315,9 +3316,14 @@ batch driver agree on every corpus program. Each bless since:
   otherwise with 174 reads answered with nothing. A run made through
   the kernel service now halts at the first such read and a plan makes
   it again whole (E-180); `abt run` counts and goes on, as before
-  (`tests/retention.rs::a_plan_run_that_keeps_only_its_window_halts_on_the_previous_row_of_a_name_absent_for_longer_than_its_horizon`).
+  (the test named so then halted).
   The halt meets a name listed in mid-run too, where the whole history
   holds nothing either: the fix above is what would tell them apart.
+  E-184 is that fix: the relations a read can reach behind the horizon are
+  derived at every label and each entity's latest tuples of them kept,
+  with the label from which an absence is known, so the walk finds the
+  name's last row, or knows it had none, and the window run halts nowhere
+  (`tests/retention.rs::a_plan_run_that_keeps_only_its_window_reads_the_previous_row_of_a_name_absent_for_longer_than_its_horizon_as_the_whole_run`).
 - **E-135 (K-7.2, K-4.4, E-126; the memo cleared in mid-run under
   trimming) -- found by reading (Nov 25); closed by E-180 and E-181
   (Nov 28).**
@@ -5491,9 +5497,10 @@ batch driver agree on every corpus program. Each bless since:
   made whole and bounds nothing. The remedy is E-134's (the eviction
   keeping each entity's latest tuples of every relation read behind the
   horizon, with whether the relation was derived at every bar since, so
-  that "no tuple" is an answer); it has no erratum number yet. Until
-  then `horizon_misses` of `abt run --timing` on a real store says
-  whether a program's window runs will halt. Stacked on E-183 the case
+  that "no tuple" is an answer): built by E-184, which leaves open a run
+  with a late `start` and the cases it lists. `horizon_misses` of `abt
+  run --timing` on a real store says whether a program's window runs will
+  halt, and `kept_entity_rows` and `kept_anchor_rows` what they keep. Stacked on E-183 the case
   comes sooner on a calendar of buckets: a bucket's and a session's
   horizon is the calendar's longest bucket and a week, where it was a
   year and a week, so on minute bars a name absent for longer than that
@@ -5521,8 +5528,8 @@ batch driver agree on every corpus program. Each bless since:
   `::a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a_calendar_window_reads_a_lagged_row`
   (the chains),
   `::a_plan_run_that_keeps_only_its_window_halts_on_a_rows_window_first_asked_for_in_mid_run`,
-  `::a_plan_run_that_keeps_only_its_window_halts_on_the_previous_row_of_a_name_absent_for_longer_than_its_horizon`
-  (the halt, and the whole run made into the halted run's store),
+  `::a_plan_run_that_keeps_only_its_window_reads_the_previous_row_of_a_name_absent_for_longer_than_its_horizon_as_the_whole_run`
+  (a halt until E-184, which keeps what the read reaches),
   `::a_plan_makes_a_run_that_halts_on_a_read_behind_its_window_again_with_its_whole_history`;
   `outputs.rs::a_run_made_again_with_another_history_or_thread_count_writes_into_the_same_store`;
   `kernel_service.rs::a_run_that_keeps_only_its_window_is_the_same_run_and_refuses_what_reads_its_history`
@@ -5762,7 +5769,13 @@ batch driver agree on every corpus program. Each bless since:
     counts with its calendar's widest step (a month on a monthly
     calendar, which the week of slack did not cover) and an as-of read
     within a bucket with the bucket. What the year also covered is
-    kept: the executor's volatility window reads the price relation at
+    kept (corrected by E-184: two things the year covered were not, a
+    `rows` window on a calendar each instrument has of its own, whose rows
+    the trim counted in the union's labels, a third of a window on three
+    roots whose sessions end at three instants, now counted per
+    instrument; and a name's previous row behind the horizon, which E-184
+    keeps per entity; and the step of `prev` on such a calendar is the
+    union's, not any instrument's across its absence): the executor's volatility window reads the price relation at
     its own last bars, by evaluation when the relation is derived (the
     view `close@m30` of a program deciding on `minutes(30)`), and
     behind the eviction's cutoff such a read was answered as absent.
@@ -5785,7 +5798,8 @@ batch driver agree on every corpus program. Each bless since:
     all still held. `Memo::oldest` is left to the unit tests. Open: once
     a trim has run, an entity first asked for behind the cutoff (E-134;
     on the plan path E-180's halt, which the plan cures by making the
-    run whole).
+    run whole); E-184 keeps what such a read reaches per entity, but for
+    a `rows` window first asked for there.
   - **The horizon follows the chains of reads, on the calendars' own
     labels.** The retention horizon (E-126) kept the longest single
     lookback of any rule (`memo_horizon`), not the longest chain of
@@ -5838,7 +5852,17 @@ batch driver agree on every corpus program. Each bless since:
     steps back through several relations) trims nothing, and
     `Kernel::unbounded_reads` names the reads. Open as before: a group
     of a `rows` window, or an entity's previous row, first asked for
-    behind the cutoff (E-134, E-180's halt).
+    behind the cutoff (E-134, E-180's halt); the previous row is kept per
+    entity by E-184. Corrected by E-184: a `rows` window whose rows read
+    a dated lookback, asked for at some bars only, is fed from its last
+    call, so its rows read behind what the chains keep (a month of rows
+    each reading ninety days back, asked for at month starts); the
+    trimmed run answered those reads with nothing and counted nothing,
+    on this change and on the base alike. The chain is not closed for
+    such a window: since E-184 the read is counted and the window run
+    halts, and the plan makes it again whole. And held, `prev` on a
+    calendar each instrument has of its own is followed only to the
+    reads that what is kept per entity does not answer (E-184).
   - **A checkpoint** records the bound it was taken under
     (`Checkpoint::bound`) and `Fold::restore` refuses another: a
     checkpoint an earlier build took of a run with a `start` that this
@@ -5853,12 +5877,15 @@ batch driver agree on every corpus program. Each bless since:
     the checkpoint holds every row, as the unbroken run does, which
     derives behind the eviction's cutoff what the whole history derives,
     and the run resumed as trimmed answered such a read from the memo the
-    restore cleared, with nothing. Open (the library only): until its
-    first barrier a run resumed from a checkpoint of trimmed stores has
-    neither the trim's cutoff nor the eviction's (`Fold::restore` sets
-    the one to its least and the other is not recorded), so a read in that
-    bar behind the unbroken run's eviction cutoff is derived from the rows
-    held and not counted. The checkpoint due at the window's last bar is no
+    restore cleared, with nothing. Until its first barrier a run resumed
+    from a checkpoint of trimmed stores had neither the trim's cutoff nor
+    the eviction's (`Fold::restore` set the one to its least and the other
+    was not recorded), so a read in that bar behind the unbroken run's
+    eviction cutoff was derived from the rows held and not counted (the
+    library only): a recursion over a name's previous row then started
+    again from the rows held, for every name, not only in that bar. Closed
+    by E-184: the checkpoint records both (`Checkpoint::cutoffs`). The
+    checkpoint due at the window's last bar is no
     longer taken (it was taken when the next tuple arrived), and one a
     control request asks for at that bar is answered as at the data's
     last bar ("the run ended before its next decision bar closed").
@@ -5901,8 +5928,8 @@ batch driver agree on every corpus program. Each bless since:
   `::a_plan_makes_a_run_that_halts_on_a_tuple_its_window_left_out_again_with_its_whole_history`
   (a lagged row refused where it is read, a calendar window's mean noted
   and halted on at the bar's end),
-  `::a_plan_run_that_keeps_only_its_window_halts_on_a_lookback_first_derived_at_the_previous_row_of_a_name_back_after_an_absence`,
-  `::a_plan_run_that_keeps_only_its_window_halts_on_a_months_mean_first_derived_in_the_first_month_at_the_previous_row_of_a_name_back_after_an_absence`,
+  `::a_plan_run_that_keeps_only_its_window_reads_a_lookback_at_the_previous_row_of_a_name_back_after_an_absence_as_the_whole_run`,
+  `::a_plan_run_that_keeps_only_its_window_reads_a_months_mean_of_the_first_month_at_the_previous_row_of_a_name_back_after_an_absence_as_the_whole_run`,
   `tests/checkpoint.rs::a_checkpoint_resumes_under_the_bound_it_was_taken_under_and_no_other`,
   `::a_trimmed_run_resumes_from_a_checkpoint_taken_before_it_dropped_a_row_to_the_unbroken_run`,
   `abt-kernel` `kernel::reach::tests`; falsified:
@@ -5919,6 +5946,236 @@ batch driver agree on every corpus program. Each bless since:
   `e-183-derivation-over-dropped-rows.patch`,
   `e-183-whole-reach-reads-held.patch`,
   `e-183-resumed-trimmed-before-a-drop.patch`.
+- **E-184 (06-performance 3.1, E-126, E-134, E-180, E-183; what a read of
+  an entity can still reach after the trim is kept per entity).** A run
+  that keeps only its window answered an entity's read behind its horizon
+  from the latest tuples the eviction kept of the temporal recursions
+  alone, so a name back after an absence longer than the horizon, or listed
+  once rows were dropped, found nothing where the whole run finds its
+  previous row (E-134), and the window run made through the kernel service
+  halted and was made again whole (E-180): on real stores, nearly always.
+  Under E-183 the horizon of a bucket or a session is its calendar's
+  longest and a week, not a year, so on minute bars a thin root absent for
+  hours or days meets it, and on equities a name halted or out of an index
+  (the replay of Nov 29: DXC back after 16 months, KDP after 4 years, both
+  read through `prev_row`). The window run then bounded nothing. [D] **What
+  is kept, per entity.** The relations a read can reach behind the
+  horizon are found from the program (`reach::reads_behind`): a relation a
+  rule reads as of a bar with no bucket, or within a bucket of a calendar
+  each instrument has of its own; at a key the rule takes from a tuple (an
+  entity's previous row); at a bar of a `rows` window (a group fed again
+  after its entity's absence solves the bars of the absence); at a `prev` on
+  a calendar each instrument has of its own; and at any key bound from
+  those. A time variable is dated when the head's key reaches it through
+  `prev`, `lag`, `session_of`, a calendar window, an as-of read within a
+  bucket of a calendar of all instruments, or a copy. Of such a derived
+  relation with an entity and no input (`Kernel::entity_kept`; a temporal
+  recursion as before, E-126) the eviction keeps each entity's latest
+  tuples (`Memo::latest_rows`, `latest_block`). The open-loop ones are
+  derived at every label of their calendar as the fold passes it, in
+  stratum order, at each decision barrier before the eviction
+  (`Kernel::keep_entities`, as `trim_stores` has warmed the recursions),
+  while the stores hold what each reads, so that what is kept of an entity
+  is its latest tuples and not those some read happened to ask for. At each
+  eviction each is checked to have been derived at every label of its
+  calendar it drops, with no instance left stuck
+  (`Kernel::keep_before_eviction`): from the earliest label that holds
+  (`known_from`), an entity with none of its tuples kept at a key and none
+  after had none there, and "no tuple" is an answer (`Kernel::knows_absent`,
+  read by `call` and `anchor_holds`); where it does not hold, or at a key
+  older than the entity's latest kept, the read is one answered with
+  nothing, as before. A run with a `start` derives from its window's first
+  decision bar (whether or not it keeps the whole stream, so that both make
+  the same calls), and knows nothing of the bars before it. Of such a
+  stored relation (`stored_kept`) the trim keeps each identity's latest
+  dropped row and each entity's rows at its anchors (`Store::trim_keeping`,
+  `Store::anchored`): an anchor is the latest key of an entity's tuples of a
+  derived relation read as of a bar with no floor (`walked`: the
+  `universe` an entity's previous row walks back) that the eviction dropped
+  (`Kernel::anchors`), the key a read at the entity's previous row lands
+  on; rows at a key that is no longer an anchor are let go. A read of such
+  a relation behind the trim (`Kernel::stored_behind`, from `call`,
+  `atom_matches_into` and, by declining, `merge_join_atom`) is answered
+  from the anchor's rows when its key is the entity's anchor, with none
+  when every identity of the entity has its latest dropped row no later
+  than the key, and is otherwise a read behind the horizon answered with
+  nothing (`missed_behind`): before, the trimmed block was read as empty,
+  without a word. An as-of read of such a relation behind the trim, no key
+  held at or before its bar having a row (`Kernel::asof_behind`, from
+  `asof_stored_into`; the block evaluator leaves it to the row path), is
+  answered from the entity's rows kept at its bar when the bar is one of its
+  anchors, else from the latest row kept of each identity when every one of
+  them is keyed no later than the bar (those at the latest of their keys),
+  and is otherwise a read behind the horizon answered with nothing: before,
+  the latest row kept of each identity answered it whatever its key.
+  With such a relation the stores are trimmed no later than
+  the memo's eviction, so the anchors are known for every key dropped.
+  What is kept is bounded by the entities times the relations kept per
+  entity (their latest tuples, and the rows at their anchors), not by the
+  history: `KernelStats::kept_entity_rows`, `kept_anchor_rows`, printed by
+  `abt run --timing` beside `horizon_reads` and `horizon_misses`. A run
+  whose memo was cleared (a resumed one) knows nothing of what was kept
+  (`Kernel::forget_kept`), and the anchors' rows are not in a checkpoint:
+  the checkpoint of trimmed stores records the eviction's and the trim's
+  cutoffs (`Checkpoint::cutoffs`), so the resumed run is behind them from
+  its first bar, and derives the relations kept per entity from the
+  checkpoint's bar on (`Fold::restore`, `keep_entities`); a read behind
+  them that what it has kept since does not answer is counted, and halts a
+  run asked to halt there.
+  [D] **An instrument's absence is no horizon of every other.** On a
+  calendar each instrument has of its own (the sessions) the widest step of
+  `prev` is the union's (`Calendars::longest_step`): it was the widest step
+  of any instrument's own sessions, so one root absent for seventy days
+  kept seventy days of every root. Held, the step across an instrument's
+  absence is followed only to the reads that what is kept per entity does
+  not answer (`reach::rule_reads`): not to a relation kept per entity, nor
+  to a stored relation read at the session itself (the latest row kept of
+  each identity is the row there when the instrument had none since,
+  `stored_behind`), and to every other read, an as-of read of a stored
+  relation (a tick size, whose series goes on through the absence: the
+  latest row kept is later than the session) and a derived relation kept
+  whole or not at all. Such a program holds the absence of every
+  instrument it reads so, as before E-184. [D] **The
+  window-bounds review's three cases (of E-183, Nov 29).** (1) A weekly
+  program reading the week before through a name's previous row, the name
+  absent thirty-six weeks: on the stacked tree it differed in process (242
+  fills against 240, 73 reads answered with nothing) and halted through the
+  service; it is the whole run, halting nowhere. (2) A `rows` window on a
+  session clock whose instruments' sessions end at three instants: its rows
+  were counted, where the memo is evicted and the stores trimmed, in labels
+  of the union of every instrument's sessions, a third of what a window
+  reads; it differed at one thread and not at four. They are counted per
+  instrument on its own sessions, over the instruments trading since the
+  union's count (`Kernel::rows_back_from`, in `evict_memo` and
+  `trim_stores`), and it is the whole run under both evaluators on one
+  thread and four (a correction of E-183, whose text says so). (3) A `rows`
+  window whose rows each read the close of ninety days before, asked for at
+  month starts: the group is fed from its last call, a month back, and each
+  bar it is fed reads behind what the chains of reads keep (they take a
+  `rows` window as reading its own bar); the trimmed run decided otherwise
+  and counted nothing (0 fills of 27). The read is now one behind the
+  window: counted in process, and the window run made through the service
+  halts and the plan makes it again whole, whose outcome is the plan's
+  executed with `--history all`. Not made exact here (open below).
+  [D] **The count.** A plan's execution says how many of its runs were made
+  again with their whole history (`Execution::made_whole`) and each such
+  outcome why (`Outcome::made_whole`, the halted run's status), in `abt plan
+  run --json` and a line of its text, beside the warning E-180 added.
+  [D] Four tests of E-180 and E-183 asserted the halt the remedy removes:
+  a name absent longer than the horizon, a forty-day mean first derived at
+  a name's previous row, a month's mean of the first month so, and the plan
+  executor's remaking on the first of them. The first three now hold the
+  window run to the whole run's rows, halting nowhere; the executor's test
+  is made on a book that still halts (a `rows` window first asked for in
+  mid-run, which what is kept per entity cannot rebuild). The derivation
+  at a name's previous row that reads rows the trim dropped
+  (`Kernel::reads_dropped`, E-180, E-183) is held by a market mean, a
+  relation with no entity, which is not kept per entity and still halts;
+  `e-180-service-goes-on-behind-window.patch`,
+  `e-183-derivation-over-dropped-rows.patch` and
+  `e-183-whole-reach-reads-held.patch` name those tests now, and
+  `e-183-memo-behind-the-executor.patch`,
+  `e-183-resumed-trimmed-before-a-drop.patch`,
+  `e-183-window-not-stepped.patch` and `e-152-asof-walk.patch` are made
+  again for their moved hunks.
+  [D] **The review of E-184 (Nov 29).** Four reads the remedy answered
+  otherwise than the whole run, three of them in silence, each sound on
+  E-183 (a halt or the whole run). (1) A stored series read as of a name's
+  previous row (`close(A, _, P0) asof T0`, the name out of the universe
+  for 340 bars and trading): the walk to the row, a halt before, is
+  answered now, and the as-of read behind the trim took the latest close
+  kept, sixteen months later (333 reads behind the horizon, none counted);
+  `asof_behind` above. (2) A tick size read as of a root's session before
+  57 days away: the chains no longer followed the step, the trim dropped
+  the rows there and the same latest row answered; the step is followed to
+  such a read, above. (3) A trimmed run resumed from a checkpoint taken
+  while a name was away (the library only): with no cutoff until its first
+  barrier, the resumed run's first warm-up derived every label of the
+  history from the trimmed stores and took every old absence for known, so
+  the name back was bought as a first row (12 of 14 checkpoints); the
+  checkpoint's cutoffs, above. (4) Forty names back at once at one bar
+  behind the horizon: the set evaluator's merge join demanded the whole
+  derived relation there, the entity unbound, which is derived from the
+  trimmed stores (`reads_dropped`): the run halted on one thread and not on
+  four. Behind the horizon the merge join leaves a derived relation to the
+  reads of each row (`merge_join_atom`), as behind the trim a stored one.
+  A derived relation kept per entity whose tuples go on through an
+  instrument's absence, read at the instrument's session before it, is
+  counted and halts through the service (open (2) below).
+  **Open.** (1) A run with a late `start` knows nothing before its window's
+  first decision bar: a name last seen before it and back once rows were
+  dropped, or a name listed after the first trim of such a run whose walk
+  reaches those bars, is a read answered with nothing (the plan makes the
+  run again whole); deriving the kept relations over the bars before the
+  window is the cost E-183 removed. A plan's run whose window opens with
+  its data is not concerned; its runs over a window and its walk-forward
+  folds open late (`plan::exec`), and on equities, where names are listed
+  in mid-history, such a run is made again whole nearly always (the review
+  measured one name listed after the first trim: 300 of 438 reads behind
+  the horizon answered with nothing). (2) A read behind the horizon at a key older
+  than the entity's latest tuple kept of a derived relation (a relation not
+  gated by the universe, read at the previous row of a name that went on
+  having its tuples while out of the universe, or one read at a root's
+  session before its absence whose tuples go on at the other roots'
+  labels) is answered with nothing: the derived relations keep each
+  entity's latest tuples, not its tuples at its anchors, as the stored ones
+  do. (3) A `rows` window first asked for
+  in mid-run, the third case above, and a group of a window cold after a
+  late tuple or a resume still read behind the window (counted; halted
+  through the service). (4) An anchor is the latest key of a relation
+  walked as of a bar; a key a rule takes from another tuple (an ex-date) is
+  a read behind the horizon as before. (5) Not measured on a real store:
+  the kept rows and the halts of the acceptance backtest and the books are
+  the orchestrator's measurement; on synthetic markets in the test build
+  the run that keeps only its window took MW14 (120 names, 1,500 days)
+  4.7 s against the whole run's 4.5 s (0.13 s of it the warm-up) and R8L
+  (26 roots, 420 days) 15.8 s against 14.3 s (1.9 s). (6) An
+  as-of read of a relation of the book's own state (a cooldown over
+  `entered`) is not kept per entity and halts behind the horizon. (7) What
+  is kept grows with the entities the run has seen, not with its history
+  (the anchors, `Store::kept`, `Memo::latest_rows` keep a delisted name's
+  latest): flat at a fixed set of entities. (8) A resumed run knows no
+  absence before its checkpoint's bar, and a recursion over a name's
+  previous row met behind the cutoffs at its first bar is counted (a halt
+  through the service, where checkpoints keep the whole history anyway).
+  `abt-tests/tests/retention.rs::a_trimmed_weekly_run_reads_the_previous_row_of_a_name_absent_for_months`,
+  `::a_trimmed_run_on_a_session_clock_keeps_the_rows_of_each_instruments_sessions`,
+  `::a_rows_window_of_lagged_rows_asked_for_at_month_starts_is_held_or_made_again_whole`
+  (the review's three cases),
+  `::a_futures_book_of_the_acceptance_shape_keeps_its_window_over_roots_absent_listed_late_and_back_after_a_long_gap`
+  (EMA and session VWAP on `minutes(3)` over six roots, one absent five
+  days, one two, one listed on the fortieth day, one absent fifty: the whole
+  run at one thread and four under both evaluators, in process and through
+  the service, 1,922 reads behind the horizon answered from what was kept,
+  none with nothing, 70,976 rows held of 328,822 where E-183 held 145,434,
+  the memo's horizon under twenty days),
+  `::a_name_that_leaves_the_universe_and_comes_back_sixteen_months_later_reads_its_previous_row_and_its_total_return_index_as_the_whole_run`,
+  `::a_late_window_does_not_take_what_it_never_derived_for_an_absence`,
+  `::a_plan_run_that_keeps_only_its_window_halts_on_a_market_mean_first_derived_at_the_previous_row_of_a_name_back_after_an_absence`,
+  and E-180's and E-183's tests as rewritten:
+  `::a_plan_run_that_keeps_only_its_window_reads_the_previous_row_of_a_name_absent_for_longer_than_its_horizon_as_the_whole_run`,
+  `::a_plan_run_that_keeps_only_its_window_reads_a_lookback_at_the_previous_row_of_a_name_back_after_an_absence_as_the_whole_run`,
+  `::a_plan_run_that_keeps_only_its_window_reads_a_months_mean_of_the_first_month_at_the_previous_row_of_a_name_back_after_an_absence_as_the_whole_run`,
+  `::a_plan_makes_a_run_that_halts_on_a_read_behind_its_window_again_with_its_whole_history`
+  (the count in the plan's JSON); the review of E-184:
+  `::a_stored_series_read_as_of_a_names_previous_row_after_sixteen_months_out_of_the_universe_is_read_at_that_row`,
+  `::a_stored_series_read_as_of_an_instruments_session_before_its_absence_is_held_for_it`,
+  `::a_derived_relation_with_tuples_through_an_absence_read_at_an_instruments_session_before_it_is_counted_never_silent`,
+  `::every_name_back_at_once_after_the_universe_was_empty_for_months_is_read_from_what_was_kept_of_each`,
+  `::a_recursion_over_prev_on_each_roots_own_sessions_reads_across_an_absence_from_what_was_kept_of_the_root`,
+  `tests/checkpoint.rs::a_trimmed_run_resumed_from_a_checkpoint_taken_while_a_name_is_away_reads_behind_its_window_as_the_unbroken_run_or_halts`.
+  Falsified: `scripts/mutations/e-184-entities-not-kept.patch`,
+  `e-184-absence-unknown.patch`, `e-184-absence-assumed.patch`,
+  `e-184-no-warm-up.patch`, `e-184-anchor-rows-let-go.patch`,
+  `e-184-stored-behind-unread.patch`, `e-184-rows-in-union-labels.patch`,
+  `e-184-session-step-per-instrument.patch`,
+  `e-184-asof-behind-takes-the-latest-row.patch`,
+  `e-184-own-prev-never-followed.patch`,
+  `e-184-own-prev-followed-everywhere.patch`,
+  `e-184-merge-join-derives-behind.patch`,
+  `e-184-merge-join-reads-trimmed-blocks.patch`,
+  `e-184-checkpoint-without-cutoffs.patch`,
+  `e-184-resume-warms-the-history.patch`.
 - **E-98 (D-2.3, D-7.7; the GICS levels below the sector).** The Norgate
   adapter emitted only level 1 of `classification/classification_full`
   (the sector), while the lake holds the four GICS levels of its snapshot.

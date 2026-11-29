@@ -1,6 +1,6 @@
 # proposition: E-180 (a run made through the service halts at a read behind its window)
 # mutation: a run made through the service counts a read behind its window and goes on, as `abt run` does
-# test: cargo test -p abt-tests --test retention a_plan_run_that_keeps_only_its_window_halts_on_the_previous_row_of_a_name_absent_for_longer_than_its_horizon
+# test: cargo test -p abt-tests --test retention a_plan_run_that_keeps_only_its_window_halts_on_a_rows_window_first_asked_for_in_mid_run
 # Applied by scripts/mutate.sh; the test must fail under it.
 diff --git a/crates/abt-kernel/src/kernel/service.rs b/crates/abt-kernel/src/kernel/service.rs
 --- a/crates/abt-kernel/src/kernel/service.rs

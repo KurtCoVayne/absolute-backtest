@@ -1,0 +1,16 @@
+# proposition: E-184 (on a calendar each instrument has of its own a rows window's rows are counted on the instrument's sessions)
+# mutation: the rows are counted in labels of the union of every instrument's sessions
+# test: cargo test -p abt-tests --test retention a_trimmed_run_on_a_session_clock_keeps_the_rows_of_each_instruments_sessions
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4171,7 +4171,7 @@
+     /// the calendar has no `n` labels yet.
+     pub(crate) fn rows_back_from(&self, res: &Cal, t: i64, n: usize) -> Option<i64> {
+         let union = *self.domains.get(res)?.range(..=t).rev().nth(n)?;
+-        if !res.per_entity() {
++        if !res.per_entity() || n > 0 {
+             return Some(union);
+         }
+         let mut back = union;

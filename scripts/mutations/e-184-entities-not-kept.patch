@@ -1,0 +1,16 @@
+# proposition: E-184 (the eviction keeps each entity's latest tuples of every relation a read can reach behind the horizon)
+# mutation: the eviction keeps each entity's latest tuples of the temporal recursions alone
+# test: cargo test -p abt-tests --test retention a_trimmed_weekly_run_reads_the_previous_row_of_a_name_absent_for_months
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4696,7 +4696,7 @@
+         // behind the horizon (ERRATA E-184).
+         let mut chained: FxHashSet<usize> = self.recursive_rels.iter().copied().collect();
+         if self.cfg.trim_stores {
+-            chained.extend((0..self.entity_kept.len()).filter(|&r| self.entity_kept[r]));
++            chained.extend((0..self.entity_kept.len()).filter(|&r| self.entity_kept[r] && false));
+             self.keep_before_eviction(cutoff);
+         }
+         self.memo.evict_before(cutoff, &self.asof_read, &entity_pos, &chained);

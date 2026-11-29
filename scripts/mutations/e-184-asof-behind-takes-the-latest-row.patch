@@ -1,0 +1,16 @@
+# proposition: E-184 (an as-of read behind the trim is answered with the rows kept at its bar, or a row kept no later than it, or counted)
+# mutation: such a read takes the latest row kept of each identity, whatever its key
+# test: cargo test -p abt-tests --test retention a_stored_series_read_as_of_a_names_previous_row_after_sixteen_months_out_of_the_universe_is_read_at_that_row
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4173,7 +4173,7 @@
+     /// trim. Taken whatever its key, the latest row kept answered a read at
+     /// a name's previous row with a later row, the name having traded since.
+     pub(crate) fn asof_behind(&mut self, rel: usize, t: i64, pat: &[Option<Value>]) -> Option<Result<Vec<Tuple>, RunError>> {
+-        if !self.asof_behind_trim(t) {
++        if !self.asof_behind_trim(t) || true {
+             return None;
+         }
+         self.stats.horizon_reads += 1;

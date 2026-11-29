@@ -5,10 +5,10 @@
 diff --git a/crates/abt-kernel/src/kernel/colops.rs b/crates/abt-kernel/src/kernel/colops.rs
 --- a/crates/abt-kernel/src/kernel/colops.rs
 +++ b/crates/abt-kernel/src/kernel/colops.rs
-@@ -512,6 +512,7 @@
+@@ -521,6 +521,7 @@
              pat[epos] = Some(Value::Equity(ids[r as usize]));
              found.clear();
-             self.asof_stored_into(rel, lo, t0, &pat, &mut found);
+             self.asof_stored_into(rel, lo, t0, &pat, &mut found).ok()?;
 +            found.retain(|(tu, _)| tu.contains(&Value::Time(t0)));
              match found.as_mut_slice() {
                  [] => {}

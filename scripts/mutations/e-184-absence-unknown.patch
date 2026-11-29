@@ -1,0 +1,16 @@
+# proposition: E-184 (behind the horizon an entity with no tuple kept at a key, none after, of a relation derived at every label from there, had none there)
+# mutation: a read behind the horizon that finds no tuple kept at its key is a read answered with nothing, whatever is known
+# test: cargo test -p abt-tests --test retention a_name_that_leaves_the_universe_and_comes_back_sixteen_months_later_reads_its_previous_row_and_its_total_return_index_as_the_whole_run
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -917,7 +917,7 @@
+                 let kept = match self.memo.latest_row(rel, v) {
+                     Some((t, d)) if t == key => Some(narrow(d)),
+                     Some((t, _)) if t > key => None,
+-                    _ if self.knows_absent(rel, key) => Some(Arc::new(Vec::new())),
++                    _ if self.knows_absent(rel, key) && false => Some(Arc::new(Vec::new())),
+                     _ => None,
+                 };
+                 return match kept {

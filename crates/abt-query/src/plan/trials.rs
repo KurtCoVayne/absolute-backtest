@@ -271,6 +271,7 @@ pub fn write_judged(data: &Data, lineage: &str, program_hash: &str, binding: &st
         var_trials: 0.0,
         dsr: None,
         warnings: vec![],
+        made_whole: 0,
         at,
     };
     let row = TrialRow {

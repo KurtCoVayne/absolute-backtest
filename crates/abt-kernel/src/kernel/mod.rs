@@ -184,6 +184,12 @@ impl Memo {
         self.len + self.latest.len()
     }
 
+    /// The tuples kept of the evicted buckets as entities' latest (ERRATA
+    /// E-184): what the run holds of each entity behind its horizon.
+    pub(crate) fn kept_rows(&self) -> usize {
+        self.latest_rows.values().map(|(_, d)| d.len()).sum::<usize>() + self.latest_block.values().map(|b| b.rows.len()).sum::<usize>()
+    }
+
     /// Drop every result keyed before `cutoff`, keeping the latest of each
     /// `keep` relation per inputs.
     fn evict_before(&mut self, cutoff: i64, keep: &FxHashSet<usize>, entity_pos: &[Option<usize>], chained: &FxHashSet<usize>) {
@@ -872,6 +878,15 @@ pub struct KernelStats {
     pub horizon_reads: usize,
     #[serde(default)]
     pub horizon_misses: usize,
+    /// What the run keeps of each entity behind its horizon at its end
+    /// (ERRATA E-184): the derived tuples kept as entities' latest
+    /// (`Memo::latest_rows` and the blocks kept whole), and the stored rows
+    /// kept at entities' anchors (`Store::anchored`). They follow the history
+    /// kept, so they are in process only (`--timing`), like the clocks.
+    #[serde(skip)]
+    pub kept_entity_rows: usize,
+    #[serde(skip)]
+    pub kept_anchor_rows: usize,
     /// Seconds in the fold's phases: the stream's tuples met at the door and
     /// stored (one clock a batch: its time less its barriers and checkpoints),
     /// the barriers' fills, decisions and executor steps, and the wait for the
@@ -2234,11 +2249,21 @@ pub struct Store {
     /// identity: what an `asof` read reaching behind the horizon finds.
     #[serde(default)]
     pub kept: Vec<Tuple>,
+    /// Of the blocks trimmed away, each entity's rows at its anchors, the
+    /// keys a read at the entity's previous row lands on (ERRATA E-184,
+    /// `trim_keeping`), with their keys. Not in a checkpoint: a run resumed
+    /// from one answers such a read as one behind the horizon.
+    #[serde(skip)]
+    pub anchored: FxHashMap<Value, AnchorRows>,
     /// Rows ever inserted, trimmed ones included (the coverage report's
     /// "tuples in the data").
     #[serde(default)]
     pub inserted: u64,
 }
+
+/// An entity's rows kept at its anchors behind the trim, each with its key
+/// (`Store::anchored`, ERRATA E-184).
+pub type AnchorRows = Vec<(i64, Tuple)>;
 
 /// The block of `key` for a tuple of `width` values. A new key's block is
 /// sized like the block inserts went to before, which is shrunk to its rows:
@@ -2425,6 +2450,48 @@ impl Store {
             self.open = None;
         }
         dropped
+    }
+
+    /// `trim_before` of a relation read at keys no chain of reads keeps (an
+    /// entity's previous row, ERRATA E-184): every identity's latest dropped
+    /// row is kept, and so are the dropped rows of each entity at its anchors
+    /// (`anchors`, by the entity at position `entity`), the rows a read at
+    /// the entity's previous row finds however long ago that row is. Rows
+    /// kept at a key that is no longer one of their entity's anchors are let
+    /// go: what an entity can be read at behind the trim is bounded by its
+    /// anchors, not by the history.
+    pub fn trim_keeping(&mut self, cutoff: i64, identity: &[usize], entity: usize, anchors: &FxHashMap<Value, smallvec::SmallVec<[i64; 2]>>) -> usize {
+        if self.by_time.first_key_value().map(|(k, _)| *k >= cutoff).unwrap_or(true) {
+            return 0;
+        }
+        self.anchored.retain(|e, rows| match anchors.get(e) {
+            Some(keys) => {
+                rows.retain(|(k, _)| keys.contains(k));
+                !rows.is_empty()
+            }
+            None => false,
+        });
+        for (&k, block) in self.by_time.range(..cutoff) {
+            for tu in block.iter() {
+                if anchors.get(&tu[entity]).is_some_and(|keys| keys.contains(&k)) {
+                    self.anchored.entry(tu[entity].clone()).or_default().push((k, smallvec::SmallVec::from(tu)));
+                }
+            }
+        }
+        self.trim_before(cutoff, identity, true)
+    }
+
+    /// The rows the trim kept of the entity `v` (at position `entity`): those
+    /// at its anchors, with their keys, and each of its identities' latest
+    /// (`kept`, sorted by tuple, so by the first column).
+    pub fn kept_of(&self, entity: usize, v: &Value) -> (Option<&AnchorRows>, Vec<&Tuple>) {
+        let latest: Vec<&Tuple> = if entity == 0 {
+            let lo = self.kept.partition_point(|tu| tu[0] < *v);
+            self.kept[lo..].iter().take_while(|tu| tu[0] == *v).collect()
+        } else {
+            self.kept.iter().filter(|tu| tu[entity] == *v).collect()
+        };
+        (self.anchored.get(v), latest)
     }
 
     /// A tuple of the stream at `key`, received at instant `r`: a later
@@ -2958,6 +3025,35 @@ pub struct Kernel<'p> {
     pub(crate) chain_back: (i64, i64),
     pub(crate) chain_from: Vec<i64>,
     pub(crate) reach_seen: Vec<(i64, i64, i64)>,
+    /// What is kept of each entity behind the horizon (ERRATA E-184), per
+    /// relation. `entity_kept`: a derived relation with an entity and no
+    /// input that a read can reach behind the horizon
+    /// (`reach::reads_behind`), or a temporal recursion; the eviction keeps
+    /// each entity's latest tuples of it (`Memo::latest_rows`). `warm_kept`:
+    /// the open-loop ones, in stratum order, derived at every label of their
+    /// calendar as the fold passes it (`keep_entities`), so that what the
+    /// eviction keeps is each entity's latest tuples, not those some read
+    /// happened to ask for; `warmed_to`, the last label each was derived at.
+    /// `checked_to`: the eviction's cutoff up to which each was found
+    /// derived at every label (`i64::MAX` before its first warm-up), and
+    /// `known_from` the earliest label it was found so from: behind the
+    /// horizon, an entity with no tuple kept at a key from there on had none
+    /// there (`i64::MAX`: nothing is known).
+    pub(crate) entity_kept: Vec<bool>,
+    pub(crate) warm_kept: Vec<usize>,
+    pub(crate) warmed_to: Vec<i64>,
+    pub(crate) checked_to: Vec<i64>,
+    pub(crate) known_from: Vec<i64>,
+    /// `stored_kept`: a stored relation read at such a key, whose trim keeps
+    /// each identity's latest row and each entity's rows at its anchors
+    /// (`Store::trim_keeping`). `walked`: the derived relations read as of a
+    /// bar with no floor (an entity's previous row walks `universe` back),
+    /// and `anchors`, per such relation and entity, the latest key of a
+    /// tuple the eviction dropped: the key a read at the entity's previous
+    /// row lands on once that row is behind the horizon.
+    pub(crate) stored_kept: Vec<bool>,
+    pub(crate) walked: Vec<usize>,
+    pub(crate) anchors: Arc<FxHashMap<(usize, Value), i64>>,
     /// What the build noticed about the program against this data (a label
     /// the data never carries); reported with the run's warnings.
     pub(crate) run_warnings: Vec<RunWarning>,
@@ -3847,6 +3943,14 @@ impl<'p> Kernel<'p> {
             chain_back: (i64::MIN, i64::MIN),
             chain_from: Vec::new(),
             reach_seen: Vec::new(),
+            entity_kept: vec![false; n_rels],
+            warm_kept: Vec::new(),
+            warmed_to: vec![i64::MIN; n_rels],
+            checked_to: vec![i64::MAX; n_rels],
+            known_from: vec![i64::MAX; n_rels],
+            stored_kept: vec![false; n_rels],
+            walked: Vec::new(),
+            anchors: Default::default(),
             run_warnings,
         };
         let read = k.relations_read();
@@ -3861,8 +3965,291 @@ impl<'p> Kernel<'p> {
                     })
             })
             .collect();
+        k.keep_what_entities_reach();
         k.compile_col_plans();
         Ok(k)
+    }
+
+    /// The relations kept per entity behind the horizon (ERRATA E-184):
+    /// `entity_kept`, `warm_kept`, `stored_kept` and `walked`, from the
+    /// program's reads (`reach::reads_behind`).
+    fn keep_what_entities_reach(&mut self) {
+        let (behind, walked) = self.reads_behind();
+        let closed = crate::plan::planner::closed_loop(self.prog);
+        let n = self.rels.len();
+        let recursive: FxHashSet<usize> = self.recursive_rels.iter().copied().collect();
+        self.entity_kept = (0..n)
+            .map(|r| {
+                let i = &self.rels[r];
+                !i.stored && i.inputs.is_empty() && !i.entity_positions.is_empty() && (recursive.contains(&r) || (behind[r] && !closed.contains(&i.name)))
+            })
+            .collect();
+        self.stored_kept = (0..n).map(|r| self.rels[r].stored && !self.rels[r].entity_positions.is_empty() && behind[r]).collect();
+        self.walked = (0..n).filter(|&r| walked[r] && self.entity_kept[r]).collect();
+        let mut warm = Vec::new();
+        for stratum in &self.prog.strata {
+            for name in stratum {
+                if let Some(&r) = self.rel_ids.get(name) {
+                    if self.entity_kept[r] && !closed.contains(name) && !self.rels[r].rules.is_empty() && !warm.contains(&r) {
+                        warm.push(r);
+                    }
+                }
+            }
+        }
+        self.warm_kept = warm;
+    }
+
+    /// Whether an entity with no tuple of `rel` kept at the bar `key`,
+    /// behind the horizon, had none there: `rel` was derived at every label
+    /// of its calendar from a label at or before `key` up to the eviction's
+    /// cutoff (ERRATA E-184).
+    #[inline]
+    pub(crate) fn knows_absent(&self, rel: usize, key: i64) -> bool {
+        self.known_from.get(rel).is_some_and(|&f| f <= key)
+    }
+
+    /// The relations kept per entity derived at every label of their
+    /// calendar up to the decision bar `t` (ERRATA E-184), in stratum order
+    /// and each in the order of its labels, while the stores hold what each
+    /// reads: what the eviction keeps of an entity is then its latest tuples,
+    /// so that an entity back after an absence finds them, and finds none
+    /// where it had none. The first warm-up starts at the data's first label
+    /// of the calendar, or, for a run with a `start`, at the window's first
+    /// decision bar, from which every read is within what the window's reach
+    /// kept (E-183); a run resumed from a checkpoint of trimmed stores
+    /// starts after the checkpoint's bar (`Fold::restore`). A halt met here
+    /// is memoised and raised where a decision demands it.
+    pub fn keep_entities(&mut self, t: i64) {
+        if !self.cfg.trim_stores || self.warm_kept.is_empty() {
+            return;
+        }
+        let started = std::time::Instant::now();
+        // A run with a `start` derives nothing before its window's first
+        // decision bar (the window's reach is read from that bar, E-183),
+        // whether or not it keeps the whole stream: what it knows of the
+        // entities is from there on.
+        let first_bar = match self.cfg.start {
+            Some(s) => self.schedule.get(&self.prog.decision_cal).and_then(|d| d.range(s..).next().copied()).unwrap_or(s),
+            None => i64::MIN,
+        };
+        for rel in self.warm_kept.clone() {
+            let (cal, key_pos, arity) = {
+                let info = &self.rels[rel];
+                (info.cal.clone(), info.key_pos, self.prog.relations.get(&info.name).map(|s| s.args.len()).unwrap_or(0))
+            };
+            if arity == 0 {
+                continue;
+            }
+            // A resumed run's from the checkpoint's bar on (`Fold::restore`).
+            let lo = match self.warmed_to[rel] {
+                i64::MIN => first_bar,
+                after => after.saturating_add(1).max(first_bar),
+            };
+            if lo > t {
+                continue;
+            }
+            let labels: Vec<i64> = match self.domains.get(&cal) {
+                Some(d) => d.range(lo..=t).copied().collect(),
+                None => continue,
+            };
+            let (Some(&first), Some(&last)) = (labels.first(), labels.last()) else { continue };
+            if self.checked_to[rel] == i64::MAX {
+                self.checked_to[rel] = first;
+            }
+            let mut pattern = vec![None; arity];
+            for l in labels {
+                pattern[key_pos] = Some(Value::Time(l));
+                let _ = self.call(rel, &pattern);
+            }
+            self.warmed_to[rel] = last;
+        }
+        self.stats.warm_secs += started.elapsed().as_secs_f64();
+    }
+
+    /// Before the eviction drops the memo's buckets before `cutoff` (ERRATA
+    /// E-184): each relation kept per entity is checked to have been derived
+    /// at every label of its calendar there, and not left an instance stuck,
+    /// which moves where its absence is known from (`known_from`); and the
+    /// latest key of each entity's tuples of a relation walked as of a bar
+    /// becomes its anchor.
+    fn keep_before_eviction(&mut self, cutoff: i64) {
+        let kept: Vec<usize> = (0..self.entity_kept.len()).filter(|&r| self.entity_kept[r]).collect();
+        for rel in kept {
+            let from = self.checked_to[rel];
+            if from == i64::MAX || cutoff <= from {
+                continue;
+            }
+            let mut known = self.known_from[rel];
+            if let Some(d) = self.domains.get(&self.rels[rel].cal) {
+                let mut key: MemoKey = (rel, vec![Value::Time(from)]);
+                for &l in d.range(from..cutoff) {
+                    key.1[0] = Value::Time(l);
+                    let held = self.memo.by_time.get(&l).is_some_and(|b| b.contains_key(&key)) && !self.memo_stuck.contains_key(&key);
+                    if !held {
+                        known = i64::MAX;
+                    } else if known == i64::MAX {
+                        known = l;
+                    }
+                }
+            }
+            self.known_from[rel] = known;
+            self.checked_to[rel] = cutoff;
+        }
+        if self.walked.is_empty() {
+            return;
+        }
+        let mut found: Vec<((usize, Value), i64)> = Vec::new();
+        for (&t, bucket) in self.memo.by_time.range(..cutoff) {
+            for &w in &self.walked {
+                let e = self.rels[w].entity_positions[0];
+                if let Some(d) = bucket.get(&(w, vec![Value::Time(t)])) {
+                    found.extend(d.iter().map(|(tu, _)| ((w, tu[e].clone()), t)));
+                }
+            }
+        }
+        if !found.is_empty() {
+            let anchors = Arc::make_mut(&mut self.anchors);
+            for (k, t) in found {
+                let slot = anchors.entry(k).or_insert(t);
+                *slot = (*slot).max(t);
+            }
+        }
+    }
+
+    /// What a run whose memo was cleared (a resumed run) knows of the
+    /// entities behind its horizon: nothing (ERRATA E-184).
+    pub(crate) fn forget_kept(&mut self) {
+        self.known_from.iter_mut().for_each(|f| *f = i64::MAX);
+        self.checked_to.iter_mut().for_each(|f| *f = i64::MAX);
+        self.warmed_to.iter_mut().for_each(|f| *f = i64::MIN);
+        self.anchors = Default::default();
+    }
+
+    /// The rows of the stored relation `rel` at `key` for the entity
+    /// `entity`, when the read is behind the trim of a relation read at keys
+    /// no chain of reads keeps (ERRATA E-184): those kept at the entity's
+    /// anchors where `key` is one, else none when every identity of the
+    /// entity has its latest dropped row no later than `key` (the rows at
+    /// `key` were among them), and otherwise a read behind the horizon
+    /// answered with nothing (`missed_behind`). `None` for any other read.
+    pub(crate) fn stored_behind(&mut self, rel: usize, key: i64, entity: Option<&Value>) -> Option<Result<Vec<Tuple>, RunError>> {
+        if !self.behind_trim(rel, key) {
+            return None;
+        }
+        let v = entity?;
+        self.stats.horizon_reads += 1;
+        let (kp, e) = (self.rels[rel].key_pos, self.rels[rel].entity_positions[0]);
+        let at_anchor = self.walked.iter().any(|&w| self.anchors.get(&(w, v.clone())) == Some(&key));
+        let found: Option<Vec<Tuple>> = {
+            let (anchored, latest) = self.store(rel).kept_of(e, v);
+            if at_anchor {
+                Some(anchored.map(|rows| rows.iter().filter(|(k, _)| *k == key).map(|(_, tu)| tu.clone()).collect()).unwrap_or_default())
+            } else if latest.iter().all(|tu| tu[kp].as_time().is_some_and(|t| t <= key)) {
+                Some(latest.into_iter().filter(|tu| tu[kp] == Value::Time(key)).cloned().collect())
+            } else {
+                None
+            }
+        };
+        match found {
+            Some(rows) => Some(Ok(rows)),
+            None => {
+                let name = self.rels[rel].name.clone();
+                Some(self.missed_behind(&name, key).map(|_| Vec::new()))
+            }
+        }
+    }
+
+    /// What an as-of read of the stored relation `rel` at `t` with no floor
+    /// finds behind the stores' trim, no key held at or before `t` having a
+    /// row `pat` admits (ERRATA E-184): the entity's rows kept at `t` that
+    /// `pat` admits, `t` being one of its anchors (the key its previous row
+    /// is read at, `Store::anchored`); else the latest row kept of each
+    /// identity `pat` admits (`Store::kept`), those at the latest of their
+    /// keys, when every one of them is keyed at or before `t` (there is then
+    /// no row of them between it and `t`) and one there matches `pat`
+    /// whole, or none when no identity has a row kept (of a relation whose
+    /// trim keeps them); and otherwise a read behind the horizon answered
+    /// with nothing (`missed_behind`). `None` when `t` is not behind the
+    /// trim. Taken whatever its key, the latest row kept answered a read at
+    /// a name's previous row with a later row, the name having traded since.
+    pub(crate) fn asof_behind(&mut self, rel: usize, t: i64, pat: &[Option<Value>]) -> Option<Result<Vec<Tuple>, RunError>> {
+        if !self.asof_behind_trim(t) {
+            return None;
+        }
+        self.stats.horizon_reads += 1;
+        let info = self.rels[rel].clone();
+        let keeps_latest = self.asof_read.contains(&rel) || self.stored_kept.get(rel).copied().unwrap_or(false);
+        let kp = info.key_pos;
+        let matches = |tu: &[Value]| pat.iter().zip(tu.iter()).all(|(p, v)| p.as_ref().is_none_or(|p| p == v));
+        let admitted = |tu: &[Value]| info.identity.iter().all(|&i| pat[i].as_ref().is_none_or(|p| *p == tu[i]));
+        let found: Option<Vec<Tuple>> = {
+            let st = self.store(rel);
+            let (anchored, latest): (Option<&AnchorRows>, Vec<&Tuple>) = match info.entity_positions.first().and_then(|&e| pat[e].as_ref().map(|v| (e, v))) {
+                Some((e, v)) => st.kept_of(e, v),
+                None => (None, st.kept.iter().collect()),
+            };
+            let at_anchor: Vec<Tuple> = anchored
+                .map(|rows| rows.iter().filter(|(k, tu)| *k == t && matches(tu)).map(|(_, tu)| tu.clone()).collect())
+                .unwrap_or_default();
+            let latest: Vec<&Tuple> = latest.into_iter().filter(|tu| admitted(tu)).collect();
+            let keys: Option<Vec<i64>> = latest.iter().map(|tu| tu[kp].as_time()).collect();
+            if !at_anchor.is_empty() {
+                Some(at_anchor)
+            } else {
+                match keys.as_deref().map(|k| k.iter().copied().max()) {
+                    Some(None) if keeps_latest => Some(Vec::new()),
+                    Some(Some(last)) if last <= t => {
+                        let rows: Vec<Tuple> = latest.iter().filter(|tu| tu[kp] == Value::Time(last) && matches(tu)).map(|tu| (*tu).clone()).collect();
+                        (!rows.is_empty()).then_some(rows)
+                    }
+                    _ => None,
+                }
+            }
+        };
+        match found {
+            Some(rows) => Some(Ok(rows)),
+            None => Some(self.missed_behind(&info.name, t).map(|_| Vec::new())),
+        }
+    }
+
+    /// Whether an as-of read with no floor at `t` is behind the stores'
+    /// trim: the rows before it were dropped (`asof_behind`).
+    #[inline]
+    pub(crate) fn asof_behind_trim(&self, t: i64) -> bool {
+        self.cfg.trim_stores && self.trim_cutoff != i64::MIN && t < self.trim_cutoff
+    }
+
+    /// Whether a read of the stored relation `rel` at `key` is behind the
+    /// trim of a relation `stored_behind` answers (ERRATA E-184).
+    #[inline]
+    pub(crate) fn behind_trim(&self, rel: usize, key: i64) -> bool {
+        self.cfg.trim_stores && self.trim_cutoff != i64::MIN && key < self.trim_cutoff && self.stored_kept.get(rel).copied().unwrap_or(false)
+    }
+
+    /// The bar `n` rows of the calendar `res` back from `t`, as the rows of a
+    /// `rows` window are counted: the `n`-th label before the latest at or
+    /// before `t`. On a calendar each instrument has of its own (the
+    /// sessions) the rows are an instrument's own sessions, so it is the
+    /// earliest over the instruments trading since the union's `n`-th label
+    /// of each one's own `n`-th, or its first (ERRATA E-184: counted in the
+    /// union's labels, the rows of `k` instruments whose sessions end at `k`
+    /// instants a day were a `k`-th of what each window reads). `None` when
+    /// the calendar has no `n` labels yet.
+    pub(crate) fn rows_back_from(&self, res: &Cal, t: i64, n: usize) -> Option<i64> {
+        let union = *self.domains.get(res)?.range(..=t).rev().nth(n)?;
+        if !res.per_entity() {
+            return Some(union);
+        }
+        let mut back = union;
+        for labels in self.session_domains.values() {
+            if labels.range(union..=t).next().is_none() {
+                continue;
+            }
+            if let Some(&b) = labels.range(..=t).rev().nth(n).or_else(|| labels.first()) {
+                back = back.min(b);
+            }
+        }
+        Some(back)
     }
 
     /// What every relation derived so far (section 7, diagnostics): the
@@ -3895,6 +4282,8 @@ impl<'p> Kernel<'p> {
             window_rows_cached: self.windows.values().map(|m| m.len()).sum(),
             memo_entries: self.memo.len(),
             rows_state_groups: self.rows_state_groups() + self.workers.iter().map(|w| w.rows_state_groups()).sum::<usize>(),
+            kept_entity_rows: self.memo.kept_rows(),
+            kept_anchor_rows: self.stores.iter().map(|s| s.anchored.values().map(Vec::len).sum::<usize>()).sum(),
             ..self.stats.clone()
         }
     }
@@ -4343,13 +4732,14 @@ impl<'p> Kernel<'p> {
         for (i, (res, n)) in self.rows_lookback.iter().enumerate() {
             // The walk back over a window's bars, once per bar of its
             // calendar: a barrier between two of them (a minute of a
-            // session calendar) finds the same bar.
+            // session calendar) finds the same bar. The rows are counted
+            // per instrument on a calendar each has of its own (E-184).
             let Some(d) = self.domains.get(res) else { return };
             let Some(&latest) = d.range(..=t).next_back() else { return };
             let back = match self.rows_back.get(i) {
                 Some(&(at, back)) if at == latest => back,
                 _ => {
-                    let Some(&back) = d.range(..=t).rev().nth(*n + 3) else { return };
+                    let Some(back) = self.rows_back_from(res, t, *n + 3) else { return };
                     self.rows_back.resize(self.rows_lookback.len(), (i64::MIN, i64::MIN));
                     self.rows_back[i] = (latest, back);
                     back
@@ -4366,7 +4756,14 @@ impl<'p> Kernel<'p> {
             return;
         }
         let entity_pos: Vec<Option<usize>> = self.rels.iter().map(|r| if r.stored { None } else { r.entity_positions.first().copied() }).collect();
-        let chained: FxHashSet<usize> = self.recursive_rels.iter().copied().collect();
+        // Each entity's latest tuples are kept of the temporal recursions
+        // and, with the stores trimmed, of every relation a read can reach
+        // behind the horizon (ERRATA E-184).
+        let mut chained: FxHashSet<usize> = self.recursive_rels.iter().copied().collect();
+        if self.cfg.trim_stores {
+            chained.extend((0..self.entity_kept.len()).filter(|&r| self.entity_kept[r]));
+            self.keep_before_eviction(cutoff);
+        }
         self.memo.evict_before(cutoff, &self.asof_read, &entity_pos, &chained);
         self.evict_cutoff = cutoff;
         if self.horizon_floor != i64::MAX {
@@ -4425,17 +4822,37 @@ impl<'p> Kernel<'p> {
         let started = std::time::Instant::now();
         let mut cutoff = (t - h).min(executor_floor).min(self.chain_floor(t).saturating_sub(LINK_GAP));
         for (res, n) in &self.rows_lookback {
-            match self.domains.get(res).and_then(|d| d.range(..=t).rev().nth(n + eval::ROWS_SLACK + 3)) {
-                Some(&b) => cutoff = cutoff.min(b),
+            match self.rows_back_from(res, t, n + eval::ROWS_SLACK + 3) {
+                Some(b) => cutoff = cutoff.min(b),
                 None => return,
             }
         }
         cutoff = cutoff.min(self.decision_bucket(t).0).saturating_sub(LINK_GAP);
+        // A relation read at an entity's previous row keeps the rows at its
+        // anchors (ERRATA E-184): no row is dropped before the eviction has
+        // told where each entity's anchors are.
+        let anchored = self.stored_kept.iter().any(|&k| k);
+        if anchored {
+            cutoff = cutoff.min(self.evict_cutoff);
+        }
+        let mut anchors: FxHashMap<Value, smallvec::SmallVec<[i64; 2]>> = FxHashMap::default();
+        if anchored {
+            for ((_, e), &k) in self.anchors.iter() {
+                let keys = anchors.entry(e.clone()).or_default();
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+        }
         let rels = &self.rels;
         let asof_read = &self.asof_read;
+        let stored_kept = &self.stored_kept;
         let mut dropped = 0;
         for (rel, st) in self.stores.iter_mut().enumerate() {
-            dropped += st.trim_before(cutoff, &rels[rel].identity, asof_read.contains(&rel));
+            dropped += match (stored_kept.get(rel).copied().unwrap_or(false), rels[rel].entity_positions.first()) {
+                (true, Some(&e)) => st.trim_keeping(cutoff, &rels[rel].identity, e, &anchors),
+                _ => st.trim_before(cutoff, &rels[rel].identity, asof_read.contains(&rel)),
+            };
         }
         self.horizon_floor = match self.horizon_floor {
             i64::MAX => self.evict_cutoff.max(cutoff),

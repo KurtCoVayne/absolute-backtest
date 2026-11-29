@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
 --- a/crates/abt-kernel/src/kernel/fold.rs
 +++ b/crates/abt-kernel/src/kernel/fold.rs
-@@ -424,7 +424,7 @@
+@@ -434,7 +434,7 @@
          // the run's counters are the checkpoint's): until then the unbroken
          // run holds every row and derives what the whole history derives,
          // and so does the run resumed from it.
 -        if kernel.cfg.trim_stores && kernel.stats.trimmed_rows > 0 {
 +        if kernel.cfg.trim_stores && kernel.memo_horizon().is_some() {
-             kernel.trim_cutoff = kernel.trim_cutoff.max(i64::MIN + 1);
-         }
-         exec.restore(cp.executor).map_err(RunError::Config)?;
+             match cp.cutoffs {
+                 // Behind the unbroken run's cutoffs from its first bar
+                 // (ERRATA E-184): a read there is answered from what is kept

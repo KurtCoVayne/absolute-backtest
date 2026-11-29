@@ -1532,40 +1532,41 @@ fn a_plan_run_that_keeps_only_its_window_halts_on_a_rows_window_first_asked_for_
     }
 }
 
-/// ERRATA E-134: a name absent for longer than the horizon. At its first
-/// bar back, the library's `prev_row` walks `universe` back for the name's
-/// previous row (`universe(A, T1) asof T0`). Behind the horizon the run
-/// holds of a relation that is not temporally recursive its latest result
-/// alone, so the walk finds no row where the whole run finds the name's
-/// last bar before its absence, and `back` would have no row for it. The
-/// run that keeps only its window halts at the walk's first bar it cannot
-/// answer (E-180), naming the relation, and the whole run follows. S007
-/// has no bar from the 120th to the 180th. (A name listed in mid-run meets
-/// the same walk, where the whole run finds nothing either: the run cannot
-/// tell the two apart and halts on both.)
+/// ERRATA E-134, closed by E-184: a name absent for longer than the
+/// horizon. At its first bar back, the library's `prev_row` walks
+/// `universe` back for the name's previous row (`universe(A, T1) asof
+/// T0`), and `back` reads `px` there. Behind the horizon the run held of a
+/// relation that is not temporally recursive its latest result alone, so
+/// the walk found no row where the whole run finds the name's last bar
+/// before its absence, and the run halted (E-180). Both relations are read
+/// at keys no chain of reads keeps: the run derives them at every bar and
+/// keeps each entity's latest tuples of them, so the walk finds S007's last
+/// bar, and knows it had none since; the window run halts nowhere and
+/// writes the whole run's rows. S007 has no bar from the 120th to the
+/// 180th. (A name listed in mid-run meets the same walk, and finds none,
+/// as the whole run does.)
 #[test]
-fn a_plan_run_that_keeps_only_its_window_halts_on_the_previous_row_of_a_name_absent_for_longer_than_its_horizon() {
+fn a_plan_run_that_keeps_only_its_window_reads_the_previous_row_of_a_name_absent_for_longer_than_its_horizon_as_the_whole_run() {
     let src = prev_book("absent", None);
     let (p, ds, _) = review_market(&src, "absent", 300, |e, i| e == 7 && (120..=180).contains(&i));
     let pg = common::plan_program(&src, "absent");
-    let why = window_halts_and_the_whole_run_follows(&p, &ds, &pg, 50);
-    assert!(why.contains("`universe`"), "the halt names the relation read behind the horizon: {}", why);
+    let (gone, _, _) = window_equals_whole(&p, &ds, &pg, &[], None);
+    assert!(gone > 0, "nothing was behind the horizon");
 }
 
 /// A lookback first derived at a key a rule took from a tuple (ERRATA
 /// E-180, E-183): `back` reads at each name's previous row a mean of forty
-/// days that nothing asks for at its own bar. The horizon holds what the
-/// chains of reads reach from the bar decided, and a previous row is a bar
-/// back. S007 alone has a bar on one day and none for the twenty after, so
-/// the mean at that day is first derived four weeks behind, when S007 is
-/// back, and would read forty days before it from stores trimmed since.
-/// The run that keeps only its window follows the reads of that one
-/// derivation from its bar (`Kernel::reads_dropped`, `reach_from`), finds
-/// they start before the trim, and halts naming the relation; the whole
-/// run follows. (The mean has two relations in its conjunction, so the
-/// kernel reads the window's rows itself.)
+/// days that nothing asks for at its own bar. S007 alone has a bar on one
+/// day and none for the twenty after, so the mean at that day was first
+/// derived four weeks behind, when S007 is back, from stores trimmed since,
+/// and the run halted (`Kernel::reads_dropped`). The mean is read at a key
+/// no chain of reads keeps: the run derives it at every bar, while the rows
+/// it reads are held, and keeps each entity's latest (ERRATA E-184), so
+/// S007's is there when it is back; the window run writes the whole run's
+/// rows. (The mean has two relations in its conjunction, so the kernel
+/// reads the window's rows itself.)
 #[test]
-fn a_plan_run_that_keeps_only_its_window_halts_on_a_lookback_first_derived_at_the_previous_row_of_a_name_back_after_an_absence() {
+fn a_plan_run_that_keeps_only_its_window_reads_a_lookback_at_the_previous_row_of_a_name_back_after_an_absence_as_the_whole_run() {
     let src = review_book(
         "slowback",
         "    span : Duration = 40d\n    w : Scalar = 0.02",
@@ -1584,8 +1585,8 @@ fn a_plan_run_that_keeps_only_its_window_halts_on_a_lookback_first_derived_at_th
     let alone = |e: u32, i: usize| if e == 7 { (150..170).contains(&i) } else { i == 149 };
     let (p, ds, _) = review_market(&src, "slowback", 300, alone);
     let pg = common::plan_program(&src, "slowback");
-    let why = window_halts_and_the_whole_run_follows(&p, &ds, &pg, 50);
-    assert!(why.contains("`slow`"), "the halt names the relation whose lookback starts before the trim: {}", why);
+    let (gone, _, _) = window_equals_whole(&p, &ds, &pg, &[], None);
+    assert!(gone > 0, "nothing was behind the horizon");
 }
 
 /// The same derivation in its calendar's first bucket (ERRATA E-180,
@@ -1593,15 +1594,15 @@ fn a_plan_run_that_keeps_only_its_window_halts_on_a_lookback_first_derived_at_th
 /// month, the month's mean. At the calendar's first label a bucket reaches
 /// back to the data's first bar, a chain with no earliest bar
 /// (`reach::WHOLE`). S007 alone has a bar on January's last day, and none
-/// in the weeks after, so its January mean is first derived late in
-/// February, after the eviction's cutoff and once the trim has dropped
-/// January's first rows. The run that keeps only its window follows that
-/// derivation's reads (`Kernel::reads_dropped`), finds they start at the
-/// data's first bar, and halts naming the relation; the whole run follows.
-/// (Taken for a chain whose reads were all held, the mean was derived
-/// silently from the rows the trim left.)
+/// in the weeks after, so its January mean was first derived late in
+/// February, once the trim had dropped January's first rows, and the run
+/// halted (`Kernel::reads_dropped`; taken for a chain whose reads were all
+/// held, the mean was derived silently from the rows the trim left). The
+/// mean is derived at every label of its calendar as the fold passes it,
+/// while January's rows are held, and each entity's latest is kept
+/// (ERRATA E-184): the window run writes the whole run's rows.
 #[test]
-fn a_plan_run_that_keeps_only_its_window_halts_on_a_months_mean_first_derived_in_the_first_month_at_the_previous_row_of_a_name_back_after_an_absence() {
+fn a_plan_run_that_keeps_only_its_window_reads_a_months_mean_of_the_first_month_at_the_previous_row_of_a_name_back_after_an_absence_as_the_whole_run() {
     let src = common::StrategyParts {
         name: "firstmonth".into(),
         calendars: Some("monthly = months(1)".into()),
@@ -1637,23 +1638,95 @@ fn a_plan_run_that_keeps_only_its_window_halts_on_a_months_mean_first_derived_in
     let alone = |e: u32, i: usize| if e == 7 { (last + 1..back).contains(&i) } else { i == last };
     let (p, ds, _) = review_market(&src, "firstmonth", 300, alone);
     let pg = common::plan_program(&src, "firstmonth");
+    let (gone, _, _) = window_equals_whole(&p, &ds, &pg, &[], None);
+    assert!(gone > 0, "nothing was behind the horizon");
+}
+
+/// The two derivations above of a relation with no entity, a mean over the
+/// whole market, which is not kept per entity (ERRATA E-184 keeps what a
+/// read of an entity reaches): it is derived where it is asked, and first
+/// asked at S007's previous row when S007 is back. A forty-day window there
+/// reads forty days before that row, a month's bucket in the calendar's
+/// first month reads from the data's first bar, and the trim has dropped
+/// both: the run that keeps only its window follows the derivation's reads
+/// (`Kernel::reads_dropped`, ERRATA E-180, E-183), finds they start before
+/// the trim, and halts naming the relation; the whole run follows.
+#[test]
+fn a_plan_run_that_keeps_only_its_window_halts_on_a_market_mean_first_derived_at_the_previous_row_of_a_name_back_after_an_absence() {
+    let mean = "    slow(T, M) :- M = mean(P) over (T1 in window[span] min 1, close(B, T1, P), open(B, T1, O), P > O * 0.5).";
+    let src = review_book(
+        "marketback",
+        "    span : Duration = 40d\n    w : Scalar = 0.02",
+        &[
+            "    rel slow(@T, M: Price<USD>)",
+            mean,
+            "    rel back(A: Equity, @T, T0: Timestamp, M0: Price<USD>)",
+            "    back(A, T, T0, M0) :- universe(A, T), prev_row(A, T, T0), slow(T0, M0).",
+            "    observe back",
+        ],
+        &[
+            "    decide(T, hold(A, w)) :- back(A, T, T0, M0), close(A, T, P), P > M0.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, M0), close(A, T, P), P <= M0.",
+        ],
+    );
+    let alone = |e: u32, i: usize| if e == 7 { (150..170).contains(&i) } else { i == 149 };
+    let (p, ds, _) = review_market(&src, "marketback", 300, alone);
+    let pg = common::plan_program(&src, "marketback");
+    let why = window_halts_and_the_whole_run_follows(&p, &ds, &pg, 50);
+    assert!(why.contains("`slow`"), "the halt names the relation whose lookback starts before the trim: {}", why);
+
+    let src = common::StrategyParts {
+        name: "marketmonth".into(),
+        calendars: Some("monthly = months(1)".into()),
+        params: "    w : Scalar = 0.02".into(),
+        rules: [
+            "    rel mmean(@T: monthly, M: Price<USD>)",
+            "    mmean(T, M) :- M = mean(P) over (T1 in bucket(monthly, T), close(B, T1, P), open(B, T1, O), P > O * 0.5).",
+            "    rel back(A: Equity, @T, T0: Timestamp, M0: Price<USD>)",
+            "    back(A, T, T0, M0) :- universe(A, T), prev_row(A, T, T0), mmean(T0, M0).",
+            "    observe back",
+        ]
+        .join("\n"),
+        decides: [
+            "    decide(T, hold(A, w)) :- back(A, T, T0, M0), close(A, T, P), P > M0.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, M0), close(A, T, P), P <= M0.",
+        ]
+        .join("\n"),
+        execution: common::FRICTIONLESS.replace("numerics running", "numerics two_pass"),
+        ..Default::default()
+    }
+    .render();
+    let (_, _, all) = review_market(&src, "marketmonth", 300, |_, _| false);
+    let february = abt_tests::day("2018-02-01");
+    let last = all.partition_point(|&b| b < february) - 1;
+    let back = all.partition_point(|&b| b < february + 25 * DAY);
+    let alone = |e: u32, i: usize| if e == 7 { (last + 1..back).contains(&i) } else { i == last };
+    let (p, ds, _) = review_market(&src, "marketmonth", 300, alone);
+    let pg = common::plan_program(&src, "marketmonth");
     let why = window_halts_and_the_whole_run_follows(&p, &ds, &pg, 50);
     assert!(why.contains("`mmean`"), "the halt names the relation whose bucket starts with the data: {}", why);
 }
 
-/// The plan executor over the same book and market (ERRATA E-180): the run
-/// it asked to keep only its window halts at the read behind it, and is
-/// made again with its whole history under the same id, into the same
-/// store. The outcome is the one of the plan executed with `--history
-/// all`, with a warning that says what happened; under `--history window`
-/// the run stays halted, with the reason.
+/// The plan executor over a book whose window run halts on a read behind
+/// it (ERRATA E-180): a `rows` window first asked for in mid-run, which
+/// what each entity's latest tuples are cannot rebuild (E-184 keeps those,
+/// not a window's rows). The run it asked to keep only its window halts at
+/// the read, and is made again with its whole history under the same id,
+/// into the same store. The outcome is the one of the plan executed with
+/// `--history all`, with a warning that says what happened, and the
+/// execution counts it (`Execution::made_whole`, the outcome's
+/// `made_whole`, in the plan's JSON); under `--history window` the run
+/// stays halted, with the reason.
 #[test]
 fn a_plan_makes_a_run_that_halts_on_a_read_behind_its_window_again_with_its_whole_history() {
     use abt_query::plan::exec::{execute, Endpoints, Options};
-    let src = prev_book("absent", None);
-    let (p, ds, _) = review_market(&src, "absent", 300, |e, i| e == 7 && (120..=180).contains(&i));
-    let pg = common::plan_program(&src, "absent");
-    let study = abt_query::plan::plan(&abt_query::plan::parse("study absent { program absent\n steps { run main } }").unwrap(), "absent").unwrap();
+    let sparse = |e: u32, i: usize| e == 5 && i % 2 == 1;
+    let (_, ds, bars) = review_market(&rows_book("guardsparse", 30, "numerics two_pass", None), "guardsparse", 300, sparse);
+    let first = abt_kernel::kernel::time::format_timestamp(bars[201]);
+    let src = rows_book("guardsparse", 30, "numerics two_pass", Some(&first));
+    let p = common::program(&src, "guardsparse");
+    let pg = common::plan_program(&src, "guardsparse");
+    let study = abt_query::plan::plan(&abt_query::plan::parse("study guardsparse { program guardsparse\n steps { run main } }").unwrap(), "guardsparse").unwrap();
     let executed = |history: Option<History>| {
         let (data, kernels) = common::plan_services(&p, &ds, 1);
         let opts = Options { history, ..Options::default() };
@@ -1672,10 +1745,21 @@ fn a_plan_makes_a_run_that_halts_on_a_read_behind_its_window_again_with_its_whol
         "{:?}",
         o.warnings
     );
+    assert!(o.made_whole.as_deref().is_some_and(|why| why.contains(abt_wire::BEHIND_WINDOW)), "{:?}", o.made_whole);
+    assert_eq!(ex.made_whole, 1);
+    let printed = serde_json::to_value(&ex).unwrap();
+    assert_eq!(printed["made_whole"], serde_json::json!(1));
+    assert!(
+        printed["outcomes"][0]["made_whole"].as_str().is_some_and(|why| why.contains("`win`")),
+        "{}",
+        printed["outcomes"][0]["made_whole"]
+    );
 
     let (_, all) = executed(Some(History::All));
     let a = &all.outcomes[0];
     assert!(a.warnings.iter().all(|w| !w.message.contains("made again")), "{:?}", a.warnings);
+    assert_eq!((all.made_whole, a.made_whole.is_none()), (0, true));
+    assert!(serde_json::to_value(&all).unwrap()["outcomes"][0].get("made_whole").is_none());
     assert_eq!((&o.run_id, &o.binding), (&a.run_id, &a.binding));
     assert_eq!((json(&o.returns), json(&o.trading), json(&o.trades)), (json(&a.returns), json(&a.trading), json(&a.trades)));
     assert_eq!(
@@ -1800,4 +1884,767 @@ fn a_trimmed_run_that_goes_on_over_a_tuple_received_late_writes_what_the_whole_r
         "a trimmed run went on over a late tuple and differs from the whole run:\n  {}",
         differs.join("\n  ")
     );
+}
+
+// ---------------------------------------------------------------------
+// ERRATA E-184: what a read of an entity can still reach after the trim is
+// kept per entity, so that a name back after any absence, or listed late,
+// finds what the whole run finds; and the three cases of the review of
+// E-183 (Nov 29), each held against the run that keeps every row.
+// ---------------------------------------------------------------------
+
+/// The run that keeps only its window against the run that keeps every row,
+/// in process: the whole run on one thread under the set evaluator, then the
+/// trimmed run under each `(threads, block)`, made as `abt run` makes it (a
+/// read behind the horizon counted, the run going on) and as the kernel
+/// service makes it (halted on the first such read, `halt_behind_window`).
+/// Each completes, writes the whole run's digest, answers no read behind
+/// its horizon with nothing, answers at least `least_reads` there from what
+/// it kept of the entities, and holds fewer rows (ERRATA E-184). What each
+/// made, printed, and every way one of them falls short in the panic.
+fn kept_equals_whole(p: &Program, ds: &Dataset, what: &str, runs: &[(usize, bool)], least_reads: usize) {
+    let (whole, k0) = run_kernel(p, ds, ExecConfig::from_program(p)).unwrap_or_else(|e| panic!("{}: the whole run: {}", what, e));
+    let d0 = tv::digest(&whole);
+    let decisions = d0.iter().filter(|l| l.starts_with("decision ")).count();
+    assert!(decisions >= 6, "{}: {} decisions", what, decisions);
+    let mut failed: Vec<String> = Vec::new();
+    for &(threads, block) in runs {
+        let label = format!("{} thread(s), {} evaluator", threads, if block { "block" } else { "set" });
+        let mut cfg = ExecConfig::from_program(p);
+        cfg.trim_stores = true;
+        cfg.threads = threads;
+        cfg.parallel_min_rows = 1;
+        cfg.block_eval = block;
+        cfg.block_identity = block;
+        match run_kernel(p, ds, cfg.clone()) {
+            Ok((r, k)) => {
+                let s = k.stats();
+                let d1 = tv::digest(&r);
+                eprintln!(
+                    "{} ({}): {} decisions, {} fills, {} rows dropped, {} held of {}, {} reads behind the horizon, {} answered with nothing",
+                    what,
+                    label,
+                    d1.iter().filter(|l| l.starts_with("decision ")).count(),
+                    r.fills.len(),
+                    s.trimmed_rows,
+                    k.store_rows(),
+                    k0.store_rows(),
+                    s.horizon_reads,
+                    s.horizon_misses
+                );
+                if d1 != d0 {
+                    let (at, a, b) = tv::first_difference(&d0, &d1).unwrap_or((0, String::new(), String::new()));
+                    failed.push(format!(
+                        "{}: differs at line {} ({} fills whole, {} kept; {} reads answered with nothing): whole `{}`, kept `{}`",
+                        label,
+                        at,
+                        whole.fills.len(),
+                        r.fills.len(),
+                        s.horizon_misses,
+                        a,
+                        b
+                    ));
+                } else if s.horizon_misses > 0 {
+                    failed.push(format!("{}: equal, with {} reads behind the horizon answered with nothing", label, s.horizon_misses));
+                }
+                if s.horizon_reads < least_reads {
+                    failed.push(format!("{}: {} reads behind the horizon, fewer than the {} the case makes", label, s.horizon_reads, least_reads));
+                }
+                if s.trimmed_rows == 0 || k.store_rows() >= k0.store_rows() {
+                    failed.push(format!("{}: nothing trimmed ({} rows held of {})", label, k.store_rows(), k0.store_rows()));
+                }
+            }
+            Err(e) => failed.push(format!("{}: halted: {}", label, e)),
+        }
+        cfg.halt_behind_window = true;
+        if let Err(e) = run_kernel(p, ds, cfg) {
+            failed.push(format!(
+                "{}, asked to halt on a read behind its window: halted: {}",
+                label,
+                e.to_string().chars().take(200).collect::<String>()
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{}:\n  {}", what, failed.join("\n  "));
+}
+
+/// `ds` without the tuples of `who` whose time `drop` picks (by the index
+/// of the business day it falls on among `days`), in every relation.
+fn without(mut ds: Dataset, who: &str, days: &[i64], drop: impl Fn(usize) -> bool) -> Dataset {
+    let who = abt_kernel::kernel::Value::Equity(ds.securities.iter().find(|s| s.ticker == who).map(|s| s.id).unwrap());
+    for (rel, tuples) in ds.facts.iter_mut() {
+        let keep: Vec<bool> = tuples
+            .iter()
+            .map(|tu| !(tu.first() == Some(&who) && tu.iter().find_map(|v| v.as_time()).is_some_and(|t| drop(days.partition_point(|&d| d <= t).saturating_sub(1)))))
+            .collect();
+        if let Some(at) = ds.available_at.get_mut(rel) {
+            let mut k = keep.iter();
+            at.retain(|_| *k.next().unwrap());
+        }
+        let mut k = keep.iter();
+        tuples.retain(|_| *k.next().unwrap());
+    }
+    ds
+}
+
+/// The first of the review's cases: a weekly program reads the week before
+/// through the name's previous row (`prev_row`, a key taken from a tuple,
+/// which the chains of reads do not follow). The year a bucket's horizon
+/// took kept that row for a name absent up to a year; the calendar's
+/// longest bucket (ERRATA E-183) keeps it for the executor's bars and a
+/// week. BBB has no bar for 180 days (thirty-six weeks). The row and the
+/// week's open it reads are kept for BBB as its latest (E-184), and the run
+/// that keeps only its window is the whole run.
+#[test]
+fn a_trimmed_weekly_run_reads_the_previous_row_of_a_name_absent_for_months() {
+    let src = abt_tests::StrategyParts {
+        name: "weekly_open_before".into(),
+        needs: "need bars @1d   need listing".into(),
+        uses: "calendar, book".into(),
+        calendars: Some("weekly = weeks(1)".into()),
+        clock: "decide on weekly".into(),
+        universe: "universe(A, T) :- listed@weekly(A, T).".into(),
+        params: "    qty : Quantity<Shares> = 10 shares".into(),
+        rules: "    rel week_open(A: Equity, @T, O: Price<USD>)\n    week_open(A, T, O) :- universe(A, T), O = first(X) over (T1 in bucket(weekly, T), open(A, T1, X)).\n    rel since(A: Equity, @T, R: Scalar)\n    since(A, T, R) :- universe(A, T), prev_row(A, T, T0), week_open(A, T0, O0), close@weekly(A, T, P), R = P / O0 - 1.".into(),
+        decides: "    decide(T, trade(A, qty)) :- since(A, T, R), R > 0, flat(A, T).\n    decide(T, trade(A, Q)) :- held(A, T, Q0), since(A, T, R), R < 0, Q = -Q0.".into(),
+        report: "calendar weekly   periods 52 per year".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "weekly_open_before");
+    let days = abt_kernel::data::business_days((2020, 1, 2), 700);
+    let ds = without(abt_kernel::data::synthetic_daily(&["AAA", "XYZ", "BBB", "SPY", "DDD"], (2020, 1, 2), 700, 11), "BBB", &days, |i| {
+        (300..480).contains(&i)
+    });
+    kept_equals_whole(&p, &ds, "weekly_open_before with BBB absent for 180 days", &[(1, false), (4, false), (1, true), (4, true)], 1);
+}
+
+/// The second of the review's cases: on a session clock a `rows` window's
+/// rows were counted, where the memo is evicted and the stores are trimmed,
+/// in labels of the union of every instrument's sessions: three roots whose
+/// sessions end at three instants of the day make three labels a day, and
+/// twenty sessions of one root were sixty labels, so the trim kept a third
+/// of what a root's window reads, and the answer followed the thread count.
+/// The rows are counted per instrument, on its own sessions (ERRATA E-184).
+#[test]
+fn a_trimmed_run_on_a_session_clock_keeps_the_rows_of_each_instruments_sessions() {
+    const MIN: i64 = 60_000_000_000;
+    let src = abt_tests::StrategyParts {
+        name: "session_range".into(),
+        class: "future".into(),
+        needs: "need bars @1m   need sessions, point_value".into(),
+        uses: "calendar, bars, book".into(),
+        calendars: Some("session = sessions".into()),
+        clock: "decide on session".into(),
+        universe: "universe(A, T) :- session(A, T, _).".into(),
+        params: "    n : Count = 20\n    qty : Quantity<Contracts> = 1 contracts".into(),
+        rules: "    rel lo(A: Future, @T, L: Price<USD>)\n    lo(A, T, L) :- universe(A, T), L = min(P) over (T1 in prior_rows[n], close@session(A, T1, P)).\n    rel hi(A: Future, @T, H: Price<USD>)\n    hi(A, T, H) :- universe(A, T), H = max(P) over (T1 in prior_rows[n], close@session(A, T1, P)).".into(),
+        decides: "    decide(T, hold(A, qty)) :- close@session(A, T, P), lo(A, T, L), hi(A, T, H), P < (L + H) / 2, flat(A, T).\n    decide(T, hold(A, 0 contracts)) :- held(A, T, Q), Q > 0 contracts, close@session(A, T, P), lo(A, T, L), hi(A, T, H), P > (L + H) / 2.".into(),
+        execution: "futures_house".into(),
+        report: "calendar session   periods 252 per year".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "session_range");
+    let roots = ["ES", "NQ", "KC"];
+    let mut ds = abt_kernel::data::synthetic_for_program(&p, &roots, (2022, 1, 3), 420, 11);
+    for (i, r) in roots.iter().enumerate() {
+        let who = abt_kernel::kernel::Value::Equity(ds.securities.iter().find(|s| s.ticker == *r).map(|s| s.id).unwrap());
+        for rel in ["open", "high", "low", "close", "volume", "session"] {
+            for tu in ds.facts.get_mut(rel).into_iter().flatten() {
+                if tu[0] == who {
+                    for v in tu.iter_mut() {
+                        if let abt_kernel::kernel::Value::Time(t) = v {
+                            *t += i as i64 * 20 * MIN;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    kept_equals_whole(
+        &p,
+        &ds,
+        "session_range over three roots whose sessions end twenty minutes apart",
+        &[(1, false), (4, false), (1, true), (4, true)],
+        0,
+    );
+}
+
+/// The third of the review's cases: twenty rows, each reading the close of
+/// ninety days before, asked for at month starts only. The group of the
+/// `rows` window is fed forward from its last call, a month back, and each
+/// bar it is fed reads ninety days before that, behind what the chains of
+/// reads keep (they take a `rows` window as reading its own bar), and the
+/// trimmed run answered those reads with nothing (older than E-183, which
+/// said it closed them). A read of a stored relation behind the trim at a
+/// key no chain keeps is now answered from what was kept of the entity or
+/// counted as a read behind the window (ERRATA E-184): the window run made
+/// through the service halts there, and the plan makes it again with its
+/// whole history; its outcome is the plan's executed with `--history all`.
+/// In process the run that goes on over the reads counts them: never a
+/// silent difference.
+#[test]
+fn a_rows_window_of_lagged_rows_asked_for_at_month_starts_is_held_or_made_again_whole() {
+    use abt_query::plan::exec::{execute, Endpoints, Options};
+    let src = abt_tests::StrategyParts {
+        name: "rows_of_lagged".into(),
+        needs: "need bars @1d   need actions   need listing".into(),
+        uses: "calendar, stat, book".into(),
+        params: "    n : Count = 20\n    back : Duration = 90d\n    qty : Quantity<Shares> = 10 shares".into(),
+        rules: "    rel lagged(A: Equity, @T, M: Price<USD>)\n    lagged(A, T, M) :- universe(A, T), month_start(T), M = mean(P0) over (T1 in rows[n], universe(A, T1), lag(T1, back, T0), close(A, T0, P0)).".into(),
+        decides: "    decide(T, trade(A, qty)) :- lagged(A, T, M), close(A, T, C), C > M, flat(A, T).\n    decide(T, trade(A, Q)) :- lagged(A, T, M), close(A, T, C), C <= M, held(A, T, Q0), Q = -Q0.".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "rows_of_lagged");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2020, 1, 2), 700, 11);
+    let (whole, _) = run_kernel(&p, &ds, ExecConfig::from_program(&p)).unwrap();
+    let d0 = tv::digest(&whole);
+    assert!(whole.fills.len() > 10, "{} fills", whole.fills.len());
+    for threads in [1, 4] {
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.trim_stores = true;
+        cfg.threads = threads;
+        cfg.parallel_min_rows = 1;
+        let (r, k) = run_kernel(&p, &ds, cfg).unwrap();
+        let s = k.stats();
+        eprintln!(
+            "rows_of_lagged ({} thread(s)): {} fills of {}, {} rows dropped, {} reads behind the horizon, {} answered with nothing",
+            threads,
+            r.fills.len(),
+            whole.fills.len(),
+            s.trimmed_rows,
+            s.horizon_reads,
+            s.horizon_misses
+        );
+        assert!(
+            tv::digest(&r) == d0 || s.horizon_misses > 0,
+            "rows_of_lagged ({} thread(s)): the trimmed run differs and counts no read behind its horizon",
+            threads
+        );
+    }
+    let pg = common::plan_program(&src, "rows_of_lagged");
+    let study = abt_query::plan::plan(
+        &abt_query::plan::parse("study rows_of_lagged { program rows_of_lagged\n steps { run main } }").unwrap(),
+        "rows_of_lagged",
+    )
+    .unwrap();
+    let executed = |history: Option<History>| {
+        let (data, kernels) = common::plan_services(&p, &ds, 1);
+        let opts = Options { history, ..Options::default() };
+        execute(&study, &pg, &Endpoints { data: &data, kernels: &kernels }, &opts).unwrap_or_else(|e| panic!("{:?}: {}", history, e))
+    };
+    let (kept, all) = (executed(None), executed(Some(History::All)));
+    let (o, a) = (&kept.outcomes[0], &all.outcomes[0]);
+    eprintln!(
+        "rows_of_lagged through the plan: {}, warnings {:?}",
+        o.status,
+        o.warnings.iter().map(|w| w.message.chars().take(120).collect::<String>()).collect::<Vec<_>>()
+    );
+    assert_eq!((o.status.as_str(), &o.run_id), ("completed", &a.run_id));
+    assert_eq!((json(&o.returns), json(&o.trading), json(&o.trades)), (json(&a.returns), json(&a.trading), json(&a.trades)));
+    assert!(a.trading.fills > 10, "{} fills", a.trading.fills);
+}
+
+/// The acceptance backtest's shape (EMA and session VWAP on `minutes(3)`,
+/// keyed recursions over `prev_row`, `row_number`, `first_row`, a `rows`
+/// window, the sessions calendar read as of the bar, a session's counter;
+/// the book's program with a universe of every root and a smaller ATR) on a
+/// synthetic market of six roots of minute bars: CL absent for five days,
+/// ZB for two, GC listed on the fortieth day, KC absent for fifty days,
+/// longer than the horizon. Every read of a root behind the trim finds what
+/// the whole run finds (ERRATA E-184): the run that keeps only its window
+/// is the whole run at one thread and four, under both evaluators, halts
+/// nowhere, and holds fewer rows; and through the kernel service it writes
+/// the whole run's rows.
+#[test]
+fn a_futures_book_of_the_acceptance_shape_keeps_its_window_over_roots_absent_listed_late_and_back_after_a_long_gap() {
+    let rules = [
+        "    rel opens(A: Future, @T)",
+        "    opens(A, T) :- first_row(A, T).",
+        "    opens(A, T) :- prev_row(A, T, T0), session(A, L, _) asof T, L >= T0, L < T.",
+        "    opens(A, T) :- prev_row(A, T, T0), session(A, L, O) asof T, L >= T, O >= T0.",
+        "    rel ema(A: Future, @T, E: Price<USD>)",
+        "    ema(A, T, E) :- row_number(A, T, K), K < n, K >= n - 1, E = mean(P) over (T1 in rows[n], close@m3(A, T1, P)).",
+        "    ema(A, T, E) :- row_number(A, T, K), K >= n, prev_row(A, T, T0), ema(A, T0, E0), close@m3(A, T, C),",
+        "        E = 2 / (n + 1) * C + (1 - 2 / (n + 1)) * E0.",
+        "    rel cum(A: Future, @T, X: Notional<USD>, V: Quantity<Contracts>)",
+        "    cum(A, T, X, V) :- opens(A, T), high@m3(A, T, H), low@m3(A, T, L), close@m3(A, T, C), volume@m3(A, T, V),",
+        "        X = V * (H + L + C) / 3.",
+        "    cum(A, T, X, V) :- universe(A, T), not opens(A, T), prev_row(A, T, T0), cum(A, T0, X0, V0),",
+        "        high@m3(A, T, H), low@m3(A, T, L), close@m3(A, T, C), volume@m3(A, T, V1),",
+        "        V = V0 + V1, X = X0 + V1 * (H + L + C) / 3.",
+        "    rel vwap(A: Future, @T, W: Price<USD>)",
+        "    vwap(A, T, W) :- cum(A, T, X, V), V > 0 contracts, W = X / V.",
+        "    rel long_setup(A: Future, @T)",
+        "    long_setup(A, T) :- ema(A, T, E), vwap(A, T, W), E > W, close@m3(A, T, C), C > greatest(E, W),",
+        "        not opens(A, T), prev_row(A, T, T0), ema(A, T0, E0), vwap(A, T0, W0), E0 <= W0.",
+        "    rel short_setup(A: Future, @T)",
+        "    short_setup(A, T) :- ema(A, T, E), vwap(A, T, W), E < W, close@m3(A, T, C), C < least(E, W),",
+        "        not opens(A, T), prev_row(A, T, T0), ema(A, T0, E0), vwap(A, T0, W0), E0 >= W0.",
+        "    rel entered(A: Future, @T)",
+        "    entered(A, T) :- fill(A, T, _, _), in_book(A, T).",
+        "    rel won(A: Future, @T)",
+        "    won(A, T) :- fill(A, T, Q, Px), flat(A, T), prev(T, T0), entry_price(A, T0, Pe), point_value(A, T, PV),",
+        "        (Pe - Px) * Q * PV > 2 * fee * abs(Q).",
+        "    rel entries(A: Future, @T, K: Scalar)",
+        "    entries(A, T, K) :- opens(A, T), K = case { entered(A, T) -> 1 ; else -> 0 }.",
+        "    entries(A, T, K) :- universe(A, T), not opens(A, T), prev_row(A, T, T0), entries(A, T0, K0),",
+        "        K = case { entered(A, T) -> K0 + 1 ; else -> K0 }.",
+        "    rel won_today(A: Future, @T)",
+        "    won_today(A, T) :- won(A, T).",
+        "    won_today(A, T) :- universe(A, T), not won(A, T), not opens(A, T), prev_row(A, T, T0), won_today(A, T0).",
+        "    rel atr(A: Future, @S: session, V: Price<USD>)",
+        "    atr(A, S, V) :- session(A, S, _), V = mean(R) over (S1 in rows[atr_rows], true_range@session(A, S1, R)).",
+        "    rel size(A: Future, @T, N: Quantity<Contracts>)",
+        "    size(A, T, N) :- universe(A, T), atr(A, S1, V) asof T, tick(A, T, Tk),",
+        "        point_value(A, T, PV), PV > 0, capital(T, Cap),",
+        "        N = risk_pct * Cap / (stop_ix * greatest(V, tick_floor * Tk) * PV).",
+    ]
+    .join("\n");
+    let src = abt_tests::StrategyParts {
+        name: "ema_vwap_shape".into(),
+        class: "future".into(),
+        needs: "need bars @1m   need sessions, point_value, tick".into(),
+        uses: "calendar, bars, book, state".into(),
+        calendars: Some("m3 = minutes(3)\n    session = sessions".into()),
+        clock: "decide on m3".into(),
+        universe: "universe(A, T) :- close@m3(A, T, _).".into(),
+        params: [
+            "    n : Count = 11",
+            "    tries : Scalar = 3",
+            "    atr_rows : Count = 5",
+            "    tick_floor : Scalar = 10",
+            "    risk_pct : Scalar = 0.0075",
+            "    stop_ix : Scalar = 2",
+            "    fee : Price<USD> = 3.75 USD/contract",
+        ]
+        .join("\n"),
+        rules,
+        orders: "moo".into(),
+        decides: [
+            "    decide(T, hold(A, N)) :- long_setup(A, T), flat(A, T), entries(A, T, K), K < tries, not won_today(A, T), size(A, T, N).",
+            "    decide(T, hold(A, N)) :- short_setup(A, T), flat(A, T), entries(A, T, K), K < tries, not won_today(A, T), size(A, T, Q), N = -Q.",
+            "    decide(T, hold(A, 0 contracts)) :- held(A, T, _), close@m3(A, T, C), ema(A, T, E), C < E.",
+            "    decide(T, hold(A, 0 contracts)) :- short(A, T, _), close@m3(A, T, C), ema(A, T, E), C > E.",
+        ]
+        .join("\n"),
+        execution: "futures_house with { orders moo }".into(),
+        report: "calendar session   periods 252 per year".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "ema_vwap_shape");
+    let roots = ["ES", "NQ", "CL", "GC", "ZB", "KC"];
+    let start = (2022, 1, 3);
+    let n_days = 150;
+    let days = abt_kernel::data::business_days(start, n_days);
+    let mut ds = abt_kernel::data::synthetic_for_program(&p, &roots, start, n_days, 11);
+    for r in roots {
+        let sym = ds.securities.iter().find(|s| s.ticker == r).map(|s| s.id).unwrap();
+        for &d in &days {
+            ds.add(
+                "tick",
+                vec![abt_kernel::kernel::Value::Equity(sym), abt_kernel::kernel::Value::Time(d), abt_kernel::kernel::Value::Num(0.25)],
+            );
+        }
+    }
+    let ds = without(ds, "CL", &days, |i| (30..35).contains(&i));
+    let ds = without(ds, "ZB", &days, |i| (61..63).contains(&i));
+    let ds = without(ds, "GC", &days, |i| i < 40);
+    let ds = without(ds, "KC", &days, |i| (60..110).contains(&i));
+    // KC's absence is no horizon of the other roots: the sessions' step is
+    // the union's, and what KC reads across its absence is kept for it.
+    let (_, k0) = run_kernel(&p, &ds, ExecConfig::from_program(&p)).unwrap();
+    assert!(k0.memo_horizon().is_some_and(|h| h < 20 * DAY), "the memo is kept {:?} days", k0.memo_horizon().map(|h| h / DAY));
+    drop(k0);
+    kept_equals_whole(&p, &ds, "the acceptance shape over six roots", &[(1, false), (4, false), (1, true), (4, true)], 100);
+    let pg = common::plan_program(&src, "ema_vwap_shape");
+    let (gone, held, of) = window_equals_whole(&p, &ds, &pg, &[], None);
+    assert!(gone > 0 && held < of, "the acceptance shape through the service: {} rows dropped, {} held of {}", gone, held, of);
+}
+
+/// The equity shape of the replay of Nov 29 (DXC back after sixteen months):
+/// BBB leaves the universe (it is no longer listed) for 340 bars, about
+/// sixteen months, while it goes on trading, and comes back. At its first
+/// bar back its previous row is sixteen months old, and its total-return
+/// index steps from there: `tr_index` at that row, and `total_return`'s
+/// close at it, which is no longer the name's latest close (it traded
+/// since). What the whole run reads there is kept for BBB at its latest row
+/// in the universe (ERRATA E-184): the run that keeps only its window is the
+/// whole run, and halts nowhere.
+#[test]
+fn a_name_that_leaves_the_universe_and_comes_back_sixteen_months_later_reads_its_previous_row_and_its_total_return_index_as_the_whole_run() {
+    let src = abt_tests::StrategyParts {
+        name: "reentry".into(),
+        needs: "need bars @1d   need actions   need listing".into(),
+        uses: "calendar, catalog, book".into(),
+        params: "    qty : Quantity<Shares> = 10 shares".into(),
+        rules: "    rel back(A: Equity, @T, P0: Price<USD>)\n    back(A, T, P0) :- prev_row(A, T, T0), tr_index(A, T0, P0).".into(),
+        decides:
+            "    decide(T, trade(A, qty)) :- tr_index(A, T, P), back(A, T, P0), P > P0, flat(A, T).\n    decide(T, trade(A, Q)) :- tr_index(A, T, P), back(A, T, P0), P < P0, held(A, T, Q0), Q = -Q0."
+                .into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "reentry");
+    let mut ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2020, 1, 2), 800, 11);
+    let days = abt_kernel::data::business_days((2020, 1, 2), 800);
+    let bbb = abt_kernel::kernel::Value::Equity(ds.securities.iter().find(|s| s.ticker == "BBB").map(|s| s.id).unwrap());
+    let before = ds.facts["listed"].len();
+    ds.facts.get_mut("listed").unwrap().retain(|tu| {
+        let i = tu[1].as_time().map(|t| days.partition_point(|&d| d <= t).saturating_sub(1)).unwrap_or(0);
+        !(tu[0] == bbb && (200..540).contains(&i))
+    });
+    assert_eq!(before - ds.facts["listed"].len(), 340, "BBB unlisted for 340 bars");
+    kept_equals_whole(&p, &ds, "reentry with BBB out of the universe for sixteen months", &[(1, false), (4, false), (1, true), (4, true)], 1);
+    let pg = common::plan_program(&src, "reentry");
+    let (gone, held, of) = window_equals_whole(&p, &ds, &pg, &[], None);
+    assert!(gone > 0 && held < of, "reentry through the service: {} rows dropped, {} held of {}", gone, held, of);
+}
+
+/// What a run knows of an entity behind its horizon is from the bar it
+/// began deriving at (ERRATA E-184): a run whose window opens late derives
+/// nothing before its first decision bar, so a name last seen before it and
+/// back once rows were dropped meets labels whose absence the run does not
+/// know. Its walk back for the name's previous row does not take them for
+/// rows the name did not have: the run that keeps only its window, asked to
+/// halt there as the kernel service asks, halts, and the plan would make it
+/// again whole; made as `abt run` makes it, it counts the reads it answered
+/// with nothing. It never writes another run's rows in silence: a name
+/// taken for one with no previous row would be bought as a first row is.
+/// S007 has no bar from the 100th to the 200th, and the window opens at the
+/// 150th.
+#[test]
+fn a_late_window_does_not_take_what_it_never_derived_for_an_absence() {
+    let src = review_book(
+        "lateabsent",
+        "    w : Scalar = 0.02\n    w0 : Scalar = 0.03",
+        &[
+            "    rel px(A: Equity, @T, P: Price<USD>)",
+            "    px(A, T, P) :- universe(A, T), close(A, T, P).",
+            "    rel back(A: Equity, @T, T0: Timestamp, P0: Price<USD>)",
+            "    back(A, T, T0, P0) :- universe(A, T), prev_row(A, T, T0), px(A, T0, P0).",
+            "    rel fresh(A: Equity, @T)",
+            "    fresh(A, T) :- first_row(A, T).",
+            "    observe back",
+        ],
+        &[
+            "    decide(T, hold(A, w)) :- back(A, T, T0, P0), px(A, T, P), P > P0.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, P0), px(A, T, P), P <= P0.",
+            "    decide(T, hold(A, w0)) :- fresh(A, T).",
+        ],
+    );
+    let (p, ds, bars) = review_market(&src, "lateabsent", 300, |e, i| e == 7 && (100..=200).contains(&i));
+    let mut cfg = ExecConfig::from_program(&p);
+    cfg.start = Some(bars[150]);
+    let (whole, _) = run_kernel(&p, &ds, cfg.clone()).unwrap();
+    assert!(whole.fills.len() > 20, "{} fills", whole.fills.len());
+    for threads in [1, 4] {
+        let mut kept = cfg.clone();
+        kept.trim_stores = true;
+        kept.threads = threads;
+        kept.parallel_min_rows = 1;
+        let (r, k) = run_kernel(&p, &ds, kept.clone()).unwrap();
+        let s = k.stats();
+        eprintln!(
+            "lateabsent ({} thread(s)): {} rows dropped, {} reads behind the horizon, {} answered with nothing, {} entity rows kept",
+            threads, s.trimmed_rows, s.horizon_reads, s.horizon_misses, s.kept_entity_rows
+        );
+        assert!(s.trimmed_rows > 0, "nothing was behind the horizon");
+        assert!(
+            tv::digest(&r) == tv::digest(&whole) || s.horizon_misses > 0,
+            "lateabsent ({} thread(s)): the trimmed run differs and counts no read behind its horizon",
+            threads
+        );
+        kept.halt_behind_window = true;
+        match run_kernel(&p, &ds, kept) {
+            Ok((r, _)) => assert_eq!(tv::digest(&r), tv::digest(&whole), "lateabsent ({} thread(s)): asked to halt, it went on and differs", threads),
+            Err(e) => assert!(e.to_string().contains(abt_wire::BEHIND_WINDOW), "lateabsent ({} thread(s)): {}", threads, e),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// The review of E-184 (Nov 29): three reads that the remedy answered with
+// another row than the whole run's, in silence, and one it answered from
+// the trimmed stores, each held against the run that keeps every row.
+// ---------------------------------------------------------------------
+
+/// `ds` without the tuples of `who` in the relations `rels` whose time
+/// `drop` picks (by the index of the business day it falls on among
+/// `days`): the rest of its series goes on.
+fn without_in(mut ds: Dataset, who: &str, days: &[i64], rels: &[&str], drop: impl Fn(usize) -> bool) -> Dataset {
+    let who = abt_kernel::kernel::Value::Equity(ds.securities.iter().find(|s| s.ticker == who).map(|s| s.id).unwrap());
+    for (rel, tuples) in ds.facts.iter_mut() {
+        if !rels.contains(&rel.as_str()) {
+            continue;
+        }
+        let keep: Vec<bool> = tuples
+            .iter()
+            .map(|tu| !(tu.first() == Some(&who) && tu.iter().find_map(|v| v.as_time()).is_some_and(|t| drop(days.partition_point(|&d| d <= t).saturating_sub(1)))))
+            .collect();
+        if let Some(at) = ds.available_at.get_mut(rel) {
+            let mut k = keep.iter();
+            at.retain(|_| *k.next().unwrap());
+        }
+        let mut k = keep.iter();
+        tuples.retain(|_| *k.next().unwrap());
+    }
+    ds
+}
+
+/// A stored series read as of a name's previous row: BBB leaves the
+/// universe for 340 bars and goes on trading (the shape of the replay of
+/// Nov 29), so at its first bar back the latest close the trim kept of it
+/// is sixteen months later than the row its weight is read at. That close
+/// answered the read, in silence: the walk to the previous row was a halt
+/// before E-184 and is answered since, and the as-of read behind the trim
+/// took the latest row kept of each identity whatever its key. It is
+/// answered from the rows kept at the name's anchor, its latest row in the
+/// universe, or counted (ERRATA E-184): the run that keeps only its window
+/// is the whole run, in process and through the service.
+#[test]
+fn a_stored_series_read_as_of_a_names_previous_row_after_sixteen_months_out_of_the_universe_is_read_at_that_row() {
+    let src = common::StrategyParts {
+        name: "asof_prev_row".into(),
+        params: "    w : Scalar = 0.02".into(),
+        rules: "    rel back(A: Equity, @T, P0: Price<USD>)\n    back(A, T, P0) :- universe(A, T), prev_row(A, T, T0), close(A, _, P0) asof T0.".into(),
+        decides: "    decide(T, hold(A, W)) :- back(A, T, P0), close(A, T, P), W = w * P0 / P.".into(),
+        execution: common::FRICTIONLESS.into(),
+        ..Default::default()
+    }
+    .render();
+    let p = common::program(&src, "asof_prev_row");
+    let mut ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2020, 1, 2), 800, 11);
+    let days = abt_kernel::data::business_days((2020, 1, 2), 800);
+    let bbb = abt_kernel::kernel::Value::Equity(ds.securities.iter().find(|s| s.ticker == "BBB").map(|s| s.id).unwrap());
+    ds.facts.get_mut("listed").unwrap().retain(|tu| {
+        let i = tu[1].as_time().map(|t| days.partition_point(|&d| d <= t).saturating_sub(1)).unwrap_or(0);
+        !(tu[0] == bbb && (200..540).contains(&i))
+    });
+    kept_equals_whole(&p, &ds, "asof_prev_row with BBB out of the universe for 340 bars", &[(1, false), (4, false), (1, true), (4, true)], 1);
+    let pg = common::plan_program(&src, "asof_prev_row");
+    let (gone, held, of) = window_equals_whole(&p, &ds, &pg, &[], None);
+    assert!(gone > 0 && held < of, "asof_prev_row through the service: {} rows dropped, {} held of {}", gone, held, of);
+}
+
+/// A program on each root's own sessions (`decide on session`), its rules
+/// and decide rules given.
+fn own_sessions_book(name: &str, rules: &str, decides: &str) -> String {
+    common::StrategyParts {
+        name: name.into(),
+        class: "future".into(),
+        needs: "need bars @1m   need sessions, point_value, tick".into(),
+        uses: "calendar, bars, book".into(),
+        calendars: Some("session = sessions".into()),
+        clock: "decide on session".into(),
+        universe: "universe(A, T) :- session(A, T, _).".into(),
+        params: "    qty : Quantity<Contracts> = 4 contracts".into(),
+        rules: rules.into(),
+        decides: decides.into(),
+        execution: "futures_house".into(),
+        report: "calendar session   periods 252 per year".into(),
+        ..Default::default()
+    }
+    .render()
+}
+
+/// Four roots over 160 days, a tick size for each on every day that
+/// changes every week; KC has no bar and no session from the 40th day to
+/// the 96th while its tick goes on.
+fn ticks_through_an_absence(p: &Program) -> Dataset {
+    let roots = ["ES", "NQ", "CL", "KC"];
+    let start = (2022, 1, 3);
+    let days = abt_kernel::data::business_days(start, 160);
+    let mut ds = abt_kernel::data::synthetic_for_program(p, &roots, start, 160, 11);
+    for r in roots {
+        let sym = abt_kernel::kernel::Value::Equity(ds.securities.iter().find(|s| s.ticker == r).map(|s| s.id).unwrap());
+        for (i, &d) in days.iter().enumerate() {
+            ds.add(
+                "tick",
+                vec![sym.clone(), abt_kernel::kernel::Value::Time(d), abt_kernel::kernel::Value::Num(0.25 * (1 + (i / 7) % 4) as f64)],
+            );
+        }
+    }
+    without_in(ds, "KC", &days, &["open", "high", "low", "close", "volume", "session"], |i| (40..97).contains(&i))
+}
+
+/// A stored series read as of an instrument's session before its absence:
+/// `prev` on each root's own sessions reaches KC's last session before 57
+/// days away, and its tick size there. E-184 stopped following that step
+/// in the chains of reads, so the trim dropped the rows there, and the
+/// latest tick the trim kept of KC, later than the session, answered the
+/// read in silence. The step is followed to the reads that what is kept per
+/// entity does not answer (an as-of read of a stored relation, whose series
+/// goes on through the absence), and an as-of read behind the trim is
+/// answered with a row no later than its bar or counted (ERRATA E-184): the
+/// run that keeps only its window is the whole run, and through the service.
+#[test]
+fn a_stored_series_read_as_of_an_instruments_session_before_its_absence_is_held_for_it() {
+    let src = own_sessions_book(
+        "sess_asof",
+        "    rel was(A: Future, @T: session, K: Price<USD>)\n    was(A, T, K) :- session(A, T, _), prev(T, T0), tick(A, _, K) asof T0.\n    rel now_tk(A: Future, @T: session, K: Price<USD>)\n    now_tk(A, T, K) :- session(A, T, _), tick(A, _, K) asof T.",
+        "    decide(T, hold(A, Q)) :- was(A, T, K0), now_tk(A, T, K), Q = K0 / K * qty.",
+    );
+    let p = common::program(&src, "sess_asof");
+    let ds = ticks_through_an_absence(&p);
+    kept_equals_whole(&p, &ds, "sess_asof with KC away for 57 days", &[(1, false), (4, false), (1, true), (4, true)], 0);
+    let pg = common::plan_program(&src, "sess_asof");
+    let (gone, held, of) = window_equals_whole(&p, &ds, &pg, &[], None);
+    assert!(gone > 0 && held < of, "sess_asof through the service: {} rows dropped, {} held of {}", gone, held, of);
+}
+
+/// A derived relation kept per entity whose tuples go on through an
+/// instrument's absence (`mk` is read as of each label, whatever the
+/// root's sessions), read at the root's session before the absence: what
+/// is kept of KC is later than that session, so the read cannot be
+/// answered from it. It is counted, never answered in silence (ERRATA
+/// E-184, an open item): made as `abt run` makes it the run counts what it
+/// answered with nothing, asked to halt it halts, and through the service
+/// the window run halts and writes nothing of its own.
+#[test]
+fn a_derived_relation_with_tuples_through_an_absence_read_at_an_instruments_session_before_it_is_counted_never_silent() {
+    let src = own_sessions_book(
+        "sess_derived",
+        "    rel mk(A: Future, @T: session, K: Price<USD>)\n    mk(A, T, K) :- tick(A, _, K) asof T.\n    rel was(A: Future, @T: session, K: Price<USD>)\n    was(A, T, K) :- session(A, T, _), prev(T, T0), mk(A, T0, K).\n    rel now_tk(A: Future, @T: session, K: Price<USD>)\n    now_tk(A, T, K) :- session(A, T, _), tick(A, _, K) asof T.",
+        "    decide(T, hold(A, Q)) :- was(A, T, K0), now_tk(A, T, K), Q = K0 / K * qty.",
+    );
+    let p = common::program(&src, "sess_derived");
+    let ds = ticks_through_an_absence(&p);
+    let (whole, _) = run_kernel(&p, &ds, ExecConfig::from_program(&p)).unwrap();
+    let d0 = tv::digest(&whole);
+    for (threads, block) in [(1, false), (4, true)] {
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.trim_stores = true;
+        cfg.threads = threads;
+        cfg.parallel_min_rows = 1;
+        cfg.block_eval = block;
+        cfg.block_identity = block;
+        let (r, k) = run_kernel(&p, &ds, cfg.clone()).unwrap();
+        let s = k.stats();
+        assert!(s.trimmed_rows > 0, "sess_derived ({} threads): nothing trimmed", threads);
+        assert!(
+            tv::digest(&r) == d0 || s.horizon_misses > 0,
+            "sess_derived ({} threads): the trimmed run differs and counts no read behind its horizon",
+            threads
+        );
+        cfg.halt_behind_window = true;
+        match run_kernel(&p, &ds, cfg) {
+            Ok((r, _)) => assert_eq!(tv::digest(&r), d0, "sess_derived ({} threads): asked to halt, it went on and differs", threads),
+            Err(e) => assert!(e.to_string().contains(abt_wire::BEHIND_WINDOW), "sess_derived ({} threads): {}", threads, e),
+        }
+    }
+    let pg = common::plan_program(&src, "sess_derived");
+    let (whole, rows0) = made(&p, &ds, &pg, &[], History::All, None);
+    let (window, rows1) = made(&p, &ds, &pg, &[], History::Window, None);
+    assert_eq!(whole.status, "completed");
+    if window.status == "completed" {
+        common::assert_same_run_rows("sess_derived through the service", &rows0, &rows1);
+    }
+}
+
+/// Every name back at once at one bar behind the horizon: a universe gated
+/// by a market-wide condition (no name listed from the 100th bar to the
+/// 180th) over forty names, each read at its previous row through a derived
+/// relation and through a stored one. A block of forty rows binding the
+/// entity in order and the time to one bar is answered by the set
+/// evaluator's merge join with one demand of the whole relation, the entity
+/// unbound, which `Kernel::call` answers from what is kept of each entity
+/// only for an entity's read: the derived cross-section was derived from the
+/// trimmed stores and counted, and the run halted on one thread and not on
+/// four, where each block is ten rows. Behind the horizon the merge join
+/// leaves a derived relation, and behind the trim a stored one, to the reads
+/// of each row (ERRATA E-184): the run that keeps only its window is the
+/// whole run at every thread count.
+#[test]
+fn every_name_back_at_once_after_the_universe_was_empty_for_months_is_read_from_what_was_kept_of_each() {
+    let books = [
+        ("regime", "    rel px(A: Equity, @T, P: Price<USD>)\n    px(A, T, P) :- universe(A, T), close(A, T, P)."),
+        ("regime_stored", "    rel px(A: Equity, @T, P: Price<USD>)\n    px(A, T, P) :- close(A, T, P)."),
+    ];
+    for (name, px) in books {
+        let src = review_book(
+            name,
+            "    w : Scalar = 0.02",
+            &[
+                px,
+                "    rel back(A: Equity, @T, T0: Timestamp, P0: Price<USD>)",
+                if name == "regime" {
+                    "    back(A, T, T0, P0) :- universe(A, T), prev_row(A, T, T0), px(A, T0, P0)."
+                } else {
+                    "    back(A, T, T0, P0) :- universe(A, T), prev_row(A, T, T0), close(A, T0, P0)."
+                },
+            ],
+            &[
+                "    decide(T, hold(A, w)) :- back(A, T, T0, P0), px(A, T, P), P > P0.",
+                "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, P0), px(A, T, P), P <= P0.",
+            ],
+        );
+        let p = common::program(&src, name);
+        let names: Vec<String> = (0..40).map(|i| format!("S{:03}", i)).collect();
+        let syms: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut ds = abt_kernel::data::synthetic_for_program(&p, &syms, (2018, 1, 2), 300, 29);
+        let mut bars: Vec<i64> = ds.facts["close"].iter().filter_map(|tu| tu[1].as_time()).collect();
+        bars.sort_unstable();
+        bars.dedup();
+        let (lo, hi) = (bars[100], bars[180]);
+        let keep: Vec<bool> = ds.facts["listed"].iter().map(|tu| !tu[1].as_time().is_some_and(|t| t >= lo && t < hi)).collect();
+        if let Some(at) = ds.available_at.get_mut("listed") {
+            let mut k = keep.iter();
+            at.retain(|_| *k.next().unwrap());
+        }
+        let mut k = keep.iter();
+        ds.facts.get_mut("listed").unwrap().retain(|_| *k.next().unwrap());
+        kept_equals_whole(&p, &ds, &format!("{} with every name unlisted for 80 bars", name), &[(1, false), (4, false), (1, true), (4, true)], 40);
+        let pg = common::plan_program(&src, name);
+        let (gone, held, of) = window_equals_whole(&p, &ds, &pg, &[], None);
+        assert!(gone > 0 && held < of, "{} through the service: {} rows dropped, {} held of {}", name, gone, held, of);
+    }
+}
+
+/// A recursion over `prev` on each root's own sessions across an absence:
+/// five roots whose sessions end at five instants of the day, KC away for
+/// 80 days. The step back from KC's first session after it reaches its last
+/// before, behind the horizon, and what is read there (the recursion's
+/// tuple, the session) is answered from what is kept of KC (ERRATA E-184):
+/// the chains of reads do not follow that step to what is kept per entity,
+/// so KC's absence is no horizon of the other roots, and the run that keeps
+/// only its window is the whole run.
+#[test]
+fn a_recursion_over_prev_on_each_roots_own_sessions_reads_across_an_absence_from_what_was_kept_of_the_root() {
+    const MIN: i64 = 60_000_000_000;
+    let src = own_sessions_book(
+        "sess_rec",
+        "    rel had(A: Future, @T: session)\n    had(A, T) :- session(A, T, _), prev(T, T0), session(A, T0, _).\n    rel sm(A: Future, @T: session, X: Price<USD>)\n    sm(A, T, C) :- session(A, T, _), close@session(A, T, C), not had(A, T).\n    sm(A, T, X) :- session(A, T, _), close@session(A, T, C), had(A, T), prev(T, T0), sm(A, T0, X0), X = 0.7 * X0 + 0.3 * C.",
+        "    decide(T, hold(A, qty)) :- close@session(A, T, C), sm(A, T, X), C > X, flat(A, T).\n    decide(T, hold(A, 0 contracts)) :- held(A, T, Q), Q > 0 contracts, close@session(A, T, C), sm(A, T, X), C < X.",
+    );
+    let p = common::program(&src, "sess_rec");
+    let roots = ["ES", "NQ", "CL", "GC", "KC"];
+    let start = (2022, 1, 3);
+    let days = abt_kernel::data::business_days(start, 200);
+    let mut ds = abt_kernel::data::synthetic_for_program(&p, &roots, start, 200, 11);
+    for r in roots {
+        let sym = abt_kernel::kernel::Value::Equity(ds.securities.iter().find(|s| s.ticker == r).map(|s| s.id).unwrap());
+        for &d in &days {
+            ds.add("tick", vec![sym.clone(), abt_kernel::kernel::Value::Time(d), abt_kernel::kernel::Value::Num(0.25)]);
+        }
+    }
+    let mut ds = without_in(ds, "KC", &days, &["open", "high", "low", "close", "volume", "session"], |i| (50..130).contains(&i));
+    for (i, r) in roots.iter().enumerate() {
+        let who = abt_kernel::kernel::Value::Equity(ds.securities.iter().find(|s| s.ticker == *r).map(|s| s.id).unwrap());
+        for rel in ["open", "high", "low", "close", "volume", "session"] {
+            for tu in ds.facts.get_mut(rel).into_iter().flatten() {
+                if tu[0] == who {
+                    for v in tu.iter_mut() {
+                        if let abt_kernel::kernel::Value::Time(t) = v {
+                            *t += i as i64 * 20 * MIN;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    kept_equals_whole(&p, &ds, "sess_rec with KC away for 80 days", &[(1, false), (4, false), (1, true), (4, true)], 1);
 }

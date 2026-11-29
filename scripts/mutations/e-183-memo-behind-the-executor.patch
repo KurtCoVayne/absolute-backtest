@@ -5,8 +5,8 @@
 diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
 --- a/crates/abt-kernel/src/kernel/fold.rs
 +++ b/crates/abt-kernel/src/kernel/fold.rs
-@@ -684,7 +684,7 @@
-         let executor_floor = if self.kernel.cfg.trim_stores { self.exec.retention_floor(&self.kernel) } else { None };
+@@ -690,7 +690,7 @@
+         self.kernel.keep_entities(label);
          let keep_from = self.recent.front().copied().unwrap_or(label);
          let memo_from = match executor_floor {
 -            Some(floor) if self.kernel.price_is_derived() => keep_from.min(floor),

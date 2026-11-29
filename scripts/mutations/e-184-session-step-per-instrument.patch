@@ -1,0 +1,16 @@
+# proposition: E-184 (the step of a calendar each instrument has of its own is the union's: an instrument's absence is no horizon of every other)
+# mutation: the step is the longest of any instrument's own, its absences among them
+# test: cargo test -p abt-tests --test retention a_futures_book_of_the_acceptance_shape_keeps_its_window_over_roots_absent_listed_late_and_back_after_a_long_gap
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/reach.rs b/crates/abt-kernel/src/kernel/reach.rs
+--- a/crates/abt-kernel/src/kernel/reach.rs
++++ b/crates/abt-kernel/src/kernel/reach.rs
+@@ -250,7 +250,7 @@
+         // absence reaches its last session, which a read behind the horizon
+         // finds among what is kept per entity (ERRATA E-184); the longest
+         // absence of any instrument is no horizon of every other.
+-        global.or_else(|| self.sessions.values().filter_map(|v| step(&mut v.iter().map(|(_, l)| *l))).max())
++        global.max(self.sessions.values().filter_map(|v| step(&mut v.iter().map(|(_, l)| *l))).max())
+     }
+ }
+ 

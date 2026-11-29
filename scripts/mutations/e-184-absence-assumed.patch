@@ -1,0 +1,16 @@
+# proposition: E-184 (an absence is known only from the label a relation was derived at every label from)
+# mutation: an entity is taken to have had no tuple wherever none was kept, derived there or not
+# test: cargo test -p abt-tests --test retention a_late_window_does_not_take_what_it_never_derived_for_an_absence
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4001,7 +4001,7 @@
+     /// cutoff (ERRATA E-184).
+     #[inline]
+     pub(crate) fn knows_absent(&self, rel: usize, key: i64) -> bool {
+-        self.known_from.get(rel).is_some_and(|&f| f <= key)
++        self.known_from.get(rel).is_some_and(|_| key == key)
+     }
+ 
+     /// The relations kept per entity derived at every label of their

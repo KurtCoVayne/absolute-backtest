@@ -60,7 +60,10 @@ pub(crate) enum Reads {
     /// recursion's own chain from the latest tuple kept of each entity
     /// (E-126): none of them steps back here. A key a rule takes from a
     /// tuple (an entity's previous row) is not followed either: the
-    /// horizon keeps a week of slack for it, as it always did.
+    /// horizon keeps a week of slack for it, as it always did. A `prev` on
+    /// a calendar each instrument has of its own is followed only to the
+    /// reads that what is kept per entity does not answer (ERRATA E-184,
+    /// `rule_reads`).
     Held,
 }
 
@@ -228,8 +231,9 @@ impl Calendars<'_> {
     }
 
     /// The widest step `prev` takes on `c`: between two labels of the
-    /// schedule, and between two sessions of one instrument on the sessions
-    /// calendar.
+    /// schedule (on the sessions calendar, of the union of every
+    /// instrument's sessions; an instrument's own sessions only when the
+    /// schedule holds none).
     pub fn longest_step(&self, c: &Cal) -> Option<i64> {
         let step = |labels: &mut dyn Iterator<Item = i64>| -> Option<i64> {
             let mut before = labels.next()?;
@@ -244,11 +248,12 @@ impl Calendars<'_> {
         if !c.per_entity() {
             return global;
         }
-        let own = self.sessions.values().filter_map(|v| step(&mut v.iter().map(|(_, l)| *l))).max();
-        match (global, own) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        }
+        // On a calendar each instrument has of its own, the step of the
+        // union of their sessions: an instrument's own step across an
+        // absence reaches its last session, which a read behind the horizon
+        // finds among what is kept per entity (ERRATA E-184); the longest
+        // absence of any instrument is no horizon of every other.
+        global.or_else(|| self.sessions.values().filter_map(|v| step(&mut v.iter().map(|(_, l)| *l))).max())
     }
 }
 
@@ -340,41 +345,116 @@ impl Kernel<'_> {
         let rule = &self.prog.rules[ri];
         let held = mode == Reads::Held;
         let lits = literals(&rule.body);
-        let mut lower: HashMap<String, i64> = HashMap::new();
-        match rule.head.terms.get(head_key).and_then(var_of) {
-            Some(v) if x != WHOLE => {
-                lower.insert(v.to_string(), x);
+        // Held, the step back on a calendar each instrument has of its own
+        // crosses an instrument's absence to its last session, however long
+        // ago. It is not followed to what is answered there per entity
+        // (ERRATA E-184): a relation kept per entity, from the latest tuples
+        // kept of the entity, and a stored relation read at that session,
+        // from the latest row kept of each of its identities, none of which
+        // is later than the session when the instrument had no row since.
+        // It is followed to every other read (`own`): an as-of read of a
+        // stored relation, whose series may go on through the absence (a
+        // tick size; the latest row kept is then later than the session),
+        // and a derived relation kept whole or not at all.
+        let crosses = held && lits.iter().any(|l| matches!(l, Literal::Builtin(Builtin::Prev { t, .. }, _) if self.stepping_cal(ri, t).per_entity()));
+        let lowered = |follow_own: bool| -> HashMap<String, i64> {
+            let mut lower: HashMap<String, i64> = HashMap::new();
+            match rule.head.terms.get(head_key).and_then(var_of) {
+                Some(v) if x != WHOLE => {
+                    lower.insert(v.to_string(), x);
+                }
+                _ => {}
             }
-            _ => {}
+            self.lower_vars(cals, ri, &lits, &mut lower, held, follow_own);
+            lower
+        };
+        let lower = lowered(!held);
+        let own = if crosses { Some(lowered(true)) } else { None };
+        // The earliest bar of the variable `v` a read of `id` is keyed at:
+        // `exact` for a read at a key (an atom), as against an as-of read; a
+        // stored relation with no entity has nothing kept per entity.
+        let bar_of = |id: usize, exact: bool, v: &str| -> Option<i64> {
+            let info = &self.rels[id];
+            let per_entity = self.entity_kept.get(id).copied().unwrap_or(false) || (exact && info.stored && !info.entity_positions.is_empty());
+            match &own {
+                Some(own) if !per_entity => own.get(v).copied(),
+                _ => lower.get(v).copied(),
+            }
+        };
+        // Held, a key the rule takes from a tuple (an entity's previous
+        // row, `prev_row`; an ex-date) is not followed: it has no earliest
+        // bar, and the horizon has always kept its week of slack for it
+        // and no more (E-126, E-134).
+        let from_a_tuple = |var: Option<&str>, key: Option<i64>| held && x != WHOLE && var.is_some() && key.is_none();
+        let mut reads: HashMap<usize, i64> = HashMap::new();
+        let mut read = |id: usize, key: Option<i64>| {
+            let to = key.unwrap_or(WHOLE);
+            let slot = reads.entry(id).or_insert(i64::MAX);
+            *slot = (*slot).min(to);
+        };
+        for lit in &lits {
+            match lit {
+                Literal::Atom(a) | Literal::Neg(a) | Literal::Top { atom: a, .. } => {
+                    let Some(&id) = self.rel_ids.get(&a.name) else { continue };
+                    let var = a.terms.get(self.rels[id].key_pos).and_then(var_of);
+                    let key = var.and_then(|v| bar_of(id, true, v));
+                    if from_a_tuple(var, key) {
+                        continue;
+                    }
+                    read(id, key);
+                }
+                Literal::AsOf { atom, at: when, within_bucket, .. } => {
+                    let Some(&id) = self.rel_ids.get(&atom.name) else { continue };
+                    let at = var_of(when).and_then(|v| bar_of(id, false, v));
+                    if from_a_tuple(var_of(when), at) {
+                        continue;
+                    }
+                    read(id, Some(self.asof_key(cals, at, within_bucket.as_ref(), held)));
+                }
+                _ => {}
+            }
         }
+        reads.into_iter().collect()
+    }
+
+    /// The earliest bar of each time variable of a rule's body, lowered from
+    /// what `lower` holds through its temporal literals (`rule_reads`), with
+    /// the step back on a calendar each instrument has of its own followed
+    /// only when `follow_own` says so.
+    fn lower_vars(&self, cals: &Calendars, ri: usize, lits: &[&Literal], lower: &mut HashMap<String, i64>, held: bool, follow_own: bool) {
+        let rule = &self.prog.rules[ri];
         let at = |lower: &HashMap<String, i64>, t: &Term| var_of(t).and_then(|v| lower.get(v).copied());
         // The literals are in the written order, not the order they are
         // solved in: every pass lowers what the last one bound.
         for _ in 0..=lits.len() {
             let mut changed = false;
-            for lit in &lits {
+            for lit in lits {
                 match lit {
                     Literal::Builtin(Builtin::Prev { t, t1 }, _) => {
-                        if let Some(b) = at(&lower, t) {
-                            changed |= lower_term(&mut lower, t1, cals.prev(&self.stepping_cal(ri, t), b));
+                        if let Some(b) = at(lower, t) {
+                            let c = self.stepping_cal(ri, t);
+                            if c.per_entity() && !follow_own {
+                                continue;
+                            }
+                            changed |= lower_term(lower, t1, cals.prev(&c, b));
                         }
                     }
                     Literal::Builtin(Builtin::Lag { t, n, t1 }, _) => {
-                        if let Some(b) = at(&lower, t) {
+                        if let Some(b) = at(lower, t) {
                             let to = match self.static_duration(&rule.unit, n) {
                                 Some(d) => cals.lag(&self.stepping_cal(ri, t), b, d),
                                 None => WHOLE,
                             };
-                            changed |= lower_term(&mut lower, t1, to);
+                            changed |= lower_term(lower, t1, to);
                         }
                     }
                     Literal::Builtin(Builtin::SessionOf { t, s, .. }, _) => {
-                        if let Some(b) = at(&lower, t) {
-                            changed |= lower_term(&mut lower, s, b);
+                        if let Some(b) = at(lower, t) {
+                            changed |= lower_term(lower, s, b);
                         }
                     }
                     Literal::Window { var, kind, base, dur, .. } => {
-                        if let Some(b) = at(&lower, base) {
+                        if let Some(b) = at(lower, base) {
                             let to = match kind {
                                 WindowKind::Window | WindowKind::Prior => match self.static_duration(&rule.unit, dur) {
                                     Some(d) => cals.window(b, d),
@@ -389,18 +469,18 @@ impl Kernel<'_> {
                                 WindowKind::Bucket(c) => cals.bucket(c, b),
                                 WindowKind::Session => cals.session(b),
                             };
-                            changed |= lower_term(&mut lower, var, to);
+                            changed |= lower_term(lower, var, to);
                         }
                     }
                     Literal::AsOf { atom, at: when, within_bucket, .. } => {
-                        let to = self.asof_key(cals, at(&lower, when), within_bucket.as_ref(), held);
+                        let to = self.asof_key(cals, at(lower, when), within_bucket.as_ref(), held);
                         if let Some(key) = self.rel_ids.get(&atom.name).and_then(|&id| atom.terms.get(self.rels[id].key_pos)) {
-                            changed |= lower_term(&mut lower, key, to);
+                            changed |= lower_term(lower, key, to);
                         }
                     }
                     Literal::Assign { var, expr: Expr::Var(from, _), .. } => {
                         if let Some(&b) = lower.get(from.as_str()) {
-                            changed |= lower_var(&mut lower, var, b);
+                            changed |= lower_var(lower, var, b);
                         }
                     }
                     _ => {}
@@ -410,40 +490,6 @@ impl Kernel<'_> {
                 break;
             }
         }
-        // Held, a key the rule takes from a tuple (an entity's previous
-        // row, `prev_row`; an ex-date) is not followed: it has no earliest
-        // bar, and the horizon has always kept its week of slack for it
-        // and no more (E-126, E-134).
-        let from_a_tuple = |var: Option<&str>, key: Option<i64>| held && x != WHOLE && var.is_some() && key.is_none();
-        let mut reads: HashMap<usize, i64> = HashMap::new();
-        let mut read = |name: &str, key: Option<i64>| {
-            if let Some(&id) = self.rel_ids.get(name) {
-                let to = key.unwrap_or(WHOLE);
-                let slot = reads.entry(id).or_insert(i64::MAX);
-                *slot = (*slot).min(to);
-            }
-        };
-        for lit in &lits {
-            match lit {
-                Literal::Atom(a) | Literal::Neg(a) | Literal::Top { atom: a, .. } => {
-                    let var = self.rel_ids.get(&a.name).and_then(|&id| a.terms.get(self.rels[id].key_pos)).and_then(var_of);
-                    let key = var.and_then(|v| lower.get(v).copied());
-                    if from_a_tuple(var, key) {
-                        continue;
-                    }
-                    read(&a.name, key);
-                }
-                Literal::AsOf { atom, at: when, within_bucket, .. } => {
-                    let at = var_of(when).and_then(|v| lower.get(v).copied());
-                    if from_a_tuple(var_of(when), at) {
-                        continue;
-                    }
-                    read(&atom.name, Some(self.asof_key(cals, at, within_bucket.as_ref(), held)));
-                }
-                _ => {}
-            }
-        }
-        reads.into_iter().collect()
     }
 
     /// The earliest key each relation can be read at by a run whose window
@@ -612,6 +658,79 @@ impl Kernel<'_> {
         out.sort();
         out.dedup();
         out
+    }
+
+    /// The relations an entity can be read at behind the horizon (ERRATA
+    /// E-184), per relation in relation order: `behind` those a rule reads
+    /// at a key no step from the head's bar dates -- as of a bar with no
+    /// bucket, or within a bucket of a calendar each instrument has of its
+    /// own; at a key a rule takes from a tuple (an entity's previous row);
+    /// at a bar of a `rows` window, which a group fed again after its
+    /// entity's absence solves over the absence; at a `prev` on a calendar
+    /// each instrument has of its own (it crosses the instrument's absence);
+    /// and at any key bound from those -- and `walked`, the derived ones of
+    /// them read as of a bar with no floor, whose walk back finds the key an
+    /// entity's previous row is read at. A pass over the program's rules,
+    /// read as written: a time variable is dated when the head's key reaches
+    /// it through `prev`, `lag`, `session_of`, a calendar window, an as-of
+    /// read within a bucket of a calendar of all instruments, or a copy.
+    pub(crate) fn reads_behind(&self) -> (Vec<bool>, Vec<bool>) {
+        let n = self.rels.len();
+        let (mut behind, mut walked) = (vec![false; n], vec![false; n]);
+        for (ri, rule) in self.prog.rules.iter().enumerate() {
+            let Some(&head) = self.rel_ids.get(&rule.head.name) else { continue };
+            let lits = literals(&rule.body);
+            let mut dated: std::collections::HashSet<&str> = std::collections::HashSet::new();
+            if let Some(v) = rule.head.terms.get(self.rels[head].key_pos).and_then(var_of) {
+                dated.insert(v);
+            }
+            for _ in 0..=lits.len() {
+                let mut changed = false;
+                for lit in &lits {
+                    let (from, to): (Option<&Term>, Option<&Term>) = match lit {
+                        Literal::Builtin(Builtin::Prev { t, t1 }, _) if !self.stepping_cal(ri, t).per_entity() => (Some(t), Some(t1)),
+                        Literal::Builtin(Builtin::Lag { t, t1, .. }, _) => (Some(t), Some(t1)),
+                        Literal::Builtin(Builtin::SessionOf { t, s, .. }, _) => (Some(t), Some(s)),
+                        Literal::Window { var, kind, base, .. } if !matches!(kind, WindowKind::Rows | WindowKind::PriorRows) => (Some(base), Some(var)),
+                        Literal::AsOf { atom, at, within_bucket: Some(c), .. } if !c.per_entity() => (Some(at), self.rel_ids.get(&atom.name).and_then(|&id| atom.terms.get(self.rels[id].key_pos))),
+                        _ => (None, None),
+                    };
+                    if let (Some(a), Some(b)) = (from.and_then(var_of), to.and_then(var_of)) {
+                        if dated.contains(a) && dated.insert(b) {
+                            changed = true;
+                        }
+                    }
+                    if let Literal::Assign { var, expr: Expr::Var(from, _), .. } = lit {
+                        if dated.contains(from.as_str()) && dated.insert(var.as_str()) {
+                            changed = true;
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            for lit in &lits {
+                match lit {
+                    Literal::Atom(a) | Literal::Neg(a) | Literal::Top { atom: a, .. } => {
+                        if let Some(&id) = self.rel_ids.get(&a.name) {
+                            let key = a.terms.get(self.rels[id].key_pos).and_then(var_of);
+                            behind[id] |= key.is_some_and(|k| !dated.contains(k));
+                        }
+                    }
+                    Literal::AsOf { atom, within_bucket, .. } => {
+                        if let Some(&id) = self.rel_ids.get(&atom.name) {
+                            behind[id] |= within_bucket.as_ref().is_none_or(|c| c.per_entity());
+                            if within_bucket.is_none() && !self.rels[id].stored {
+                                walked[id] = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        (behind, walked)
     }
 }
 

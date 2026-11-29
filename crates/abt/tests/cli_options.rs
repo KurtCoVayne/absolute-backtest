@@ -262,6 +262,8 @@ fn timing_prints_one_stderr_line_with_every_field() {
         "rows_walked_bars",
         "horizon_reads",
         "horizon_misses",
+        "kept_entity_rows",
+        "kept_anchor_rows",
     ] {
         assert!(names.contains(&want), "timing lacks {}: {}", want, lines[0]);
     }

@@ -784,6 +784,14 @@ fn print_execution(ex: &exec::Execution, io: &mut dyn Io) {
             o.objective
         );
     }
+    if ex.made_whole > 0 {
+        say!(
+            io,
+            "  {} of {} runs made again with their whole history: kept to their window, they halted on what was behind it (each outcome's warning says why)",
+            ex.made_whole,
+            ex.outcomes.len()
+        );
+    }
     for g in &ex.grids {
         let best = &ex.outcomes[g.runs[g.best]];
         say!(io, "grid {}: best {}", g.step, best.point.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join(" "));

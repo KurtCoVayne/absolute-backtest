@@ -309,6 +309,13 @@ impl<'p> Kernel<'p> {
         if w.chain_from != self.chain_from {
             w.chain_from = self.chain_from.clone();
         }
+        // What is known of the entities behind the horizon (ERRATA E-184).
+        if w.known_from != self.known_from {
+            w.known_from = self.known_from.clone();
+        }
+        if !Arc::ptr_eq(&w.anchors, &self.anchors) {
+            w.anchors = self.anchors.clone();
+        }
         if w.domains != self.domains {
             w.domains = self.domains.clone();
             w.domain_vecs.clear();

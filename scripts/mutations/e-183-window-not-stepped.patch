@@ -5,8 +5,8 @@
 diff --git a/crates/abt-kernel/src/kernel/reach.rs b/crates/abt-kernel/src/kernel/reach.rs
 --- a/crates/abt-kernel/src/kernel/reach.rs
 +++ b/crates/abt-kernel/src/kernel/reach.rs
-@@ -377,7 +377,7 @@
-                         if let Some(b) = at(&lower, base) {
+@@ -455,7 +455,7 @@
+                         if let Some(b) = at(lower, base) {
                              let to = match kind {
                                  WindowKind::Window | WindowKind::Prior => match self.static_duration(&rule.unit, dur) {
 -                                    Some(d) => cals.window(b, d),

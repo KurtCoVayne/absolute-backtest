@@ -1,0 +1,16 @@
+# proposition: E-184 (a run resumed from a checkpoint of trimmed stores derives what it keeps per entity from the checkpoint's bar on)
+# mutation: it derives it again from the data's first label, over rows the trim dropped
+# test: cargo test -p abt-tests --test checkpoint a_trimmed_run_resumed_from_a_checkpoint_taken_while_a_name_is_away_reads_behind_its_window_as_the_unbroken_run_or_halts
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -450,7 +450,7 @@
+             // on (`Kernel::keep_entities`): before it the stores no longer
+             // hold what the derivations read, and an absence there is not
+             // known.
+-            if cp.last_bar != i64::MIN {
++            if cp.last_bar != i64::MIN && false {
+                 kernel.warmed_to.iter_mut().for_each(|w| *w = cp.last_bar);
+             }
+         }

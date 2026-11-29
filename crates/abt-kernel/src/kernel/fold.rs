@@ -70,6 +70,15 @@ pub struct Checkpoint {
     /// nothing. A run resumes under the bound it was checkpointed under.
     #[serde(default)]
     pub bound: Vec<i64>,
+    /// Where the history of a run whose stores are trimmed ended (ERRATA
+    /// E-184): the memo eviction's last cutoff and the stores' trim
+    /// (`Kernel::behind_horizon`). The run resumed from it reads behind them
+    /// as the unbroken run does, from what it keeps of the entities, which
+    /// is nothing at first (the memo is cleared): such a read is counted,
+    /// not derived from the trimmed stores. `None` when the stores are not
+    /// trimmed, and in a checkpoint of an earlier build.
+    #[serde(default)]
+    pub cutoffs: Option<(i64, i64)>,
 }
 
 /// What delivery made of a kernel's stream, in order: the cache objects it
@@ -337,6 +346,7 @@ impl<'p, 'e> Fold<'p, 'e> {
             executor: self.exec.checkpoint().map_err(RunError::Internal)?,
             delivered: delivered_objects(k),
             bound: k.floors.clone(),
+            cutoffs: k.cfg.trim_stores.then_some((k.evict_cutoff, k.trim_cutoff)),
         })
     }
 
@@ -425,7 +435,24 @@ impl<'p, 'e> Fold<'p, 'e> {
         // run holds every row and derives what the whole history derives,
         // and so does the run resumed from it.
         if kernel.cfg.trim_stores && kernel.stats.trimmed_rows > 0 {
-            kernel.trim_cutoff = kernel.trim_cutoff.max(i64::MIN + 1);
+            match cp.cutoffs {
+                // Behind the unbroken run's cutoffs from its first bar
+                // (ERRATA E-184): a read there is answered from what is kept
+                // of the entities, nothing yet, or counted, and is never
+                // derived from the trimmed stores as if they held every row.
+                Some((evict, trim)) => {
+                    kernel.evict_cutoff = evict;
+                    kernel.trim_cutoff = trim.max(i64::MIN + 1);
+                }
+                None => kernel.trim_cutoff = kernel.trim_cutoff.max(i64::MIN + 1),
+            }
+            // What is kept per entity is derived from the checkpoint's bar
+            // on (`Kernel::keep_entities`): before it the stores no longer
+            // hold what the derivations read, and an absence there is not
+            // known.
+            if cp.last_bar != i64::MIN {
+                kernel.warmed_to.iter_mut().for_each(|w| *w = cp.last_bar);
+            }
         }
         exec.restore(cp.executor).map_err(RunError::Config)?;
         let invariants = crate::contract::check::Invariants::new(kernel.cfg.initial_cash, &cp.result);
@@ -684,6 +711,10 @@ impl<'p, 'e> Fold<'p, 'e> {
         // (`Kernel::behind_horizon`). The year a bucket's horizon used to
         // be covered it; the calendar's own length does not (ERRATA E-183).
         let executor_floor = if self.kernel.cfg.trim_stores { self.exec.retention_floor(&self.kernel) } else { None };
+        // What a read of an entity can reach behind the horizon, derived at
+        // every label up to this bar before the eviction keeps of it each
+        // entity's latest tuples (ERRATA E-184).
+        self.kernel.keep_entities(label);
         let keep_from = self.recent.front().copied().unwrap_or(label);
         let memo_from = match executor_floor {
             Some(floor) if self.kernel.price_is_derived() => keep_from.min(floor),
