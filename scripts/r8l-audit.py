@@ -16,7 +16,7 @@ for each candidate and writes the day only where it holds more rows than the fil
 A day short in most of the roots at once is a holiday or the vendor's own outage: OUT_JSON lists those under `wide`
 (day: roots) so that a few roots can be asked first, and the others under `narrow` ([root, day]).
 
-Env: as scripts/r8l-views.py (VENDOR, REFRESH, REPAIR, REFRAME, LAST, FILTERED).
+Env: as scripts/r8l-views.py (VENDOR, REFRESH, REPAIR, which may name several repairs, REFRAME, LAST, FILTERED).
 """
 import json
 import os
@@ -30,13 +30,14 @@ import pyarrow.parquet as pq
 
 V = Path(os.environ.get("VENDOR", "/srv/absolute/data/vendor"))
 REFRESH = V / os.environ.get("REFRESH", "dbn-refresh-20261126")
-REPAIR = V / os.environ.get("REPAIR", "dbn-repair-20261126")
+REPAIRS = [V / n for n in os.environ.get("REPAIR", "dbn-repair-20261126").split(":") if n]
 REFRAME = V / os.environ.get("REFRAME", "dbn-reframe-20261127")
 LAST = os.environ.get("LAST", "2026-11-26")
 SRC = {
-    "GLBX.MDP3": [V / "dbn/GLBX.MDP3", V / "dbn-live/GLBX.MDP3", V / "dbn-extra/GLBX.MDP3", REFRESH / "GLBX.MDP3", REPAIR / "GLBX.MDP3", REFRAME / "GLBX.MDP3"],
-    "IFUS.IMPACT": [V / "dbn-ifus/IFUS.IMPACT", V / "dbn-extra/IFUS.IMPACT", REFRESH / "IFUS.IMPACT", REPAIR / "IFUS.IMPACT", REFRAME / "IFUS.IMPACT"],
+    "GLBX.MDP3": [V / "dbn/GLBX.MDP3", V / "dbn-live/GLBX.MDP3", V / "dbn-extra/GLBX.MDP3", REFRESH / "GLBX.MDP3", *(r / "GLBX.MDP3" for r in REPAIRS), REFRAME / "GLBX.MDP3"],
+    "IFUS.IMPACT": [V / "dbn-ifus/IFUS.IMPACT", V / "dbn-extra/IFUS.IMPACT", REFRESH / "IFUS.IMPACT", *(r / "IFUS.IMPACT" for r in REPAIRS), REFRAME / "IFUS.IMPACT"],
 }
+NEWER = 2 + len(REPAIRS)  # the newest pull, the repairs and the stretches written again whole
 WHOLE = json.loads((REFRAME / "whole.json").read_text()) if (REFRAME / "whole.json").exists() else {}
 # The pulls' day rule (d20-research d20research/data/layout.py): the zone, and the hours a bar's local time is moved on.
 RULE = {"GLBX.MDP3": ("America/Chicago", 7), "IFUS.IMPACT": ("America/New_York", 0)}
@@ -65,7 +66,7 @@ def day_of(minutes: float, ds: str) -> str:
 
 def days_of(root: str) -> tuple[dict[str, tuple[int, float | None, float | None]], dict[str, list[str]]]:
     """The file the view takes of each day (rows, first and last bar), and each pull's files framed off their day."""
-    ds = next((d for d, dirs in SRC.items() if any((s / "ohlcv-1m" / f"{root}.FUT").is_dir() for s in dirs[:-3])), None)
+    ds = next((d for d, dirs in SRC.items() if any((s / "ohlcv-1m" / f"{root}.FUT").is_dir() for s in dirs[:-NEWER])), None)
     if ds is None:
         sys.exit(f"{root}: no history in {V}")
     best: dict[str, tuple[int, float | None, float | None]] = {}
