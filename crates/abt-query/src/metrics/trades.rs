@@ -6,10 +6,13 @@
 //! Conventions, beside the module's:
 //!
 //! - The base is the report block's fixed capital, or the first NAV of the
-//!   bars kept when returns compound. `return` is the mean bar P&L over the
-//!   base times the periods a year; the drawdown on the base is the deepest
-//!   fall of the cumulative P&L from its peak, over the base; MAR is the
-//!   one over the other.
+//!   bars kept when returns compound. `return` is the kept bars' P&L over
+//!   the base, a mean per report period kept (the bars, or the days of a
+//!   report by day: `super::periods_kept`, E-185), times the periods a
+//!   year; the drawdown on the base is the deepest fall of the report
+//!   periods' cumulative P&L from its peak, over the base, as `abt run`'s
+//!   additive drawdown (per day a fall inside a day is not seen, as in the
+//!   day curve's drawdown); MAR is the one over the other.
 //! - A bar's P&L is its NAV less the previous bar's, for every bar kept (a
 //!   mask keeps a bar's own P&L whether or not the bar before it is kept,
 //!   as `masked_curve` keeps its return).
@@ -61,9 +64,11 @@ pub struct TradeMetrics {
     pub base: f64,
     /// The bars' P&L, summed.
     pub net_profit: f64,
-    /// The mean bar P&L over the base, times the periods a year (`return`).
+    /// The mean P&L of a report period over the base, times the periods a
+    /// year (`return`).
     pub annual_return: f64,
-    /// The deepest fall of the cumulative P&L from its peak, over the base.
+    /// The deepest fall of the cumulative P&L of the report periods from its
+    /// peak, over the base.
     pub max_drawdown_base: f64,
     /// `annual_return` over `max_drawdown_base` (NaN without a drawdown).
     pub mar: f64,
@@ -106,6 +111,18 @@ fn mean(x: &[f64]) -> f64 {
     } else {
         x.iter().sum::<f64>() / x.len() as f64
     }
+}
+
+/// The deepest fall of a cumulative sum from its running peak, the peak
+/// starting at zero.
+fn deepest_fall(pnl: impl Iterator<Item = f64>) -> f64 {
+    let (mut cum, mut peak, mut fall) = (0.0f64, 0.0f64, 0.0f64);
+    for p in pnl {
+        cum += p;
+        peak = peak.max(cum);
+        fall = fall.max(peak - cum);
+    }
+    fall
 }
 
 fn share(part: f64, whole: f64) -> f64 {
@@ -159,14 +176,20 @@ pub fn trade_metrics(r: &Run, periods_per_year: f64, keep: &dyn Fn(i64) -> bool)
     let pnl: Vec<(i64, f64)> = r.book.windows(2).filter(|w| keep(w[1].t)).map(|w| (w[1].t, w[1].nav - w[0].nav)).collect();
     m.base = r.base_capital().or_else(|| r.book.iter().find(|b| keep(b.t)).map(|b| b.nav)).unwrap_or(0.0);
     m.net_profit = pnl.iter().map(|(_, p)| *p).sum();
-    let (mut cum, mut peak, mut fall) = (0.0f64, 0.0f64, 0.0f64);
-    for &(_, p) in &pnl {
-        cum += p;
-        peak = peak.max(cum);
-        fall = fall.max(peak - cum);
-    }
+    // The report periods' P&L (E-185): per bar the bars' own, per day the
+    // days' (`super::periods_kept`). `return` is a mean over them and the
+    // drawdown on the base is their cumulative sum's, as `abt run`'s additive
+    // figures are.
+    let (periods, fall) = if r.periods().0 {
+        let days = super::periods_kept(r, keep);
+        (days.len(), deepest_fall(days.iter().map(|(_, _, p)| *p)))
+    } else {
+        (pnl.len(), deepest_fall(pnl.iter().map(|(_, p)| *p)))
+    };
     if m.base > 0.0 && !pnl.is_empty() {
-        m.annual_return = m.net_profit / pnl.len() as f64 / m.base * periods_per_year;
+        if periods > 0 {
+            m.annual_return = m.net_profit / periods as f64 / m.base * periods_per_year;
+        }
         m.max_drawdown_base = fall / m.base;
     }
     m.mar = if m.max_drawdown_base > 0.0 { m.annual_return / m.max_drawdown_base } else { f64::NAN };

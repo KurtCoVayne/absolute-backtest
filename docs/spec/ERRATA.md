@@ -5576,11 +5576,13 @@ batch driver agree on every corpus program. Each bless since:
   fills a run's mask keeps, and in `abt metrics` over the whole run),
   and `METRIC_NAMES` and `objective_value` know their names, so a
   `report` block, a `compare` step and an `objective` take them:
-  - `return`: the mean bar P&L over the fixed base (the report block's
-    capital, else the first NAV kept), times the periods a year, which is
-    the guideline's "average return % a year on the fixed base";
-    `mar`: `return` over the deepest fall of the cumulative P&L from its
-    peak as a share of the base (NaN without a drawdown);
+  - `return`: the mean bar P&L (since E-185 the mean P&L of a report
+    period, a day on a report by day) over the fixed base (the report
+    block's capital, else the first NAV kept), times the periods a year,
+    which is the guideline's "average return % a year on the fixed base";
+    `mar`: `return` over the deepest fall of the cumulative P&L (since
+    E-185 the report periods') from its peak as a share of the base (NaN
+    without a drawdown);
     `drawdown_duration`: `max_drawdown_duration` under the name the
     guideline uses.
   - The round trips (`convention_metrics`'s: a security's position from
@@ -5623,6 +5625,193 @@ batch driver agree on every corpus program. Each bless since:
     `report_tables.rs` (the three tables of a grid plan). Falsified by
     `scripts/mutations/q-3.1-hit-rate.patch` (a flat trade counted as a
     win).
+- **E-185 (Q-3.1, Q-3.2, Q-5.1, K-7.1, E-58, E-95; a plan's returns are
+  its run's report periods).** E-58 gave the query layer a run's report
+  periods (`period_by_day`, `period_days`), and only `abt run`'s print read
+  them (`convention_metrics_on`). A plan read every series per decision
+  bar and annualised it with the report block's `periods N per year`: an
+  outcome's `returns` and curve (`masked_curve` of the metric curve), and
+  through them the grid's PBO and sub-period Sharpe ratios, a
+  walk-forward's stitched out of sample, the deflated Sharpe ratio's `n`,
+  skewness and kurtosis and the short-sample warnings; the claims' and
+  tests' `returns of RUN` and `grid NAME` (`plan::inputs`); and `return`
+  (`trade_metrics`: the net profit over the count of bars), with `mar`. On
+  an intraday book reported by day these were the bars' figures scaled as
+  days. Measured on Nov 28, 2026 with ES on `minutes(3)` from 2010-06-07 to
+  2026-11-25, reported on `sessions of "ES"` at 252 a year: a grid
+  outcome's `returns.n` 1,541,534, its Sharpe ratio -0.1194 (the
+  three-minute bar's mean over its deviation times √252), its volatility
+  0.000265; `return` and `mar` small by the bars in a day; and the client
+  computing alone for 107 minutes after its 16 runs, PBO walking 1.2
+  million rows for each of its 12,870 splits, once for the grid and once
+  for the `pbo on grid` claim. [D] One definition of a run's periods under
+  a mask, in the metrics library: `periods_kept` (the rows a claim reads,
+  and what `return` is a mean over) and `period_curve` (the curve an
+  outcome reads). The bars a mask keeps, each on its own time, are grouped
+  into the periods the run's report states. Per decision bar, when the
+  report calendar is the decision calendar (or another calendar, with its
+  `period_note`), a row is a kept bar's own return (`Run::bar_returns`)
+  and the curve `masked_curve` of the metric curve, as before. Per day, on
+  `days` or a sessions calendar, a row is a day at its first instant, its
+  kept bars' returns summed on a fixed base and compounded otherwise, as
+  `period_returns_on` makes them for `abt run`, which is the definition
+  with every bar kept; on a sessions calendar every day of it from the
+  first kept bar's to the last kept bar's is a row, a day without a bar
+  counting zero when its first instant is kept, and a day whose bars are
+  all masked out none. The curve is built as `masked_curve` builds it from
+  bars: the first kept bar's equity, then a point per day compounding the
+  return of its kept bars after that one, at the time of its last kept
+  bar. A hold-out's or a fold's boundary inside a day leaves that day once
+  on each side with the bars that side keeps. [D] Every plan path reads
+  it: `exec::run_one` (the outcome's `returns`, `n` the periods, its curve
+  and so PBO, the sub-periods, the walk-forward, the deflated Sharpe ratio
+  and the warnings; its `window` stays the first and last kept bar's
+  time), `inputs::returns` and `inputs::grid` (a claim's or a test's
+  `returns`, a row a day, the grid's runs on the days they share), and so
+  `abt test` and `abt claim` outside a plan. A row's stamp is its day's
+  first instant, before the day's own bars and after those of a day
+  before it the calendar lacks (E-186), so a claim's `window` (its rows'
+  first and last stamps, which its trial id hashes) can begin before its
+  mask's first bar or end after its last, and an in-sample row of a
+  `blocks` hold-out can carry an embargoed day's instant; every bar a row
+  holds is one its mask keeps. Rejected: a masked side's row at its first
+  kept bar (a day's stamp would then depend on the mask, and the grid's
+  runs and the two sides of a reveal would not share it). `trade_metrics`'
+  `return` is the kept bars' net profit over the count of the periods
+  kept (per bar the same count as before, the bars' own, no row built),
+  and its drawdown on the base is the deepest fall of the periods'
+  cumulative P&L, `abt run`'s additive drawdown (per bar the same fall as
+  before): the outcome's compounded drawdown is the day curve's, and a
+  MAR is a return over the drawdown of the same series; a fall inside a
+  day is not seen, as in the day curve. `mar` is the one over the other.
+  Where a plan and `abt run` state one quantity they agree: the periods,
+  the Sharpe ratio, the volatility (the plan's sample deviation, `abt
+  run`'s population one, √(n/(n−1)) apart), the CAGR and drawdown of the
+  compounded periods, and on a fixed base `return` and `annual_return`,
+  the drawdown on the base and `abt run`'s additive drawdown, `mar` and
+  the one over the other. [D] Reported on its
+  decision calendar nothing changes, to the bit: every plan figure, the
+  stored `query.<plan>.*` and `query.trials` rows, the plan's hash, the
+  runs and their `kernel.<run>.*` rows. Of the corpus, 23 strategies (on
+  `base`, `resampled_momentum` daily on `daily`) and MW14 (weekly on
+  `weekly`) are so reported. `opening_gap` (minutes reported on `days`)
+  and R8L (minutes on `sessions of "ES"`) are reported by day: their
+  plans' outcomes, verdicts and warnings change, `returns.n` from the bars
+  to the days, the Sharpe ratio, volatility, CAGR, Sortino, `return`, the
+  drawdown on the base and `mar` to their scale, PBO and the deflated
+  Sharpe ratio to the days, the short-sample warning in years of days.
+  `abt run`'s figures of a run do not change with this entry (E-186 is
+  the one that moves R8L's); `abt metrics` prints `return`, the drawdown
+  on the base and `mar` per day as a plan does, and its other groups as
+  before. [D] What is stored
+  for a program reported by day: a plan made before and after has the
+  same hash and the same runs (the run id, `kernel.<run>.*`) and other
+  figures in
+  `query.<plan>.outcomes` (every metric column, `n` the days), in the
+  `sharpe` of its `query.trials` rows (the per-period ratio, now a day's),
+  and in its claims' and tests' rows (the input a row a day at the day's
+  first instant, so a claim's `window`, its trial id and its verdict).
+  A lineage whose trials were stored before mixes per-bar ratios with
+  per-day ones in `var_trials`, which the deflated Sharpe ratio reads.
+  Open, left as they were: `trading_metrics` annualises turnover, the
+  cost and impact drags and so the capacity over the book's rows (`years`,
+  the rows over `periods_per_year`), in `abt metrics` and a plan alike,
+  small by the bars in a day on such a book (03-query 3.1 and `abt plan`'s
+  help say so); `abt metrics`' return group
+  and sub-period Sharpe ratios stay the metric curve's per bar beside its
+  period line, as `golden/study/metrics.json` freezes them (E-58, E-66).
+  `pbo_cscv`'s cost per row is unchanged: on 4,243 days and 15 trials a
+  split reads every row once per trial and side, about 3.3·10⁹ reads over
+  the 12,870 splits, seconds where 1.2 million bars took most of the 107
+  minutes.
+  `abt-tests/tests/plan_periods.rs::an_intraday_plan_reported_by_day_states_the_days_abt_run_states`
+  (ES on six minute bars a session, a grid of four points reported on
+  `days` and on `sessions of "ES"`: every outcome's periods, Sharpe ratio,
+  volatility, CAGR, drawdown, `return`, drawdown on the base and `mar`
+  are `abt run`'s, a claim's input has a row a day, the bootstrap and PBO
+  claims read the days, the short-sample warning counts half a year of
+  days),
+  `::reported_on_its_decision_calendar_the_book_is_its_bars_as_before`,
+  `::a_hold_out_inside_a_day_reports_that_day_once_on_each_side`,
+  `::a_walk_forwards_folds_count_the_days_of_their_windows` (each fold's
+  days, and the P&L of the bars it keeps in them);
+  `abt-tests/tests/metrics_store.rs::on_its_decision_calendar_a_corpus_programs_plan_reads_its_bars_to_the_bit`
+  (every corpus program and both books: the curve, a claim's returns,
+  `return` and the drawdown on the base of the bar path to the bit under
+  four masks on the 24 reported on their decision calendar, and the two
+  reported by day named);
+  `abt-query/tests/periods.rs` (by hand: the bars of the decision calendar
+  to the bit, a boundary inside a day on `days` and on a sessions
+  calendar, a block,
+  `::on_a_fixed_base_the_drawdown_and_mar_are_abt_runs_additive_figures`).
+  Falsified: `scripts/mutations/e-185-plan-bars.patch` (the outcome's
+  curve the bars' again).
+- **E-186 (K-7.1, V-4.5, E-58, E-104, E-178; a bar on a day the report
+  calendar lacks belongs to the next day it has).** `period_returns_on`
+  kept the days of a sessions calendar from the run's first day to its
+  last, each with its own UTC day's bars, so a bar on a day the calendar
+  lacks was in no period and its P&L in no figure: Sunday evening's bars
+  of CME's electronic session (Monday's, E-104), and a day the root's
+  session row is missing while the program trades (a pull that cut the
+  day, the finding of E-178). On ES `minutes(3)` (Nov 28, 2026) the day
+  figures' `total_pnl` was 8 % away from the trades' net profit. [D] A bar
+  belongs to the first day of the calendar on or after its own day, and
+  after the calendar's last day to that day. The calendar is the report's
+  whole `period_days` (the binding's sessions), not the days of the run's
+  span: a bar's day is neither the run's nor a mask's, so a run cut short
+  (a trailing or `after` hold-out's in-sample run, a fold's train or test
+  run, a store that ends on a Sunday evening) has the periods of the
+  longer run over its bars, its last perhaps a part of a day stamped
+  after its last bar, and a longer run only adds to that day. Rejected:
+  the calendar's days within the run's span (a run's last bars on a day
+  the calendar lacks fell back to the day before, which the longer run
+  then gave up: the same bar in another period by where the run ended).
+  A calendar without a day (`sessions of` a root the binding holds no
+  session of; R8L's of Nov 26, E-178) is the UTC days, as on `days`, and
+  `abt run` prints a note and a plan warns (bias `report`,
+  `metrics::period_fallback`), where its periods were none and a plan's
+  `n` 0. `abt run`'s figures and `--returns` and a plan's (E-185) read
+  the one grouping (`metrics::grouped`), and the periods' P&L is the NAV's
+  change. [D] A bar's day is its UTC day, as the kernel's `period_days`
+  are the UTC days of the sessions' closes (`report_periods`): a session
+  that crosses midnight UTC keeps the bars before midnight on the day
+  before when the calendar has that day (Monday evening's in Monday's
+  period, not Tuesday's), as before, and only a day the calendar lacks
+  moves. Assigning a bar to its session's `(open, close]` needs the
+  sessions' windows in the report, which it does not carry: open. R8L's
+  primary sessions (E-176) lie inside their UTC day. [D] What changes:
+  `abt run`'s period figures and `--returns` of a run reported on a
+  sessions calendar with a bar on a day it lacks, and its plans' (a
+  fold's or an in-sample run cut on such a day has one period more, the
+  next session with those bars), and of a run on a sessions calendar
+  without a day. R8L
+  reports on `es_days = sessions of "ES"` and decides at each root's own
+  session + 30 min, so a decision bar falls on a day without an ES
+  session when another root has a session that day or ES's row of the
+  day is missing: on those days its printed figures and its `--returns`
+  rows change (that day's P&L in the next ES day's, where it was lost),
+  and with them `scripts/panel.sh`'s `returns_sha`, which hashes the
+  `--returns` file of report periods, not the bars; its book, fills and
+  decisions do not. On the synthetic fixture every root trades every day
+  and `golden/study/metrics.json` is unchanged. `opening_gap` reports on
+  `days`, where every bar's day is a period: unchanged. No other corpus
+  program reports by day.
+  `abt-query/tests/periods.rs::a_bar_on_a_day_off_the_report_calendar_counts_in_the_next_day_on_it`
+  (a Sunday evening bar in Monday's period, one after the calendar's last
+  day in the last one, the periods' P&L the NAV's change),
+  `::a_boundary_between_a_session_and_the_evening_before_it_splits_its_bars_and_counts_the_session_once_a_side`,
+  `::a_run_cut_short_has_the_periods_the_longer_run_has_over_its_bars`
+  (a run ending on Sunday evening: its last period Monday's),
+  `::a_sessions_calendar_without_a_day_is_the_utc_days_and_says_so`;
+  `abt-tests/tests/plan_periods.rs::an_intraday_plan_reported_by_day_states_the_days_abt_run_states`
+  (six month ends with ES's bars and no ES session: `abt run`'s days hold
+  every bar's P&L, and the plan's are those days),
+  `::a_walk_forwards_folds_count_the_days_of_their_windows` (a fold cut on
+  such a month end holds the next session with those bars),
+  `::a_report_on_a_sessions_calendar_without_a_day_is_by_utc_day_and_says_so`
+  (`sessions of "NQ"` on a market without NQ). Shown on the tree as it
+  was by its mutation, which restores the drop: falsified by
+  `scripts/mutations/e-186-off-calendar-dropped.patch`.
 
 ## Layout
 

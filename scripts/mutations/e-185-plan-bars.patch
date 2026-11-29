@@ -1,0 +1,16 @@
+# proposition: E-185 (a plan's outcome is over its run's report periods: the days of a report by day)
+# mutation: the outcome's curve is the bars' masked curve again, annualised as days
+# test: cargo test -p abt-tests --test plan_periods an_intraday_plan_reported_by_day_states_the_days_abt_run_states
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-query/src/plan/exec.rs b/crates/abt-query/src/plan/exec.rs
+--- a/crates/abt-query/src/plan/exec.rs
++++ b/crates/abt-query/src/plan/exec.rs
+@@ -373,7 +373,7 @@
+             // when the report calendar is the decision calendar, else its
+             // days, which `ppy` counts.
+             let keep = |t: i64| self.keeps(&a.keep, t);
+-            let curve = metrics::period_curve(&run, &keep);
++            let curve = metrics::masked_curve(&run.metric_curve(), &keep);
+             o.periods_per_year = ppy;
+             o.returns = metrics::return_metrics(&curve, ppy);
+             o.trading = metrics::trading_metrics(&run, ppy);
