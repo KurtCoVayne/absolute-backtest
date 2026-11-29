@@ -4887,7 +4887,9 @@ batch driver agree on every corpus program. Each bless since:
   (W's Wednesday `(36 + 0.5) 2 / 71 − 1` and V's Friday `(47 + 1) 2 / 93
   − 1`, the book's to the bit) and the weekly test of E-163. Mutation:
   `scripts/mutations/e-164-store-amount.patch` (the store's amount: W's
-  day 0.0211 against the book's 0.0282).
+  day 0.0211 against the book's 0.0282). The owner overruled this reading
+  on Nov 29 for the store's amount on the day's close, the real return
+  (E-189).
 
 - **E-165 (06-performance 3.2, E-133, E-162, E-171; the calendar window
   read for the whole frame, and the window cache's counters out of the
@@ -5412,6 +5414,64 @@ batch driver agree on every corpus program. Each bless since:
   `scripts/mutations/e-188-key-alone.patch` (every instrument named by
   its key alone: EXC closed as the contract's expiry on every bar from its
   last trade).
+- **E-189 (E-164's open question, the owner's decision of Nov 29; a
+  dividend going ex on a split's day is what a holder of a share before
+  the split has).** E-164 left to the owner which reading of Norgate's
+  amount on a split's day is right, and made the library follow the
+  Python book: `(P + D F) F / P0 − 1` with D the store's amount, that is
+  `(P + c) F / P0 − 1` with the lake's amount c. Real data settles it.
+  DowDuPont, 2019-06-03: a 1-for-3 reverse split (factor 0.333333) and
+  one Corteva share for each new DD share. Norgate's lake amount is 8.99,
+  a third of a Corteva share at 26.97, per share before the split; the
+  store holds 26.970026, the adapter's `amount = c / factor`
+  (`norgate.rs`), per share after it. DD's close went from 30.52 to
+  76.099998. A holder of 3 old shares ($91.56) ended with 1 DD share
+  ($76.10) and 1 Corteva share ($26.97): +12.6%. The base library gave
+  −7.1% (the book's reading) and the build of Oct 20 +71.5% (`(P F + D) /
+  P0`, one period on the closes). [D] The owner chose the real return,
+  which is the adapter's reading: the day's total return is
+  `(P + D) F / P0 − 1` with D the store's amount (equivalently
+  `(P F + c) / P0 − 1`), at the bucket's last bar (`dividend_reinvested`'s
+  X is `D − S`, no longer times L's split factor), and the earlier-bar
+  form of E-163 agrees with it: a dividend going ex at an earlier bar of
+  the bucket compounds as `1 + D / C` at its ex-date's close C (E-163's
+  `1 + D F / C`), the day's `(C + D) F / C0` over its price move
+  `C F / C0`. The library no longer reads `split@base`. On a day with no
+  split the factor is 1 and every result is the bits it was: no golden
+  run of the corpus moves (`tv_golden`: the synthetic markets pay no
+  dividend on a split's day), nor `mw14_parity` or `eval_set`, and
+  `tests/golden/program_hashes.tsv` changes for the five programs linking
+  `dividend_reinvested` (`low_volatility`, `momentum_12_1`,
+  `short_term_reversal`, `total_return_momentum`, `mw14`), with their run
+  ids. **The book has the same error:** `data.py`'s
+  `(close + div_cash) * split / previous close` adds the lake's amount,
+  per share before the split, to a close after it. So MW14 against the
+  canon now differs on the weeks that hold a split-day dividend of a held
+  name, where E-161 to E-164 had every week equal: E-164 counts the lake's
+  42 split days with a dividend and 3 weeks of the Nov 25 residual moved
+  by them (between 8e-15 and 1e-4, its switch 2); this entry's run on the
+  parity store is not measured here. A second case from the same replay,
+  HON on 2026-06-29: factor 0.5, store amount 221.0, close 232.21 to
+  227.80, under this reading −3.4% (the book's −27.2%). The record looks
+  wrong at the vendor (a factor of one half the close does not show, and
+  $110.50 an old share): a vendor record to look at, and no case in the
+  code. Tests (the ones E-163 and E-164 named, now asserting this
+  reading):
+  `abt-tests/tests/dividend_week.rs::a_dividend_going_ex_on_a_splits_day_is_what_a_holder_of_a_share_before_it_has`
+  (DD's four numbers: `(76.099998 + 26.970026) 0.333333 / 30.52 − 1` to
+  the bit, +12.57%, the holder's to 1e-5),
+  `::a_daily_return_is_the_days_factor_to_the_bit` (renamed from
+  `a_daily_return_is_the_books_daily_factor_to_the_bit`: W's Wednesday
+  `(36 + 0.25) 2 / 71 − 1`, 2.113%, and V's Friday `(47 + 0.5) 2 / 93 −
+  1`, 2.151%, where the book's reading gave 2.817% and 3.226%),
+  `::a_weekly_return_compounds_each_dividend_at_the_close_of_its_ex_date`
+  (W's week 7.991% against the book's 8.736%, V's 6.742% against 7.865%;
+  W's dividend compounded at its Wednesday's close, `1 + 0.25 / 36`, and
+  V's reinvested at the label, 0.5 where it was 1). Mutation:
+  `scripts/mutations/e-189-book-reading.patch` (the book's reading: the
+  three tests fail). `e-164-store-amount.patch` is removed, its mutation
+  being this entry's decision, and `e-163-one-period.patch` is written
+  again on the new rules (it fails the weekly test as before).
 - **E-98 (D-2.3, D-7.7; the GICS levels below the sector).** The Norgate
   adapter emitted only level 1 of `classification/classification_full`
   (the sector), while the lake holds the four GICS levels of its snapshot.
