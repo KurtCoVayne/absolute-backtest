@@ -14,7 +14,8 @@
 //! registers, which links the data layer the kernel may not depend on
 //! (ERRATA E-36).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use abt_wire::generated::abt::wire::{
@@ -633,7 +634,10 @@ pub struct Bound {
     /// Every relation of the program's class the binding holds (what the
     /// data has, whether or not the program reads it).
     pub present: BTreeSet<String>,
-    /// The instruments by their keys, with the data layer's ids.
+    /// The instruments, a symbol for each registry id, named by their keys
+    /// (a key several instruments share names the lowest id, and the others
+    /// are `KEY@VENDOR` or `KEY#ID`, ERRATA E-188), and by symbol the data
+    /// layer's ids.
     pub symbols: Symbols,
     pub ids: Vec<u64>,
     pub labels: Symbols,
@@ -879,6 +883,54 @@ fn col<'b>(b: &'b RecordBatch, name: &str) -> Result<&'b ArrayRef, RunError> {
     b.column_by_name(name).ok_or_else(|| RunError::Internal(format!("the data service's answer has no column `{}`", name)))
 }
 
+/// The names of a binding's instruments, the registry ids `instruments`,
+/// in their order, one each (ERRATA E-188). An instrument is named by its
+/// key, the first `vendor_id` row's (its id without one), as before. Two
+/// sources' keys can be one string (a Norgate asset and a Databento
+/// contract both `127575`): such a key names the instrument registered
+/// first (the lowest id: an instrument keeps its name when another source
+/// is added), and each other one is named `KEY@VENDOR`, or `KEY#ID` when
+/// it has no vendor or that name is another instrument's key or name, with
+/// a `#` more until it is neither. `keys` holds each id's key and its
+/// vendor as an index of `vendors`; an instrument that owns its key
+/// borrows it as its name, so a registry of no shared key is not copied.
+fn instrument_names<'k>(instruments: &[u64], keys: &'k BTreeMap<u64, (String, u32)>, vendors: &[String]) -> Vec<Cow<'k, str>> {
+    let key_of = |id: u64| -> Cow<'k, str> {
+        match keys.get(&id) {
+            Some((k, _)) => Cow::Borrowed(k.as_str()),
+            None => Cow::Owned(id.to_string()),
+        }
+    };
+    // The instrument each key names: the one registered first.
+    let mut owner: HashMap<Cow<'k, str>, u64> = HashMap::with_capacity(instruments.len());
+    for &id in instruments {
+        owner.entry(key_of(id)).and_modify(|o| *o = (*o).min(id)).or_insert(id);
+    }
+    // The names made for the others, each free of every key and of the
+    // names made before it.
+    let mut made: HashSet<String> = HashSet::new();
+    let mut names = Vec::with_capacity(instruments.len());
+    for &id in instruments {
+        let key = key_of(id);
+        if owner[key.as_ref()] == id {
+            names.push(key);
+            continue;
+        }
+        let free = |n: &str| !owner.contains_key(n) && !made.contains(n);
+        let vendor = keys.get(&id).map(|(_, v)| vendors[*v as usize].as_str()).unwrap_or("");
+        let mut name = format!("{}@{}", key, vendor);
+        if vendor.is_empty() || !free(&name) {
+            name = format!("{}#{}", key, id);
+            while !free(&name) {
+                name.push('#');
+            }
+        }
+        made.insert(name.clone());
+        names.push(Cow::Owned(name));
+    }
+    names
+}
+
 /// The Bind stage: the binding of the program's demand and what the kernel
 /// reads before the stream.
 pub fn bind(prog: &Program, client: &DataClient) -> Result<Bound, RunError> {
@@ -965,8 +1017,10 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
             }
         }
     }
-    // Instruments: their keys (vendor_id), class and contract terms.
-    let mut keys: BTreeMap<u64, String> = BTreeMap::new();
+    // Instruments: their keys (vendor_id) with the vendor naming each (an
+    // index of the few `vendors`), class and contract terms.
+    let mut keys: BTreeMap<u64, (String, u32)> = BTreeMap::new();
+    let mut vendors: Vec<String> = Vec::new();
     if pairs.contains_key("vendor_id") {
         for b in client.query(
             &view,
@@ -977,9 +1031,20 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
         )? {
             let ids = col(&b, "id")?.as_primitive::<arrow::datatypes::UInt64Type>().clone();
             let k = strings(col(&b, "key")?)?;
+            let vendor = match b.column_by_name("vendor") {
+                Some(c) => strings(c)?,
+                None => vec![None; b.num_rows()],
+            };
             for i in 0..b.num_rows() {
                 if let Some(k) = &k[i] {
-                    keys.entry(ids.value(i)).or_insert_with(|| k.clone());
+                    keys.entry(ids.value(i)).or_insert_with(|| {
+                        let v = vendor[i].as_deref().unwrap_or("");
+                        let at = vendors.iter().position(|x| x == v).unwrap_or_else(|| {
+                            vendors.push(v.to_string());
+                            vendors.len() - 1
+                        });
+                        (k.clone(), at as u32)
+                    });
                 }
             }
         }
@@ -990,6 +1055,10 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
     let mut contracts = BTreeMap::new();
     let mut class_of: HashMap<Sym, String> = HashMap::new();
     if pairs.contains_key("instrument") {
+        // The registry's instruments, each id once, in the catalog's order,
+        // with their class and declared terms.
+        let mut registered: Vec<(u64, String, Option<Contract>)> = Vec::new();
+        let mut seen: BTreeSet<u64> = BTreeSet::new();
         for b in client.query(
             &view,
             QueryForm::Catalog(Box::new(Catalog {
@@ -1001,30 +1070,33 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
             let class = strings(col(&b, "class")?)?;
             let mult = col(&b, "multiplier")?.as_primitive::<arrow::datatypes::Float64Type>().clone();
             let comm = col(&b, "commission_per_contract")?.as_primitive::<arrow::datatypes::Float64Type>().clone();
-            for (i, class) in class.iter().enumerate() {
+            for (i, class) in class.into_iter().enumerate() {
                 let id = id_col.value(i);
-                if by_id.contains_key(&id) {
+                if !seen.insert(id) {
                     continue;
                 }
-                let key = keys.get(&id).cloned().unwrap_or_else(|| id.to_string());
-                let sym = symbols.intern(&key);
-                by_id.insert(id, sym);
-                if ids.len() <= sym as usize {
-                    ids.resize(sym as usize + 1, 0);
-                }
-                ids[sym as usize] = id;
-                class_of.insert(sym, class.clone().unwrap_or_default());
-                if !mult.is_null(i) {
-                    contracts.insert(
-                        sym,
-                        Contract {
-                            multiplier: mult.value(i),
-                            future: class.as_deref() == Some("future"),
-                            commission_per_contract: (!comm.is_null(i)).then(|| comm.value(i)),
-                            ..Contract::default()
-                        },
-                    );
-                }
+                let terms = (!mult.is_null(i)).then(|| Contract {
+                    multiplier: mult.value(i),
+                    future: class.as_deref() == Some("future"),
+                    commission_per_contract: (!comm.is_null(i)).then(|| comm.value(i)),
+                    ..Contract::default()
+                });
+                registered.push((id, class.unwrap_or_default(), terms));
+            }
+        }
+        // An instrument is its registry id (Definition D-2.3), a symbol of
+        // its own, named by its key (ERRATA E-188).
+        let names = instrument_names(&registered.iter().map(|r| r.0).collect::<Vec<_>>(), &keys, &vendors);
+        for ((id, class, terms), name) in registered.into_iter().zip(names) {
+            let sym = symbols.intern(&name);
+            by_id.insert(id, sym);
+            if ids.len() <= sym as usize {
+                ids.resize(sym as usize + 1, 0);
+            }
+            ids[sym as usize] = id;
+            class_of.insert(sym, class);
+            if let Some(c) = terms {
+                contracts.insert(sym, c);
             }
         }
     }

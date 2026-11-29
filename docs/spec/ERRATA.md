@@ -5322,6 +5322,96 @@ batch driver agree on every corpus program. Each bless since:
   twelve days, and a clock on it decides at ES's closes); falsified:
   `scripts/mutations/e-178-calendar-by-name.patch`,
   `e-178-report-by-name.patch`.
+- **E-188 (Definition D-2.3, Proposition D-2.4, K-4.1, E-34; an
+  instrument is its registry id, so two sources' instruments that share a
+  key are two).** The Bind stage named each instrument of the registry by
+  its key, the first `vendor_id` row's, and interned that name
+  (`bind.rs`, `symbols.intern(&key)`), so two instruments whose keys are
+  one string were one symbol. The registry attributes a key to an id by
+  (vendor, key) (Proposition D-2.4), and two vendors' keys can be one
+  string. Found on Nov 29 on the pipeline machine's production store, read
+  only: the equity store `/srv/absolute/store` holds 3,521 Databento
+  futures contracts beside Norgate's equities, and one of its 4,277 keys,
+  `127575`, names two instruments: id 65, EXC (Norgate asset 127575), and
+  id 1856, CNHZ8 (Databento instrument 127575, `future_spec` last trade
+  2018-12-31, point value NaN). The one symbol took CNHZ8's terms, which
+  `future_spec` applies through the id-to-symbol map (a futures contract
+  of point value 1), and `sim/future.rs::contract_expiries` closed any
+  EXC position on every bar from 2018-12-31 on as the contract's expiry:
+  seven of the pipeline's stored equity answers hold EXC positions after
+  2018 closed at once. The symbol kept one of the two ids (`Bound::ids`,
+  the one the catalog lists last, in listing-time order): where it kept
+  the equity's, as those answers show it did there, the run read EXC's
+  rows under it; where it kept the contract's, EXC's rows named an id the
+  binding did not hold and the run stopped (`instrument N is not in the
+  binding`), and a program naming EXC by its ticker was scoped to the
+  contract (E-99). An equity store of Norgate's instruments alone does not
+  show it. [D] An instrument is its registry id (Definition D-2.3): each
+  id of the catalog is a symbol of its own, named by its key as before
+  (`bind.rs::instrument_names`), so where no key is shared every name and
+  symbol, every figure and every run id is unchanged. A key several
+  instruments share names the one registered first, the lowest id, so an
+  instrument keeps its name when another source is added to the store;
+  each other one is named `KEY@VENDOR` (`127575@databento`), or `KEY#ID`
+  when it has no vendor or that name is another instrument's key or name,
+  with a `#` more until it is neither, so no two ids are one symbol
+  whatever the keys hold. The names of the instruments that own their
+  key borrow it, and a vendor is held once, not once per id: the Bind
+  stage keeps no more copies of a registry's keys than before. The data
+  layer's text queries agree: `abt data query`'s `for KEY` and `where A =
+  KEY` take a shared key as the lowest id's, as before, and the names a
+  run gives the others, `KEY@VENDOR` (that vendor's key) and `KEY#ID`
+  (`abt-data/src/cli.rs::key_id`). A contract's terms
+  (`instrument`'s multiplier, `future_spec`, `option_spec`), its ticker
+  spans, chains and rolls are its id's, and so are the stream's rows, a
+  run's stored tables (by registry id, `outputs.rs::instrument_ids`) and
+  what the query layer prints (an id's ticker, `report.rs`'s
+  `contribution`). What a reader sees differently: on the pipeline's
+  store EXC is still `127575` and CNHZ8, which no equity program reads,
+  is `127575@databento`; a stored run made before shows EXC's positions
+  closed by `contract_expiry` events from 2018-12-31 on, and returns that
+  differ from that day on from a run's now, which holds EXC; its rows name
+  EXC by the id the one symbol kept (65 there), as a run's now do. **What a
+  stored run meets:** a run's id, `H(H(P), β, π, mode)` (A-4.1), holds no
+  build, and this entry changes neither β nor a program's hash, so a run
+  made before on a store that shares a key has the id it had (the review
+  measured it on the test's store across the two builds: the same run and
+  binding ids, another result digest). Where its answer moved (a run that
+  held EXC, or could have, after 2018-12-31 on the pipeline's store), its
+  run made again into a store that still keeps its outputs
+  (`kernel.<run>.*`, the last 256 runs, `abt-data/src/store.rs`) is
+  refused at its write, `two rows of one identity at one time and receipt
+  time differ`, since the outputs that grow are added to
+  (`outputs.rs::write`, E-133's open item); a run whose answer did not
+  move writes the rows it wrote. And a checkpoint an earlier build took
+  on such a store is refused on resume, `its symbols differ` (`fold.rs`),
+  the binding holding one symbol more. So before the seven answers are
+  made again on the pipeline's store, the deployment drops the kept runs'
+  outputs there (`Store::set_derived_kept` to none and `prune_derived`;
+  `abt data gc` keeps current versions, and no command drops them), or
+  makes them into a store that holds no `kernel.*`, as
+  `scripts/bench-mw14.sh` requires. Rejected: (vendor, key) as the
+  identity, since a vendor's key can name another id over a later span
+  (D-2.4), and the plain key for the instrument of the program's class
+  (the Norgate adapter registers its equities with no class, so a class
+  does not tell them from a contract, and a name would depend on the
+  program). Test:
+  `abt-tests/tests/identity.rs::an_equity_and_a_futures_contract_of_two_sources_sharing_a_key_are_two_instruments`
+  (an equity source's EXC and a Databento contract CNHZ8, both keyed
+  127575, the contract listed first and its last trade on the window's
+  third day: a program buying every name holds EXC through it, two fills
+  and no `contract_expiry`; the binding's symbols are `127575`,
+  `127575@databento` and `E1`, the shared key's two of two registry ids,
+  EXC's the lower, EXC with no terms and the contract with its own),
+  `::a_name_made_for_an_instrument_whose_key_another_has_is_no_other_instruments_key`
+  (sources keying instruments `127575@databento` and `127575#ID`, ID
+  CNHZ8's: CNHZ8 is `127575#ID#`, five instruments five symbols of five
+  ids, found by the review, where `KEY#ID` was not checked and two ids
+  were one symbol), and `abt-data/src/cli.rs::tests` (a shared key and a
+  run's names of the other instrument in a text query). Falsified:
+  `scripts/mutations/e-188-key-alone.patch` (every instrument named by
+  its key alone: EXC closed as the contract's expiry on every bar from its
+  last trade).
 - **E-98 (D-2.3, D-7.7; the GICS levels below the sector).** The Norgate
   adapter emitted only level 1 of `classification/classification_full`
   (the sector), while the lake holds the four GICS levels of its snapshot.

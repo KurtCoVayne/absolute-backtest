@@ -554,10 +554,26 @@ fn time(s: &str) -> Result<i64, String> {
     Time::parse_iso(s.trim()).map(|t| t.0).ok_or_else(|| format!("`{}` is not a time (YYYY-MM-DD[THH:MM[:SS]])", s))
 }
 
-/// An instrument key (a vendor key the registry holds) as its id.
+/// An instrument key (a vendor key the registry holds) as its id. A key
+/// several instruments share is the lowest id's, as a run names it; the
+/// others are addressed by the names a run gives them (ERRATA E-188):
+/// `KEY@VENDOR`, that vendor's key, and `KEY#ID` (with any `#` after it).
 fn key_id(store: &Store, key: &str) -> Result<u64, String> {
     let ins = crate::adapter::instruments(store).map_err(|e| e.to_string())?;
-    ins.iter().find(|i| i.key == key).map(|i| i.id).ok_or_else(|| format!("`{}` is no instrument key of the store", key))
+    if let Some(i) = ins.iter().find(|i| i.key == key) {
+        return Ok(i.id);
+    }
+    if let Some((k, vendor)) = key.rsplit_once('@') {
+        if let Some(&id) = crate::adapter::known_ids(store, vendor).map_err(|e| e.to_string())?.get(k) {
+            return Ok(id);
+        }
+    }
+    if let Some((k, id)) = key.trim_end_matches('#').rsplit_once('#') {
+        if let Some(i) = id.parse::<u64>().ok().and_then(|id| ins.iter().find(|i| i.id == id && i.key == k)) {
+            return Ok(i.id);
+        }
+    }
+    Err(format!("`{}` is no instrument key of the store", key))
 }
 
 /// The text form of a query (D-4.5): a relation, then clauses.
@@ -947,4 +963,37 @@ fn sources(a: &Args) -> crate::resolver::Sources {
         eprintln!("note: {}: no adapter {}; it is planned, not bought from", path, m);
     }
     crate::resolver::Sources { catalog, adapters }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_id;
+    use crate::adapter::{ingest_keyed, Security};
+    use crate::Store;
+    use std::collections::BTreeMap;
+
+    /// ERRATA E-188: a key two sources share addresses the instrument
+    /// registered first, as a run names it, and the names a run gives the
+    /// other (`KEY@VENDOR`, `KEY#ID`) address that one.
+    #[test]
+    fn a_shared_key_is_the_first_instruments_and_a_runs_names_of_the_other_address_it() {
+        let mut store = Store::temporary(&format!("cli-keys-{}", std::process::id())).unwrap();
+        let attributes = BTreeMap::from([("reviewed".to_string(), "complete".to_string()), ("calendar".to_string(), "1d".to_string())]);
+        let security = |ticker: &str| Security {
+            key: "127575".into(),
+            ticker: ticker.into(),
+            from: 0,
+            to: None,
+        };
+        let exc = ingest_keyed(&mut store, "norgate", &[security("EXC")], &[], &[], "norgate", &attributes).unwrap().ids["127575"];
+        let cnh = ingest_keyed(&mut store, "databento", &[security("CNHZ8")], &[], &[], "databento", &attributes).unwrap().ids["127575"];
+        assert!(exc < cnh, "two instruments, EXC's id first: {} {}", exc, cnh);
+        assert_eq!(key_id(&store, "127575"), Ok(exc));
+        assert_eq!(key_id(&store, "127575@databento"), Ok(cnh));
+        assert_eq!(key_id(&store, "127575@norgate"), Ok(exc));
+        assert_eq!(key_id(&store, &format!("127575#{}", cnh)), Ok(cnh));
+        assert_eq!(key_id(&store, &format!("127575#{}##", cnh)), Ok(cnh));
+        assert!(key_id(&store, "127575@orats").is_err());
+        assert!(key_id(&store, &format!("555#{}", cnh)).is_err());
+    }
 }

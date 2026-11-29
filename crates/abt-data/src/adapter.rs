@@ -106,7 +106,7 @@ pub fn terms_of(b: &RecordBatch) -> Result<Vec<Terms>, DataError> {
 }
 
 /// The registry's ids of a vendor's keys, as `vendor_id` holds them.
-fn known_ids(store: &Store, vendor: &str) -> Result<BTreeMap<String, u64>, DataError> {
+pub(crate) fn known_ids(store: &Store, vendor: &str) -> Result<BTreeMap<String, u64>, DataError> {
     let mut out = BTreeMap::new();
     let Some(v) = store.registry.current("vendor_id", Some(REGISTRY_SOURCE)) else { return Ok(out) };
     let Some(code) = store.registry.label_code(vendor) else { return Ok(out) };
