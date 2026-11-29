@@ -1,0 +1,16 @@
+# proposition: E-187 (a recorded live session keeps a named root's bars inside its day's window)
+# mutation: every bar is kept
+# test: cargo test -p abt-data --test databento a_recorded_live_session_keeps_a_roots_window_and_ends_at_its_end
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/adapters/databento_live.rs b/crates/abt-data/src/adapters/databento_live.rs
+--- a/crates/abt-data/src/adapters/databento_live.rs
++++ b/crates/abt-data/src/adapters/databento_live.rs
+@@ -446,7 +446,7 @@
+     fn inside(&self, symbol: &str, start: i64, close: i64) -> bool {
+         match self.windows.get(root_of(symbol)) {
+             None => true,
+-            Some(w) => window_at(w, start).is_some_and(|(open, shut)| open <= start && close <= shut),
++            Some(_) => true,
+         }
+     }
+ }

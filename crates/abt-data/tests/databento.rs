@@ -1036,6 +1036,119 @@ fn a_live_session_is_authenticated_subscribed_and_stamped_at_acceptance() {
     let _ = DAY;
 }
 
+/// A gateway that accepts any key and, once subscribed, sends `records`
+/// after a symbol mapping of instrument 7 as `ES.v.0`.
+fn gateway_sending(records: Vec<Decoded>) -> (String, std::thread::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let h = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        s.write_all(b"lsg_version=0.7.2\ncram=t7kNhwj4xqR0QYjzFKtBEG2ec2pXJ4FK\n").unwrap();
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        s.write_all(b"success=1|session_id=9\n").unwrap();
+        for _ in 0..2 {
+            line.clear();
+            r.read_line(&mut line).unwrap();
+        }
+        let mut md = meta(None, vec![]);
+        md.stype_in = None;
+        let mapping = rec(Record::SymbolMapping {
+            hd: Header {
+                rtype: rtype::SYMBOL_MAPPING,
+                publisher_id: 1,
+                instrument_id: 7,
+                ts_event: t("2024-03-11T14:00:00") as u64,
+            },
+            stype_in: Some(3),
+            stype_in_symbol: "ES.v.0".into(),
+            stype_out: Some(0),
+            stype_out_symbol: "ESM4".into(),
+            start_ts: t("2024-03-11") as u64,
+            end_ts: t("2024-03-12") as u64,
+        });
+        let mut all = vec![mapping];
+        all.extend(records);
+        // A gateway that has sent its last record may close or wait: a
+        // reader that stops at its end must not need either.
+        let _ = s.write_all(&dbn::encode(&md, &all));
+        let _ = s.flush();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    });
+    (addr, h)
+}
+
+fn heartbeat(at: &str) -> Decoded {
+    rec(Record::System {
+        hd: Header {
+            rtype: rtype::SYSTEM,
+            publisher_id: 1,
+            instrument_id: 0,
+            ts_event: t(at) as u64,
+        },
+        msg: "Heartbeat".into(),
+        code: Some(0),
+    })
+}
+
+#[test]
+fn a_recorded_live_session_keeps_a_roots_window_and_ends_at_its_end() {
+    use abt_data::adapters::databento_live::LiveFeed;
+    let key = "32-character-with-lots-of-filler";
+    let g = |addr: String| Gateway {
+        addr,
+        dataset: "GLBX.MDP3".into(),
+        stype_in: "continuous".into(),
+        symbols: vec!["ES.v.0".into()],
+        ..Gateway::default()
+    };
+    // 2024-03-11 is in New York's daylight time: 10:31 there is 14:31 UTC.
+    let windows = Databento::session_windows("ES=10:31-16:00").unwrap();
+    assert_eq!(windows["ES"].len(), 1);
+    let until = t("2024-03-11T14:33:00");
+    let mut stated = BTreeMap::new();
+    stated.insert("calendar".to_string(), "1m".to_string());
+    // A bar before the window's open is dropped and counted; the bars inside
+    // it are kept, each one batch; the first bar closing after the end ends
+    // the feed, and what follows it is not read.
+    let (addr, h) = gateway_sending(vec![
+        bar(7, t("2024-03-11T14:30:00"), 5100.0, 10),
+        bar(7, t("2024-03-11T14:31:00"), 5101.0, 12),
+        bar(7, t("2024-03-11T14:32:00"), 5102.0, 9),
+        bar(7, t("2024-03-11T14:33:00"), 5103.0, 8),
+        bar(7, t("2024-03-11T14:34:00"), 5104.0, 7),
+    ]);
+    let mut feed = LiveFeed::new(g(addr).connect_with(key).unwrap(), "future", 0)
+        .until(until)
+        .windows(windows.clone())
+        .stated(stated.clone());
+    let first = feed.next().unwrap().unwrap();
+    assert_eq!(column(relation(&first, "future.close"), "P"), vec![5101.0]);
+    assert_eq!(times(relation(&first, "future.close"), "T"), vec![t("2024-03-11T14:32:00")]);
+    assert_eq!(first.attributes.get("calendar").map(String::as_str), Some("1m"));
+    assert_eq!(first.attributes.get("receipt").map(String::as_str), Some("recorded"));
+    assert_eq!(column(relation(&feed.next().unwrap().unwrap(), "future.close"), "P"), vec![5102.0]);
+    assert!(feed.next().unwrap().is_none(), "the bar closing at 14:34 is after the end");
+    assert_eq!(feed.outside_window, 1);
+    h.join().unwrap();
+    // A quiet session ends at the first heartbeat read after its end: the
+    // wall clock is past 2024, so the first heartbeat ends it, and the bar
+    // sent after it is never read.
+    let (addr, h) = gateway_sending(vec![heartbeat("2024-03-11T14:31:30"), bar(7, t("2024-03-11T14:31:00"), 5101.0, 12)]);
+    let mut feed = LiveFeed::new(g(addr).connect_with(key).unwrap(), "future", 0).until(until).windows(windows);
+    assert!(feed.next().unwrap().is_none());
+    h.join().unwrap();
+    // A heartbeat before the end is passed over: the bar after it is read.
+    let (addr, h) = gateway_sending(vec![heartbeat("2024-03-11T14:31:30"), bar(7, t("2024-03-11T14:31:00"), 5101.0, 12)]);
+    let far = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64 + 3_600 * 1_000_000_000;
+    let mut feed = LiveFeed::new(g(addr).connect_with(key).unwrap(), "future", 0).until(far);
+    assert_eq!(column(relation(&feed.next().unwrap().unwrap(), "future.close"), "P"), vec![5101.0]);
+    h.join().unwrap();
+    // A window that is not one is refused as the adapter refuses it.
+    assert!(Databento::session_windows("ES=20:00-21:00").is_err());
+}
+
 fn stat(id: u32, day: &str, kind: u16, price: f64, quantity: i64) -> Decoded {
     rec(Record::Statistics {
         hd: Header {
