@@ -1144,8 +1144,11 @@ fifths of the sample, so a strategy that names `"SPY"` runs with `--symbols
 AAA,XYZ,BBB,SPY,DDD`, as the acceptance test does. `--start DATE` and
 `--end DATE` bound the run as the report block's `window` does: the
 executor runs and the strategy decides only at bars within them, and
-earlier bars stay data. `--as-of DATE` is the bundle date a ticker literal
-or a command-line name resolves at (default: the data's last bar).
+earlier bars stay data: under `--history window` only as far back as the
+window's first bar can read, and nothing after the window's last decision
+bar is read whatever the history (ERRATA E-183). `--as-of DATE` is the
+bundle date a ticker literal or a command-line name resolves at (default:
+the data's last bar).
 `--nav FILE` writes the book at every bar as Parquet (`t, equity, cash,
 gross, net, leverage`), `--returns FILE` the returns per reporting period
 (`t, ret, pnl`), `--ledger R1,R2 --ledger-out DIR` the named relations'

@@ -449,6 +449,7 @@ impl<'p> Kernel<'p> {
         if floor == i64::MIN || self.worker.is_some() || st.entity_pos != Some(epos) || st.dirty.range(floor..=t).next().is_some() {
             return None;
         }
+        self.reads_from(rel, floor);
         if st.by_time.range(floor..=t).map(|(_, b)| b.len()).sum::<usize>() > limit {
             return None;
         }
@@ -765,6 +766,7 @@ impl<'p> Kernel<'p> {
             if floor == i64::MIN || floor < self.horizon_floor {
                 return None;
             }
+            self.reads_from(op.rel, floor);
             keys.clear();
             keys.extend(self.store(op.rel).by_time.range(floor..=t1).map(|(k, _)| *k));
             bar.clear();

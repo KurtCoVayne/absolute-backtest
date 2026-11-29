@@ -1,0 +1,16 @@
+# proposition: E-183 (a read behind the eviction's cutoff is answered from what the eviction kept only once a row was dropped)
+# mutation: the read is answered so from the first eviction, with every row still held
+# test: cargo test -p abt-tests --test retention until_its_first_trim_a_trimmed_run_derives_what_the_whole_run_derives
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4293,7 +4293,7 @@
+     /// reads what the whole history holds, and nothing is behind anything.
+     #[inline]
+     pub(crate) fn behind_horizon(&self, t: i64) -> bool {
+-        self.cfg.trim_stores && self.trim_cutoff != i64::MIN && t < self.evict_cutoff
++        self.cfg.trim_stores && t < self.evict_cutoff
+     }
+ 
+     /// The earliest bar a read made from the bar `t` on can land at over

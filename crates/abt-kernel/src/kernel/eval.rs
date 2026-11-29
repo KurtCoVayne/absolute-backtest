@@ -816,6 +816,11 @@ impl<'p> Kernel<'p> {
             Some(Value::Time(t)) => *t,
             _ => return Err(RunError::Internal(format!("`{}` requested with an unbound temporal key", info.name))),
         };
+        // A bar before what the run's window reaches of the relation
+        // (ERRATA E-183): the tuples it would read were not kept.
+        if self.before_reach(rel, key) {
+            return Err(self.note_behind(rel, key));
+        }
         let matches = |tu: &[Value]| pattern.iter().zip(tu.iter()).all(|(p, v)| p.as_ref().map(|p| p == v).unwrap_or(true));
         if info.stored {
             let entity = info.entity_positions.first().and_then(|&e| pattern[e].as_ref());
@@ -888,10 +893,12 @@ impl<'p> Kernel<'p> {
         // derived. The horizon is the kernel's own cutoff, whatever the
         // memo holds (E-135, E-181), and there is none until a stored row
         // was dropped: a run that has trimmed nothing derives what the
-        // whole history derives. The reads are counted, and those answered
-        // with nothing (E-134): the whole history may hold a row there, so
-        // a run asked to halt on such a read does, before the answer is
-        // used (`Kernel::missed_behind`, E-180).
+        // whole history derives (a run that opens late derives what its
+        // first bars read behind them, E-146, E-183). The reads are
+        // counted, and those answered with nothing (E-134): the whole
+        // history may hold a row there, so a run asked to halt on such a
+        // read does, before the answer is used (`Kernel::missed_behind`,
+        // E-180).
         if self.behind_horizon(key) {
             if let Some(v) = entity.and_then(|e| pattern[e].as_ref()) {
                 self.stats.horizon_reads += 1;
@@ -910,10 +917,10 @@ impl<'p> Kernel<'p> {
         }
         // A derivation whose lookbacks start before the stores' trim reads
         // rows the trim dropped: a relation first asked for at a bar the
-        // horizon was not computed for (a walk back, a row's own time
-        // column). Counted as a read behind the horizon answered with
-        // nothing, and derived from what is held unless the run halts on
-        // it (E-180).
+        // horizon's chains of reads do not lead to (a walk back, a row's
+        // own time column; `Kernel::reads_dropped`). Counted as a read
+        // behind the horizon answered with nothing, and derived from what
+        // is held unless the run halts on it (E-180).
         if self.reads_dropped(rel, key) {
             self.stats.horizon_reads += 1;
             self.missed_behind(&info.name, key)?;
@@ -1668,6 +1675,7 @@ impl<'p> Kernel<'p> {
                 let entity = info.entity_positions.first().and_then(|&e| pat[e].clone());
                 // Every key of the bucket in time order; the key is no term
                 // of the read, so two tuples equal but for it are one row.
+                self.reads_from(rel, floor);
                 let keys: Vec<i64> = self.store(rel).by_time.range(floor..=t).map(|(k, _)| *k).collect();
                 let kp = info.key_pos;
                 let matches = |tu: &[Value]| pat.iter().zip(tu.iter()).all(|(p, v)| p.as_ref().map(|p| p == v).unwrap_or(true));
@@ -1800,6 +1808,9 @@ impl<'p> Kernel<'p> {
         let entity = e.and_then(|e| pat[e].as_ref());
         let start = found.len();
         let mut cur = t;
+        // The walk meets only the keys that were kept: one that starts
+        // before what the run's window kept is noted (ERRATA E-183).
+        self.reads_from(rel, floor);
         while let Some(k) = self.store(rel).by_time.range(floor..=cur).next_back().map(|(k, _)| *k) {
             found.extend(self.store_lookup(rel, k, entity).iter().filter(|tu| matches(tu)).map(|tu| (smallvec::SmallVec::from(tu), usize::MAX)));
             if found.len() > start || k == i64::MIN {

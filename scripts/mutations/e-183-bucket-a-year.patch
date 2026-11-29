@@ -1,0 +1,16 @@
+# proposition: E-183 (a bucket's horizon is its calendar's longest bucket, not a year)
+# mutation: the horizon of a bucket, a session and an as-of read within a bucket is 366 days
+# test: cargo test -p abt-tests --test retention a_minutes_buckets_horizon_is_its_calendars
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -3617,7 +3617,7 @@
+             schedule: &schedule,
+             sessions: &sessions,
+         };
+-        let span = |known: Option<i64>| known.unwrap_or(366 * time::DAY);
++        let span = |known: Option<i64>| known.map_or(366 * time::DAY, |_| 366 * time::DAY);
+         for (ri, rule) in prog.rules.iter().enumerate() {
+             let rule_res = prog.relations.get(&rule.head.name).map(|s| s.cal.clone()).unwrap_or(prog.decision_cal.clone());
+             let count = |e: &Expr| -> Option<usize> {

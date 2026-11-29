@@ -1,0 +1,25 @@
+# proposition: E-183 (a chain of lookbacks is followed on the calendars' own labels: a step back over a closure reaches the bar before it)
+# mutation: a step back reaches a week at most beyond its duration, as E-180's `chain_reach` took it
+# test: cargo test -p abt-tests --test retention a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a_chain_steps_back_over_a_closure_longer_than_a_week
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/reach.rs b/crates/abt-kernel/src/kernel/reach.rs
+--- a/crates/abt-kernel/src/kernel/reach.rs
++++ b/crates/abt-kernel/src/kernel/reach.rs
+@@ -107,7 +107,7 @@
+             None if !c.per_entity() => return WHOLE,
+             None => {}
+         }
+-        lo
++        lo.max(x.saturating_sub(super::LINK_GAP))
+     }
+ 
+     /// The earliest label `lag` binds from a bar at or after `x`: the
+@@ -135,7 +135,7 @@
+             None if !c.per_entity() => return WHOLE,
+             None => {}
+         }
+-        lo
++        lo.max(at.saturating_sub(super::LINK_GAP))
+     }
+ 
+     /// The earliest bar of a `window[D]` from a bar at or after `x`.

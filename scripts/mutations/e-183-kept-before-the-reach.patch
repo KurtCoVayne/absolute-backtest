@@ -1,0 +1,16 @@
+# proposition: E-183 (a tuple keyed before what the window of a run that keeps only its window reaches of its relation is counted and not kept)
+# mutation: every tuple before the window is kept
+# test: cargo test -p abt-tests --test retention before_its_window_opens_a_run_holds_its_reach_not_its_history
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -533,7 +533,7 @@
+                 // counted and not kept (ERRATA E-183): no read of the run
+                 // lands on it, so nothing derived is recomputed for it
+                 // either. A late one is still logged as late.
+-                let unreached = self.kernel.before_reach(rel, key);
++                let unreached = self.kernel.before_reach(rel, key) && false;
+                 if unreached {
+                     self.kernel.stats.unreached_rows += 1;
+                     self.kernel.store_mut(rel).pass();

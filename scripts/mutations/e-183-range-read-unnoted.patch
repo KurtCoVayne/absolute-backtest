@@ -1,0 +1,16 @@
+# proposition: E-183 (a read over a range of keys that starts behind what the window kept halts the run)
+# mutation: a bucket's bars and an as-of walk are read from what was kept, short and without a word
+# test: cargo test -p abt-tests --test retention a_bucket_read_behind_what_the_window_kept_halts_the_run
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -3949,7 +3949,7 @@
+     /// short without a word; the fold halts on the note at the bar's end.
+     #[inline]
+     pub(crate) fn reads_from(&self, rel: usize, lo: i64) {
+-        if self.before_reach(rel, lo) {
++        if self.before_reach(rel, lo) && lo == i64::MAX {
+             let _ = self.note_behind(rel, lo);
+         }
+     }

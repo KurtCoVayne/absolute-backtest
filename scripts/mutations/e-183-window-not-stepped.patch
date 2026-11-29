@@ -1,0 +1,16 @@
+# proposition: E-183 (a relation's bound is the least over every path of reads: a `window[D]` steps D back)
+# mutation: a relation read through a dated window is bounded at the window's first decision bar
+# test: cargo test -p abt-tests --test retention a_window_bounds_a_dated_lookback_and_keeps_whole_what_has_none
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/reach.rs b/crates/abt-kernel/src/kernel/reach.rs
+--- a/crates/abt-kernel/src/kernel/reach.rs
++++ b/crates/abt-kernel/src/kernel/reach.rs
+@@ -377,7 +377,7 @@
+                         if let Some(b) = at(&lower, base) {
+                             let to = match kind {
+                                 WindowKind::Window | WindowKind::Prior => match self.static_duration(&rule.unit, dur) {
+-                                    Some(d) => cals.window(b, d),
++                                    Some(d) => cals.window(b, d).max(b),
+                                     None => WHOLE,
+                                 },
+                                 // Held, a `rows` window is fed forward bar by

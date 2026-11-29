@@ -172,6 +172,144 @@ fn a_run_is_identified_by_its_program_binding_step_and_mode() {
     assert!(checkpoints::read(&client, &"0".repeat(64)).is_err_and(|e| e.to_string().contains("no checkpoint")));
 }
 
+/// A checkpoint records the bound its run was held under (ERRATA E-183):
+/// its stores hold, of what came before the window, only what the bound
+/// kept. A run that keeps only its window (made through the library: the
+/// command line and the kernel service keep a run that writes checkpoints
+/// whole, E-135, and its checkpoints record no bound) resumes from each of
+/// its checkpoints to the unbroken run, which is the run that kept the
+/// whole stream; a resume under another bound (here none: by the run that
+/// keeps its history, and by one given the whole stream) is refused, naming
+/// why.
+#[test]
+fn a_checkpoint_resumes_under_the_bound_it_was_taken_under_and_no_other() {
+    let p = common::corpus_program("sma_crossover");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2022, 1, 3), 400, 11);
+    let client = common::client(&p, &ds);
+    let all = replayed(&p, &client, &ExecConfig::from_program(&p), &Replay::default()).unwrap().0;
+    let n = all.bars.len();
+    let mut cfg = ExecConfig::from_program(&p);
+    cfg.start = Some(all.bars[n / 2]);
+    cfg.end = Some(all.bars[n - 20]);
+    let whole_stream = Replay {
+        whole_stream: true,
+        ..Replay::default()
+    };
+    let whole = replayed(&p, &client, &cfg, &whole_stream).unwrap().0;
+    let every = Replay {
+        checkpoint_every: Some(CheckpointEvery::Bars(30)),
+        ..Replay::default()
+    };
+    // The run that keeps its history records no bound (in a store of its own).
+    let apart = common::client(&p, &ds);
+    let (kept_whole, whole_keys) = replayed(&p, &apart, &cfg, &every).unwrap();
+    assert_eq!(digest(&kept_whole), digest(&whole));
+    assert!(whole_keys.len() >= 3 && whole_keys.iter().all(|key| checkpoints::read(&apart, key).unwrap().bound.is_empty()));
+    let history = cfg.clone();
+    cfg.trim_stores = true;
+    let (full, keys) = replayed(&p, &client, &cfg, &every).unwrap();
+    assert_eq!(digest(&full), digest(&whole));
+    assert_eq!(full.run_id, whole.run_id, "how much of the stream is kept is outside the run's id");
+    assert!(keys.len() >= 3, "{} checkpoints", keys.len());
+    for key in &keys {
+        let cp = checkpoints::read(&client, key).unwrap();
+        assert!(cp.bound.iter().any(|f| *f != i64::MIN), "the checkpoint of {} records no bound", cp.last_bar);
+        let from = Replay {
+            from: Some(cp.clone()),
+            ..Replay::default()
+        };
+        let (resumed, _) = replayed(&p, &client, &cfg, &from).unwrap();
+        assert_eq!(digest(&resumed), digest(&full), "resumed from the checkpoint of {}", cp.last_bar);
+        let under_none = Replay {
+            from: Some(cp),
+            whole_stream: true,
+            ..Replay::default()
+        };
+        let e = replayed(&p, &client, &cfg, &under_none).expect_err("a resume under another bound is refused");
+        assert!(e.to_string().contains("another bound") && e.to_string().contains("E-183"), "{}", e);
+        let e = replayed(&p, &client, &history, &from).expect_err("a resume by the run that keeps its history is refused");
+        assert!(e.to_string().contains("another bound") && e.to_string().contains("E-183"), "{}", e);
+    }
+}
+
+/// A run whose stores are trimmed (through the library, as above) resumes
+/// from a checkpoint taken before it dropped a row to the unbroken run,
+/// which holds every row until then and derives behind the eviction's
+/// cutoff what the whole history derives (E-180, E-183): here the previous
+/// row of a name away for longer than the memo's horizon, at its first bar
+/// back. Resumed as if its stores were trimmed (the trim had run, and
+/// dropped nothing), the run answered that read from the memo the restore
+/// cleared, with nothing, and halted. Every later checkpoint, taken once
+/// rows were dropped, resumes to the unbroken run too.
+#[test]
+fn a_trimmed_run_resumes_from_a_checkpoint_taken_before_it_dropped_a_row_to_the_unbroken_run() {
+    let src = common::StrategyParts {
+        name: "earlyabsent".into(),
+        params: "    w : Scalar = 0.02".into(),
+        rules: [
+            "    rel back(A: Equity, @T, T0: Timestamp, P0: Price<USD>)",
+            "    back(A, T, T0, P0) :- universe(A, T), prev_row(A, T, T0), close(A, T0, P0).",
+        ]
+        .join("\n"),
+        decides: [
+            "    decide(T, hold(A, w)) :- back(A, T, T0, P0), close(A, T, P), P > P0.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, P0), close(A, T, P), P <= P0.",
+        ]
+        .join("\n"),
+        execution: common::FRICTIONLESS.into(),
+        ..Default::default()
+    }
+    .render();
+    let p = common::program(&src, "earlyabsent");
+    let names: Vec<String> = (0..8).map(|i| format!("S{:03}", i)).collect();
+    let syms: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut ds = abt_kernel::data::synthetic_for_program(&p, &syms, (2018, 1, 2), 120, 29);
+    let mut bars: Vec<i64> = ds.facts["close"].iter().filter_map(|tu| tu[1].as_time()).collect();
+    bars.sort_unstable();
+    bars.dedup();
+    // S007 has no bar from the 3rd to the 17th: three weeks away.
+    let away = bars[2]..=bars[16];
+    for rel in ["open", "high", "low", "close", "volume"] {
+        ds.facts.get_mut(rel).unwrap().retain(|tu| {
+            let (Some(e), Some(t)) = (tu[0].as_equity(), tu[1].as_time()) else { return true };
+            !(e == 7 && away.contains(&t))
+        });
+    }
+    let client = common::client(&p, &ds);
+    let mut cfg = ExecConfig::from_program(&p);
+    let whole = replayed(&p, &client, &cfg, &Replay::default()).unwrap().0;
+    cfg.trim_stores = true;
+    cfg.halt_behind_window = true;
+    let every = Replay {
+        checkpoint_every: Some(CheckpointEvery::Bars(5)),
+        ..Replay::default()
+    };
+    let (full, keys) = replayed(&p, &client, &cfg, &every).unwrap();
+    assert_eq!(digest(&full), digest(&whole));
+    assert!(full.stats.trimmed_rows > 0, "nothing was trimmed");
+    assert_eq!(full.stats.horizon_misses, 0, "the unbroken run answered a read with nothing");
+    assert!(whole.decisions.iter().filter(|d| d.t > bars[16]).count() > 20, "{} decisions", whole.decisions.len());
+    let (mut before, mut after) = (0, 0);
+    for key in &keys {
+        let cp = checkpoints::read(&client, key).unwrap();
+        if cp.stats.trimmed_rows == 0 && cp.last_bar < bars[17] {
+            before += 1;
+        } else if cp.stats.trimmed_rows > 0 {
+            after += 1;
+        }
+        let at = abt_kernel::kernel::time::format_timestamp(cp.last_bar);
+        let from = Replay { from: Some(cp), ..Replay::default() };
+        let (resumed, _) = replayed(&p, &client, &cfg, &from).unwrap_or_else(|e| panic!("resumed from the checkpoint of {}: {}", at, e));
+        assert_eq!(digest(&resumed), digest(&full), "resumed from the checkpoint of {}", at);
+    }
+    assert!(
+        before >= 2 && after >= 3,
+        "{} checkpoints before S007 was back and no row dropped, {} after rows were dropped",
+        before,
+        after
+    );
+}
+
 fn golden() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("golden").join("program_hashes.tsv")
 }

@@ -1,0 +1,16 @@
+# proposition: E-183 (a derivation at a key a rule took from a tuple is followed from that key: one whose reads start before the trim is a read behind the window)
+# mutation: a relation first derived at an old key is derived from the rows the trim left
+# test: cargo test -p abt-tests --test retention a_plan_run_that_keeps_only_its_window_halts_on_a_lookback_first_derived_at_the_previous_row_of_a_name_back_after_an_absence
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4170,7 +4170,7 @@
+         if key >= held_from && reached >= self.trim_cutoff {
+             return false;
+         }
+-        let reached = self.reach_from(rel, key);
++        let reached = self.reach_from(rel, key).max(self.trim_cutoff);
+         if reached < self.trim_cutoff {
+             self.reach_seen[rel].2 = key;
+             true

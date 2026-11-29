@@ -64,6 +64,12 @@ pub struct Checkpoint {
     /// the fold dropped for them (E-158), which the stores do not hold.
     #[serde(default)]
     pub delivered: Vec<String>,
+    /// The bound the run was held under until then (ERRATA E-183): per
+    /// relation, the earliest key its window reaches, before which the
+    /// stores hold no tuple of the stream; empty when the window bounds
+    /// nothing. A run resumes under the bound it was checkpointed under.
+    #[serde(default)]
+    pub bound: Vec<i64>,
 }
 
 /// What delivery made of a kernel's stream, in order: the cache objects it
@@ -330,6 +336,7 @@ impl<'p, 'e> Fold<'p, 'e> {
             result: self.result.clone(),
             executor: self.exec.checkpoint().map_err(RunError::Internal)?,
             delivered: delivered_objects(k),
+            bound: k.floors.clone(),
         })
     }
 
@@ -384,6 +391,14 @@ impl<'p, 'e> Fold<'p, 'e> {
                 "the checkpoint was taken of a stream that carried other aggregate answers or left out other relations (pushdown, delivery or the relations kept set otherwise, E-157, E-158)".into(),
             ));
         }
+        // Its stores hold what its window's reach kept: under another reach
+        // a read this run allows would find tuples the checkpoint's run
+        // dropped, or the run would hold tuples its own would not.
+        if cp.bound != kernel.floors {
+            return Err(RunError::Config(
+                "the checkpoint was taken under another bound of the run's window (ERRATA E-183: the tuples kept before the window opens follow the program, the calendars and the window's start; a checkpoint of an earlier build was taken under none): run again from the start".into(),
+            ));
+        }
         kernel.stores = super::Shared::new(cp.stores);
         // A checkpoint's blocks may predate the index: re-sort on first use.
         for (st, info) in kernel.stores.iter_mut().zip(kernel.rels.iter()) {
@@ -404,6 +419,14 @@ impl<'p, 'e> Fold<'p, 'e> {
         kernel.asof_memo.clear();
         kernel.memo_errors.clear();
         kernel.domain_vecs.clear();
+        // A checkpoint of a run whose stores are trimmed holds trimmed
+        // stores once a row was dropped before it (`Kernel::behind_horizon`;
+        // the run's counters are the checkpoint's): until then the unbroken
+        // run holds every row and derives what the whole history derives,
+        // and so does the run resumed from it.
+        if kernel.cfg.trim_stores && kernel.stats.trimmed_rows > 0 {
+            kernel.trim_cutoff = kernel.trim_cutoff.max(i64::MIN + 1);
+        }
         exec.restore(cp.executor).map_err(RunError::Config)?;
         let invariants = crate::contract::check::Invariants::new(kernel.cfg.initial_cash, &cp.result);
         let last_bar = if cp.last_bar == i64::MIN { None } else { Some(cp.last_bar) };
@@ -508,9 +531,23 @@ impl<'p, 'e> Fold<'p, 'e> {
                 } else {
                     None
                 };
-                self.kernel.insert_fact(rel, tuple, r)?;
+                // A tuple keyed before what the run's window can reach is
+                // counted and not kept (ERRATA E-183): no read of the run
+                // lands on it, so nothing derived is recomputed for it
+                // either. A late one is still logged as late.
+                let unreached = self.kernel.before_reach(rel, key);
+                if unreached {
+                    self.kernel.stats.unreached_rows += 1;
+                    self.kernel.store_mut(rel).pass();
+                } else {
+                    self.kernel.insert_fact(rel, tuple, r)?;
+                }
                 if late {
-                    self.kernel.invalidate_from(key)?;
+                    if unreached {
+                        self.kernel.stats.late_tuples += 1;
+                    } else {
+                        self.kernel.invalidate_from(key)?;
+                    }
                     // Its place in the stream without the delivered answers,
                     // as a run that reads its answers as tables numbers it:
                     // their rows are merged among the others by receipt, and
@@ -545,7 +582,19 @@ impl<'p, 'e> Fold<'p, 'e> {
         }
     }
 
+    /// A barrier, and what it recorded dropped again when the run halts in
+    /// it on what is behind its window (`RunResult::cut_back`): the rows of
+    /// that bar are the run's made again with its whole history.
     fn barrier(&mut self, res: &Cal, label: i64, at: i64) -> Result<(), RunError> {
+        let recorded = self.result.recorded();
+        let closed = self.close_bar(res, label, at);
+        if matches!(closed, Err(RunError::BehindWindow(_))) {
+            self.result.cut_back(&recorded);
+        }
+        closed
+    }
+
+    fn close_bar(&mut self, res: &Cal, label: i64, at: i64) -> Result<(), RunError> {
         if *res != self.kernel.prog.decision_cal {
             return Ok(());
         }
@@ -628,11 +677,27 @@ impl<'p, 'e> Fold<'p, 'e> {
         if self.recent.len() > 4 {
             self.recent.pop_front();
         }
-        self.kernel.evict_memo(label, self.recent.front().copied().unwrap_or(label));
-        if self.kernel.cfg.trim_stores {
-            if let Some(floor) = self.exec.retention_floor(&self.kernel) {
-                self.kernel.trim_stores(label, floor);
-            }
+        // With the stores trimmed, the memo of a run whose price relation
+        // is derived is kept as far back as the executor reads: its
+        // volatility window reads that relation at its own last bars, and
+        // behind the eviction's cutoff it would be answered as absent
+        // (`Kernel::behind_horizon`). The year a bucket's horizon used to
+        // be covered it; the calendar's own length does not (ERRATA E-183).
+        let executor_floor = if self.kernel.cfg.trim_stores { self.exec.retention_floor(&self.kernel) } else { None };
+        let keep_from = self.recent.front().copied().unwrap_or(label);
+        let memo_from = match executor_floor {
+            Some(floor) if self.kernel.price_is_derived() => keep_from.min(floor),
+            _ => keep_from,
+        };
+        self.kernel.evict_memo(label, memo_from);
+        if let Some(floor) = executor_floor {
+            self.kernel.trim_stores(label, floor);
+        }
+        // A read behind what the window kept, met where it could not be
+        // refused (a store's block, a halt a warm-up swallowed), halts the
+        // run at the bar that made it (ERRATA E-183).
+        if let Some(e) = self.kernel.behind_reach() {
+            return Err(e);
         }
         self.decided_once = true;
         self.last_bar = Some(label);

@@ -28,6 +28,8 @@ pub type Connect = dyn Fn() -> Result<DataClient, RunError> + Send + Sync;
 pub struct KernelService {
     connect: Arc<Connect>,
     runs: Mutex<HashMap<String, RunEntry>>,
+    /// `Replay::shorten_reach` of every run it makes: none, but in a test.
+    shorten_reach: Option<i64>,
 }
 
 struct RunEntry {
@@ -97,6 +99,19 @@ impl KernelService {
         Arc::new(KernelService {
             connect,
             runs: Mutex::new(HashMap::new()),
+            shorten_reach: None,
+        })
+    }
+
+    /// `new`, for a test: every run it makes that keeps only its window
+    /// takes the reach of its window `nanos` short (`Replay::shorten_reach`),
+    /// so that it reads behind what it kept and halts (ERRATA E-183). A run
+    /// that keeps its history leaves no tuple out and is the same run.
+    pub fn with_short_reach(connect: Arc<Connect>, nanos: i64) -> Arc<KernelService> {
+        Arc::new(KernelService {
+            connect,
+            runs: Mutex::new(HashMap::new()),
+            shorten_reach: Some(nanos),
         })
     }
 
@@ -124,9 +139,12 @@ impl KernelService {
     /// that neither writes checkpoints at an interval nor resumes from
     /// one: a checkpoint carries neither the horizon nor what the eviction
     /// kept behind it (E-135), and a live run is read while it runs. Any
-    /// other run keeps its whole history, as every run did. A run that
-    /// keeps only its window halts at a read behind it that it cannot
-    /// answer as its whole history would (`ExecConfig::halt_behind_window`).
+    /// other run keeps its whole history, as every run did: it drops no
+    /// row behind its lookback and, before its window opens, leaves no
+    /// tuple of the stream out (ERRATA E-183). A run that keeps only its
+    /// window halts at a read behind it that it cannot answer as its whole
+    /// history would (`ExecConfig::halt_behind_window`, and the read of a
+    /// tuple it left out, which halts any run).
     fn config(prog: &Program, r: &KernelRequest) -> Result<ExecConfig, ErrorMessage> {
         let mut cfg = ExecConfig::from_program(prog);
         cfg.pushdown = r.pushdown;
@@ -222,6 +240,7 @@ impl KernelService {
             },
             // The run's queries come after it begins, naming any relation.
             read_after_any: true,
+            shorten_reach: self.shorten_reach,
             ..Default::default()
         };
         // The executor the mode takes: a broker this build has no adapter

@@ -1,0 +1,16 @@
+# proposition: E-183 (with the stores trimmed, the memo of a derived price relation is kept back to the executor's floor)
+# mutation: the memo is evicted behind the horizon whatever the executor still reads
+# test: cargo test -p abt-tests --test retention a_minutes_buckets_horizon_is_its_calendars
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -684,7 +684,7 @@
+         let executor_floor = if self.kernel.cfg.trim_stores { self.exec.retention_floor(&self.kernel) } else { None };
+         let keep_from = self.recent.front().copied().unwrap_or(label);
+         let memo_from = match executor_floor {
+-            Some(floor) if self.kernel.price_is_derived() => keep_from.min(floor),
++            Some(floor) if self.kernel.price_is_derived() => keep_from.min(floor).max(keep_from),
+             _ => keep_from,
+         };
+         self.kernel.evict_memo(label, memo_from);

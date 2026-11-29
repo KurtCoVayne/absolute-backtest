@@ -1,0 +1,18 @@
+# proposition: E-183 (a derivation at a key a rule took from a tuple whose chain of reads has no earliest bar, a bucket asked for in its calendar's first bucket, reads the rows the trim dropped)
+# mutation: a chain with no earliest bar is taken for one whose reads are all held, and remembered so for the relation
+# test: cargo test -p abt-tests --test retention a_plan_run_that_keeps_only_its_window_halts_on_a_months_mean_first_derived_in_the_first_month_at_the_previous_row_of_a_name_back_after_an_absence
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4171,6 +4171,10 @@
+             return false;
+         }
+         let reached = self.reach_from(rel, key);
++        if reached == reach::WHOLE {
++            self.reach_seen[rel] = (i64::MIN, i64::MAX, dropped_to);
++            return false;
++        }
+         if reached < self.trim_cutoff {
+             self.reach_seen[rel].2 = key;
+             true

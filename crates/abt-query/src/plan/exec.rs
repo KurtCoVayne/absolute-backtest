@@ -349,13 +349,14 @@ impl<'a> Executor<'a> {
         };
         let mut ran = kernel.run(self.prog, &req)?;
         // A run that kept only its window halts when it meets what is
-        // behind it: a read whose rows its horizon dropped (E-180), or a
-        // tuple received too long after its bar to be derived again from
+        // behind it: a read whose rows its horizon dropped (E-180), a read
+        // of a tuple before its window opens that it left out (E-183), or
+        // a tuple received too long after its bar to be derived again from
         // what the run holds (E-181). The plan did not ask for the window:
         // the run is made again with its whole history, under the same id
         // (the rows the halted run wrote are the whole run's first rows).
-        // That run is not bounded by the horizon: it holds what every run
-        // held before E-180.
+        // That run bounds nothing: it drops no row and leaves no tuple of
+        // the stream out, and holds what every run held before E-180.
         let mut again = None;
         if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::BEHIND_WINDOW) {
             again = Some(ran.status.clone());

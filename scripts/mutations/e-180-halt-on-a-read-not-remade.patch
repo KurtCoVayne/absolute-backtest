@@ -5,9 +5,9 @@
 diff --git a/crates/abt-query/src/plan/exec.rs b/crates/abt-query/src/plan/exec.rs
 --- a/crates/abt-query/src/plan/exec.rs
 +++ b/crates/abt-query/src/plan/exec.rs
-@@ -357,7 +357,7 @@
-         // That run is not bounded by the horizon: it holds what every run
-         // held before E-180.
+@@ -358,7 +358,7 @@
+         // That run bounds nothing: it drops no row and leaves no tuple of
+         // the stream out, and holds what every run held before E-180.
          let mut again = None;
 -        if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::BEHIND_WINDOW) {
 +        if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::LATE_BEHIND_WINDOW) {

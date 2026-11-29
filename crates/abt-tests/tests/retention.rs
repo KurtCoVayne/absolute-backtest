@@ -11,15 +11,53 @@
 //! tuple received after its bar (ERRATA E-181): the run that keeps only its
 //! window derives again what the tuple contradicts and writes what the
 //! whole run writes, or halts where it no longer holds what that takes.
+//!
+//! And before a run's window opens (ERRATA E-183): a run with a `start`
+//! that keeps only its window keeps of each relation what the window can
+//! reach, and is the run that kept the whole stream; a read behind what it
+//! kept halts it, and the run that keeps its history, which leaves no tuple
+//! out, is made in its place.
 
 #![allow(clippy::result_large_err)]
 
-use abt_kernel::kernel::{Dataset, ExecConfig};
+use abt_kernel::compiler::{compile, CompileOptions};
+use abt_kernel::kernel::{Dataset, ExecConfig, Kernel, Replay, RunError, RunResult, SimExecutor};
+use abt_kernel::lower::{Lowered, Numerics};
 use abt_kernel::verify::tv;
 use abt_kernel::Program;
 use abt_query::kernel::{History, RunRequest};
 use abt_tests as common;
 use abt_tests::{golden_inputs, golden_programs, run_kernel, run_writing};
+
+const DAY: i64 = 86_400_000_000_000;
+
+/// A run over a data service holding `ds`, read as `opts` says, with the
+/// kernel it ends with.
+fn replayed<'p>(p: &'p Program, ds: &Dataset, cfg: ExecConfig, opts: &Replay) -> Result<(RunResult, Kernel<'p>), RunError> {
+    replayed_under(p, None, ds, cfg, opts)
+}
+
+/// `replayed` under a plan, as `abt run` and the kernel service make a run.
+fn replayed_under<'p>(p: &'p Program, lowered: Option<&'p Lowered>, ds: &Dataset, cfg: ExecConfig, opts: &Replay) -> Result<(RunResult, Kernel<'p>), RunError> {
+    let client = abt_tests::client(p, ds);
+    let mut exec = SimExecutor::new(cfg.clone());
+    abt_kernel::kernel::replay(p, lowered, &client, cfg, &mut exec, opts, &mut |_| {})
+}
+
+/// The whole stream kept, whatever the window.
+fn whole_stream() -> Replay {
+    Replay {
+        whole_stream: true,
+        ..Default::default()
+    }
+}
+
+/// Everything a run's stored rows are made from, less its counters.
+fn rows_of(r: &RunResult) -> serde_json::Value {
+    let mut v = serde_json::to_value(r).expect("a run serialises");
+    v.as_object_mut().expect("a run is a record").remove("stats");
+    v
+}
 
 #[test]
 fn a_trimmed_run_equals_the_whole_run_on_every_corpus_program_and_both_books() {
@@ -96,6 +134,527 @@ fn mw14_over_a_market_longer_than_its_horizon_is_trimmed_and_equal() {
         }
         let dropped = k.stats().trimmed_rows;
         assert!(dropped > 0 && k.store_rows() < rows0, "nothing trimmed: {} dropped, {} of {} rows held", dropped, k.store_rows(), rows0);
+    }
+}
+
+/// A run that opens late and keeps only its window keeps, of every
+/// relation, only the tuples its window can reach, and is the run that kept
+/// the whole stream: the same bars, decisions, fills, book, events, coverage
+/// and late tuples, row for row against the run that trims the whole stream
+/// it was given, and digest for digest against the run that keeps every row
+/// of the whole stream, holding fewer rows wherever it left a tuple out, on
+/// every corpus program and both books, for a start before
+/// the lookbacks are filled, one in the middle and one long after, under the
+/// set evaluator on one thread and the program as written, and under the
+/// block evaluator on four and the optimised plan, whose bound is read from
+/// the plan's own rules. The run that keeps its history leaves no tuple out
+/// (`--history all`, the run made again when the window run halts): it
+/// holds every row the whole stream holds, and is that run to the row.
+#[test]
+fn a_run_that_opens_late_keeps_what_its_window_reaches_and_equals_the_whole_run() {
+    let (mut programs, mut bounded) = (0, Vec::new());
+    for path in golden_programs() {
+        let (p, ds) = golden_inputs(&path).unwrap();
+        let Ok((all, _)) = replayed(&p, &ds, ExecConfig::from_program(&p), &Replay::default()) else {
+            continue;
+        };
+        let compiled = compile(
+            &p,
+            &CompileOptions {
+                numerics: Numerics::from_running_sums(ExecConfig::from_program(&p).running_sums),
+                ..CompileOptions::default()
+            },
+        );
+        let n = all.bars.len();
+        let mut left_out = 0;
+        for start in [all.bars[n / 8], all.bars[n / 2], all.bars[7 * n / 8]] {
+            let held = |threads: usize, block: bool, trim: bool| {
+                let mut cfg = ExecConfig::from_program(&p);
+                cfg.start = Some(start);
+                cfg.threads = threads;
+                cfg.parallel_min_rows = 1;
+                cfg.block_eval = block;
+                cfg.block_identity = block;
+                cfg.trim_stores = trim;
+                cfg
+            };
+            let plan = |block: bool| block.then_some(&compiled.lowered);
+            let read = |r: Result<(RunResult, Kernel<'_>), RunError>| r.map(|(r, k)| (tv::digest(&r), rows_of(&r), k.store_rows(), k.stats().unreached_rows));
+            // The run that keeps every row, given the whole stream, under
+            // each evaluator: made first, and what the trimmed run under
+            // that evaluator is held to as well.
+            type Read = Result<(Vec<String>, serde_json::Value, usize, usize), RunError>;
+            let mut untrimmed: Vec<(bool, Read)> = Vec::new();
+            for (threads, block, trim) in [(1, false, false), (4, true, false), (1, false, true), (4, true, true)] {
+                // The same run given the whole stream, held the same way.
+                let whole = read(replayed_under(&p, plan(block), &ds, held(threads, block, trim), &whole_stream()));
+                let kept = read(replayed_under(&p, plan(block), &ds, held(threads, block, trim), &Replay::default()));
+                let how = format!(
+                    "{} from bar {} of {} ({} thread(s), block {}, trimmed {})",
+                    p.strategy,
+                    all.bars.iter().position(|b| *b == start).unwrap_or(0),
+                    n,
+                    threads,
+                    block,
+                    trim
+                );
+                match (&whole, &kept) {
+                    (Ok((d0, r0, rows0, none)), Ok((d1, r1, rows1, unreached))) => {
+                        if d0 != d1 {
+                            let (at, a, b) = tv::first_difference(d0, d1).unwrap_or((0, String::new(), String::new()));
+                            panic!("{}: the run that keeps its reach differs at line {}:\n  whole: {}\n  reach: {}", how, at, a, b);
+                        }
+                        // It is that run to the row.
+                        assert_eq!(r0, r1, "{}", how);
+                        assert_eq!(*none, 0, "{}: the whole stream leaves nothing out", how);
+                        if trim {
+                            assert!(rows1 <= rows0, "{}: {} rows held, the whole stream {}", how, rows1, rows0);
+                            left_out = left_out.max(*unreached);
+                        } else {
+                            // The run that keeps its history leaves nothing out.
+                            assert_eq!((*unreached, rows1), (0, rows0), "{}", how);
+                        }
+                    }
+                    (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{}: the runs halt differently", how),
+                    _ => panic!("{}: one run halts and the other does not: {:?} against {:?}", how, whole.as_ref().err(), kept.as_ref().err()),
+                }
+                if trim {
+                    // And it is the run that keeps every row (E-180, E-183):
+                    // the same digest, holding fewer rows wherever it left a
+                    // tuple out.
+                    let every = &untrimmed.iter().find(|(b, _)| *b == block).expect("the evaluator's untrimmed run is made first").1;
+                    match (every, &kept) {
+                        (Ok((d0, _, rows0, _)), Ok((d1, _, rows1, unreached))) => {
+                            if d0 != d1 {
+                                let (at, a, b) = tv::first_difference(d0, d1).unwrap_or((0, String::new(), String::new()));
+                                panic!(
+                                    "{}: the trimmed run differs from the run that keeps every row at line {}:\n  every row: {}\n  trimmed:   {}",
+                                    how, at, a, b
+                                );
+                            }
+                            assert!(rows1 <= rows0, "{}: {} rows held, the run that keeps every row {}", how, rows1, rows0);
+                            if *unreached > 0 {
+                                assert!(rows1 < rows0, "{}: {} tuples left out but {} held of {}", how, unreached, rows1, rows0);
+                            }
+                        }
+                        (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "{}: the trimmed run and the run that keeps every row halt differently", how),
+                        (a, b) => panic!(
+                            "{}: of the run that keeps every row and the trimmed run, one halts and the other does not: {:?} against {:?}",
+                            how,
+                            a.as_ref().err(),
+                            b.as_ref().err()
+                        ),
+                    }
+                } else {
+                    untrimmed.push((block, whole));
+                }
+            }
+        }
+        programs += 1;
+        if left_out > 0 {
+            bounded.push(p.strategy.clone());
+        }
+    }
+    assert!(programs >= 24, "{} programs ran", programs);
+    assert!(bounded.len() >= 8, "only {:?} left a tuple out: the test exercised little", bounded);
+}
+
+/// What a relation's reach is read from (ERRATA E-183). A moving average
+/// over a calendar window reaches its duration back, and no further: the
+/// bars before are left out. A relation read through a `rows` window, as of
+/// a bar without a bucket, or by a temporal recursion has no bound, and
+/// the corporate actions the executor reads from the start have none.
+#[test]
+fn a_window_bounds_a_dated_lookback_and_keeps_whole_what_has_none() {
+    let syms = ["AAA", "XYZ", "BBB", "SPY", "DDD"];
+    // `sma_crossover`: the slow mean looks 50 days back, and the decision a bar before.
+    let p = abt_tests::corpus_program("sma_crossover");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &syms, (2022, 1, 3), 400, 11);
+    let (all, _) = replayed(&p, &ds, ExecConfig::from_program(&p), &Replay::default()).unwrap();
+    let start = all.bars[300];
+    let mut cfg = ExecConfig::from_program(&p);
+    cfg.start = Some(start);
+    // The run that keeps its history bounds nothing.
+    let (_, k) = replayed(&p, &ds, cfg.clone(), &Replay::default()).unwrap();
+    assert_eq!((k.window_floors_named(), k.stats().unreached_rows), (Vec::new(), 0));
+    cfg.trim_stores = true;
+    let (_, k) = replayed(&p, &ds, cfg, &Replay::default()).unwrap();
+    let floors = k.window_floors_named();
+    let floor = |name: &str| floors.iter().find(|(n, _)| n == name).map(|(_, f)| *f);
+    let close = floor("close").expect("`close` is bounded");
+    assert!(
+        close <= start - 50 * DAY && close >= start - 60 * DAY,
+        "`close` is kept from {} days before the window",
+        (start - close) / DAY
+    );
+    for action in ["split", "dividend", "delisted"] {
+        assert_eq!(floor(action), None, "`{}` is kept whole", action);
+    }
+    assert!(k.stats().unreached_rows > 0);
+    // MW14 reads its prices through `rows` windows, as of the bar and by
+    // the recursion of its total-return index: all whole.
+    let (p, ds) = golden_inputs(&abt_tests::corpus_dir().join("company/mw14.dsl")).unwrap();
+    let (all, _) = replayed(&p, &ds, ExecConfig::from_program(&p), &Replay::default()).unwrap();
+    let mut cfg = ExecConfig::from_program(&p);
+    cfg.start = Some(all.bars[all.bars.len() / 2]);
+    cfg.trim_stores = true;
+    let (_, k) = replayed(&p, &ds, cfg, &Replay::default()).unwrap();
+    let floors = k.window_floors_named();
+    for whole in ["close", "sp1500", "dividend", "split"] {
+        assert!(floors.iter().all(|(n, _)| n != whole), "`{}` is kept whole: {:?}", whole, floors);
+    }
+}
+
+/// A read behind what the window kept halts the run, naming the relation
+/// and the bar (ERRATA E-183), in the words the query layer reads, saying
+/// how to make it whole: with every reach taken forty days short, the slow
+/// mean's first read lands on bars the run did not keep, and the run does
+/// not answer as if they had never been. The run that keeps its history
+/// leaves no tuple out, whatever the reach: it completes, and is the run
+/// that was given the whole stream.
+#[test]
+fn a_read_behind_what_the_window_kept_halts_the_run() {
+    let p = abt_tests::corpus_program("sma_crossover");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2022, 1, 3), 400, 11);
+    let (all, _) = replayed(&p, &ds, ExecConfig::from_program(&p), &Replay::default()).unwrap();
+    for threads in [1, 4] {
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.start = Some(all.bars[300]);
+        cfg.threads = threads;
+        cfg.parallel_min_rows = 1;
+        let short = Replay {
+            shorten_reach: Some(40 * DAY),
+            ..Default::default()
+        };
+        let (whole, _) = replayed(&p, &ds, cfg.clone(), &whole_stream()).unwrap();
+        let (all_of_it, k) = replayed(&p, &ds, cfg.clone(), &short).unwrap_or_else(|e| panic!("the run that keeps its history halts: {}", e));
+        assert_eq!(tv::digest(&whole), tv::digest(&all_of_it));
+        assert_eq!((whole.run_id.as_str(), k.stats().unreached_rows), (all_of_it.run_id.as_str(), 0));
+        cfg.trim_stores = true;
+        let halt = replayed(&p, &ds, cfg, &short).err().expect("the run halts").to_string();
+        assert!(
+            halt.contains("was read at") && halt.contains(abt_wire::BEHIND_WINDOW) && halt.contains("--history all") && halt.contains("E-183"),
+            "{}",
+            halt
+        );
+        assert!(!halt.contains(abt_wire::LATE_BEHIND_WINDOW), "no tuple was late: {}", halt);
+        assert!(halt.contains("`close`") || halt.contains("`volume`") || halt.contains("`listed`"), "{}", halt);
+    }
+}
+
+/// A read over a range of keys is noted too (ERRATA E-183): a bucket's
+/// bars read as of its label, and the executor's reading of the bucket's
+/// prices and volumes, meet only the keys that were kept, and would answer
+/// short without a word. A program that reads its half-hour bars in no
+/// other way runs under its window's bound, and with every reach taken ten
+/// minutes short it halts at its first bar.
+#[test]
+fn a_bucket_read_behind_what_the_window_kept_halts_the_run() {
+    let src = abt_tests::StrategyParts {
+        name: "half_hour_closes".into(),
+        needs: "need bars @1m   need listing".into(),
+        calendars: Some("m30 = minutes(30)".into()),
+        clock: "decide on m30".into(),
+        universe: "universe(A, T) :- close@m30(A, T, _).".into(),
+        params: "    qty : Quantity<Shares> = 1 shares".into(),
+        decides: "    decide(T, trade(A, qty)) :- universe(A, T), flat(A, T).".into(),
+        report: "calendar m30   periods 3276 per year".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "half_hour_closes");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB"], (2022, 1, 3), 10, 11);
+    let (all, _) = replayed(&p, &ds, ExecConfig::from_program(&p), &Replay::default()).unwrap();
+    let mut cfg = ExecConfig::from_program(&p);
+    cfg.start = Some(all.bars[all.bars.len() / 2]);
+    let (whole, _) = replayed(&p, &ds, cfg.clone(), &whole_stream()).unwrap();
+    cfg.trim_stores = true;
+    let (kept, k) = replayed(&p, &ds, cfg.clone(), &Replay::default()).unwrap();
+    assert_eq!(tv::digest(&whole), tv::digest(&kept));
+    assert!(k.window_floors_named().iter().any(|(n, _)| n == "close"), "`close` is bounded: {:?}", k.window_floors_named());
+    assert!(k.stats().unreached_rows > 0);
+    let short = Replay {
+        shorten_reach: Some(10 * 60_000_000_000),
+        ..Default::default()
+    };
+    let halt = replayed(&p, &ds, cfg, &short).err().expect("the run halts").to_string();
+    assert!(
+        halt.contains("was read at") && halt.contains(abt_wire::BEHIND_WINDOW) && halt.contains("--history all") && halt.contains("E-183"),
+        "{}",
+        halt
+    );
+    assert!(halt.contains("`close`") || halt.contains("`volume`"), "{}", halt);
+}
+
+/// A trimmed run of `p` is the run that keeps every row, from the first
+/// bar and from a late start, on one thread and on four; it drops rows, and
+/// every chain of its reads has an earliest bar.
+fn trimmed_is_whole_from_the_first_bar_and_from_a_late_start(p: &Program, ds: &Dataset, late: usize) {
+    let (all, _) = replayed(p, ds, ExecConfig::from_program(p), &Replay::default()).unwrap();
+    assert!(all.fills.len() >= 6, "{}: {} fills", p.strategy, all.fills.len());
+    for start in [None, Some(all.bars[late])] {
+        let mut cfg = ExecConfig::from_program(p);
+        cfg.start = start;
+        let (whole, k0) = replayed(p, ds, cfg.clone(), &whole_stream()).unwrap();
+        assert!(whole.fills.len() >= 2, "{} from {:?}: {} fills", p.strategy, start, whole.fills.len());
+        for threads in [1, 4] {
+            let mut cfg = cfg.clone();
+            cfg.trim_stores = true;
+            cfg.threads = threads;
+            cfg.parallel_min_rows = 1;
+            let (r, k) = replayed(p, ds, cfg, &Replay::default()).unwrap();
+            let (d0, d1) = (tv::digest(&whole), tv::digest(&r));
+            if d0 != d1 {
+                let (at, a, b) = tv::first_difference(&d0, &d1).unwrap_or((0, String::new(), String::new()));
+                panic!(
+                    "{} from {:?} ({} thread(s)): the trimmed run differs at line {}:\n  whole:   {}\n  trimmed: {}",
+                    p.strategy, start, threads, at, a, b
+                );
+            }
+            assert!(
+                k.stats().trimmed_rows > 0 && k.store_rows() < k0.store_rows(),
+                "{}: nothing trimmed: {} rows held of {}",
+                p.strategy,
+                k.store_rows(),
+                k0.store_rows()
+            );
+            assert_eq!(k.unbounded_reads(*r.bars.last().unwrap()), Vec::new());
+        }
+    }
+}
+
+/// The retention horizon keeps what a chain of reads reaches, not the
+/// longest single lookback (ERRATA E-183, the exposure E-180 leaves open).
+/// The mean of fifty days, and the close of fifty days before, are read
+/// only as they stood a hundred and fifty days earlier: nothing asks for
+/// them bar by bar, so each is derived at the earlier bar when the later
+/// one asks, and reads its own lookback from there, two hundred days back
+/// where the longest lookback is a hundred and fifty. A trimmed run is the
+/// run that keeps every row, from the first bar and from a late start, on
+/// one thread and on four.
+#[test]
+fn a_trimmed_run_keeps_what_a_lag_over_a_window_reaches() {
+    let src = abt_tests::StrategyParts {
+        name: "mean_as_it_was".into(),
+        needs: "need bars @1d   need actions   need listing".into(),
+        uses: "calendar, stat, book".into(),
+        params: "    look : Duration = 50d\n    back : Duration = 150d\n    least : Count = 25\n    qty : Quantity<Shares> = 10 shares".into(),
+        rules: "    rel was(A: Equity, @T, M: Price<USD>)\n    was(A, T, M) :- lag(T, back, T1), mean_window[look, least, close](A, T1, M).\n    rel ago(A: Equity, @T, P: Price<USD>)\n    ago(A, T, P) :- lag(T, look, T1), close(A, T1, P).\n    rel far(A: Equity, @T, P: Price<USD>)\n    far(A, T, P) :- lag(T, back, T1), ago(A, T1, P).".into(),
+        decides: "    decide(T, trade(A, qty)) :- universe(A, T), was(A, T, M), far(A, T, P), close(A, T, C), C > M, C > P, flat(A, T).\n    decide(T, trade(A, Q)) :- was(A, T, M), close(A, T, C), C < M, held(A, T, Q0), Q = -Q0.".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "mean_as_it_was");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2020, 1, 2), 700, 11);
+    trimmed_is_whole_from_the_first_bar_and_from_a_late_start(&p, &ds, 450);
+}
+
+/// The same chain inside one rule (ERRATA E-183): a window of sixty days
+/// whose rows each read the close of ninety days before, asked for at month
+/// starts only, so that most of the window's bars are solved for the first
+/// time long after they closed. The read lands a hundred and fifty days
+/// back, where the longest lookback is ninety.
+#[test]
+fn a_trimmed_run_keeps_what_a_window_of_lagged_rows_reaches() {
+    let src = abt_tests::StrategyParts {
+        name: "mean_of_lagged_rows".into(),
+        needs: "need bars @1d   need actions   need listing".into(),
+        uses: "calendar, stat, book".into(),
+        params: "    span : Duration = 60d\n    back : Duration = 90d\n    qty : Quantity<Shares> = 10 shares".into(),
+        rules: "    rel lagged(A: Equity, @T, M: Price<USD>)\n    lagged(A, T, M) :- universe(A, T), month_start(T), M = mean(P0) over (T1 in window[span] min 1, universe(A, T1), lag(T1, back, T0), close(A, T0, P0)).".into(),
+        decides: "    decide(T, trade(A, qty)) :- lagged(A, T, M), close(A, T, C), C > M, flat(A, T).\n    decide(T, trade(A, Q)) :- lagged(A, T, M), close(A, T, C), C <= M, held(A, T, Q0), Q = -Q0.".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "mean_of_lagged_rows");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2020, 1, 2), 700, 11);
+    trimmed_is_whole_from_the_first_bar_and_from_a_late_start(&p, &ds, 450);
+}
+
+/// Until its first trim a trimmed run derives what the whole run derives
+/// (ERRATA E-183, `Kernel::behind_horizon`). The memo is evicted from the
+/// first barrier on, before the window opens too, and the stores are
+/// trimmed only once the executor holds the bars its own windows wait for:
+/// until then every row is held, and a key behind the eviction's cutoff is
+/// derived from them, not answered from what the eviction kept. A mean over
+/// twenty rows of a universe that holds on about one bar in four walks back
+/// some eighty bars when the window opens, past the twenty-three the
+/// eviction keeps for a `rows` window; the run that opens late, trimmed, is
+/// the run that keeps every row, and so is the run from the first bar.
+#[test]
+fn until_its_first_trim_a_trimmed_run_derives_what_the_whole_run_derives() {
+    let src = abt_tests::StrategyParts {
+        name: "mean_of_its_up_days".into(),
+        uses: "calendar, stat, book".into(),
+        universe: "universe(A, T) :- listed(A, T), close(A, T, C), open(A, T, O), C > O * 1.002.".into(),
+        params: "    n : Count = 20\n    qty : Quantity<Shares> = 10 shares".into(),
+        decides: "    decide(T, trade(A, qty)) :- universe(A, T), mean_rows[n, close](A, T, M), close(A, T, C), C > M, flat(A, T).\n    decide(T, trade(A, Q)) :- universe(A, T), mean_rows[n, close](A, T, M), close(A, T, C), C < M, held(A, T, Q0), Q = -Q0.".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "mean_of_its_up_days");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2020, 1, 2), 700, 11);
+    let (all, _) = replayed(&p, &ds, ExecConfig::from_program(&p), &Replay::default()).unwrap();
+    assert!(all.fills.len() >= 6, "{} fills", all.fills.len());
+    for start in [None, Some(all.bars[450])] {
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.start = start;
+        let (whole, k0) = replayed(&p, &ds, cfg.clone(), &whole_stream()).unwrap();
+        assert!(whole.fills.len() >= 2, "from {:?}: {} fills", start, whole.fills.len());
+        // The late window's first bars decide, on means that reach behind
+        // the eviction's cutoff: what they read is what is compared.
+        if let Some(first) = start {
+            assert!(whole.decisions.iter().any(|d| d.t < first + 30 * DAY), "no decision in the window's first thirty days");
+        }
+        cfg.trim_stores = true;
+        let (r, k) = replayed(&p, &ds, cfg, &Replay::default()).unwrap();
+        let (d0, d1) = (tv::digest(&whole), tv::digest(&r));
+        if d0 != d1 {
+            let (at, a, b) = tv::first_difference(&d0, &d1).unwrap_or((0, String::new(), String::new()));
+            panic!("from {:?}: the trimmed run differs at line {}:\n  whole:   {}\n  trimmed: {}", start, at, a, b);
+        }
+        assert!(
+            k.stats().trimmed_rows > 0 && k.store_rows() < k0.store_rows(),
+            "nothing trimmed: {} rows held of {}",
+            k.store_rows(),
+            k0.store_rows()
+        );
+    }
+}
+
+/// Before its window opens a run that keeps only its window holds its
+/// reach, not its history (the memory a late-opening run needs, ERRATA
+/// E-183): the rows held when the
+/// window opens, read from a run that ends at its first bar, are about as
+/// many over 1200 days of history as over 400, while the whole stream's
+/// grow with it.
+#[test]
+fn before_its_window_opens_a_run_holds_its_reach_not_its_history() {
+    let p = abt_tests::corpus_program("sma_crossover");
+    let mut held = Vec::new();
+    for days in [400, 1200] {
+        let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB", "SPY", "DDD"], (2018, 1, 2), days, 11);
+        let (all, _) = replayed(&p, &ds, ExecConfig::from_program(&p), &Replay::default()).unwrap();
+        let first = all.bars[all.bars.len() - 20];
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.start = Some(first);
+        cfg.end = Some(first);
+        let (_, k0) = replayed(&p, &ds, cfg.clone(), &whole_stream()).unwrap();
+        cfg.trim_stores = true;
+        let (r, k) = replayed(&p, &ds, cfg, &Replay::default()).unwrap();
+        assert_eq!(r.bars, vec![first]);
+        held.push((k.store_rows(), k0.store_rows()));
+    }
+    let ((reach_short, whole_short), (reach_long, whole_long)) = (held[0], held[1]);
+    assert!(whole_long > 2 * whole_short, "the whole stream holds {} rows of 1200 days and {} of 400", whole_long, whole_short);
+    assert!(reach_long * 4 < whole_long, "{} rows held of {}", reach_long, whole_long);
+    // What grows with the history is what has no bound: the actions.
+    assert!(
+        (reach_long - reach_short) * 20 < whole_long - whole_short,
+        "the reach holds {} rows over the long history and {} over the short",
+        reach_long,
+        reach_short
+    );
+}
+
+/// A bucket's horizon is its calendar's, not a year (ERRATA E-183): a
+/// program on half-hour bars of minute data keeps the memo for its longest
+/// half-hour bucket and a week, so a trimmed run of thirty days drops rows
+/// behind it, and is the whole run.
+#[test]
+fn a_minutes_buckets_horizon_is_its_calendars() {
+    let src = abt_tests::StrategyParts {
+        name: "half_hours".into(),
+        needs: "need bars @1m   need listing".into(),
+        calendars: Some("m30 = minutes(30)".into()),
+        clock: "decide on m30".into(),
+        universe: "universe(A, T) :- close@m30(A, T, _).".into(),
+        params: "    qty : Quantity<Shares> = 1 shares".into(),
+        rules: "    rel bar30(A: Equity, @T: m30, O: Price<USD>, C: Price<USD>)\n    bar30(A, T, O, C) :- open@m30(A, T, O), close@m30(A, T, C).".into(),
+        decides: "    decide(T, trade(A, qty)) :- universe(A, T), bar30(A, T, O, C), C > O, flat(A, T).\n    decide(T, trade(A, Q)) :- bar30(A, T, O, C), C < O, held(A, T, Q0), Q = -Q0.".into(),
+        report: "calendar m30   periods 3276 per year".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "half_hours");
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB"], (2022, 1, 3), 30, 11);
+    let (whole, k0) = run_kernel(&p, &ds, ExecConfig::from_program(&p)).unwrap();
+    let horizon = k0.memo_horizon().expect("a bucket's lookback is bounded");
+    assert!(horizon > 7 * DAY && horizon < 14 * DAY, "the memo is kept {} days", horizon / DAY);
+    assert!(whole.fills.len() > 20, "{} fills", whole.fills.len());
+    for threads in [1, 4] {
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.trim_stores = true;
+        cfg.threads = threads;
+        cfg.parallel_min_rows = 1;
+        let (r, k) = run_kernel(&p, &ds, cfg).unwrap();
+        let (d0, d1) = (tv::digest(&whole), tv::digest(&r));
+        if d0 != d1 {
+            let (at, a, b) = tv::first_difference(&d0, &d1).unwrap_or((0, String::new(), String::new()));
+            panic!("half_hours ({} thread(s)): the trimmed run differs at line {}:\n  whole:   {}\n  trimmed: {}", threads, at, a, b);
+        }
+        assert!(
+            k.stats().trimmed_rows > 0 && k.store_rows() < k0.store_rows(),
+            "nothing trimmed: {} rows held of {}",
+            k.store_rows(),
+            k0.store_rows()
+        );
+    }
+}
+
+/// R8L's horizon is its sessions' and its minutes' calendars', not a year
+/// (ERRATA E-183): over 75 days its memo is kept under thirty, and its
+/// trimmed run, which drops rows, is the whole run, alone and on four
+/// workers, under the set and the block evaluators (over 420 days, and the
+/// run a plan makes: the E-180 test below).
+#[test]
+fn r8ls_horizon_is_its_calendars_and_not_a_year() {
+    let src = abt_tests::corpus_source("company", "r8l");
+    let (mut p, _) = abt_tests::golden_inputs_of(&src, "r8l").unwrap();
+    for (name, v) in [("atr_rows", 3), ("med_rows", 6), ("med_min", 3)] {
+        for params in p.params.values_mut() {
+            if let Some(x) = params.get_mut(name) {
+                x.value = abt_kernel::Lit::Int(v);
+            }
+        }
+    }
+    // The roots of its instruments table, as the golden market has them.
+    let roots = [
+        "ES", "NQ", "KC", "6J", "ZB", "ZF", "ZN", "RTY", "ZT", "CL", "GC", "HE", "HO", "LE", "NG", "PL", "RB", "SI", "ZC", "ZL", "ZM", "ZS", "ZW", "GF", "SB", "ETH",
+    ];
+    let ds = abt_kernel::data::synthetic_for_program(&p, &roots, (2022, 1, 3), 75, 11);
+    // The seeded market ruins the book on April 1: the runs end before it.
+    let window = |mut cfg: ExecConfig| {
+        cfg.end = Some(abt_tests::day("2022-03-25"));
+        cfg
+    };
+    let (whole, k0) = run_kernel(&p, &ds, window(ExecConfig::from_program(&p))).unwrap();
+    let (d0, rows0) = (tv::digest(&whole), k0.store_rows());
+    assert!(k0.memo_horizon().is_some_and(|h| h < 30 * DAY), "the memo is kept {:?} days", k0.memo_horizon().map(|h| h / DAY));
+    assert!(whole.fills.len() > 20, "{} fills", whole.fills.len());
+    for (threads, block) in [(1, false), (4, false), (1, true), (4, true)] {
+        let mut cfg = window(ExecConfig::from_program(&p));
+        cfg.trim_stores = true;
+        cfg.threads = threads;
+        cfg.block_eval = block;
+        let (r, k) = run_kernel(&p, &ds, cfg).unwrap();
+        let d1 = tv::digest(&r);
+        if d0 != d1 {
+            let (at, a, b) = tv::first_difference(&d0, &d1).unwrap_or((0, String::new(), String::new()));
+            panic!(
+                "r8l ({} thread(s), block {}): the trimmed run differs at line {}:\n  whole:   {}\n  trimmed: {}",
+                threads, block, at, a, b
+            );
+        }
+        let dropped = k.stats().trimmed_rows;
+        assert!(
+            dropped > 0 && k.store_rows() < rows0,
+            "nothing trimmed: {} dropped, {} of {} rows held; no earliest bar for {:?}",
+            dropped,
+            k.store_rows(),
+            rows0,
+            k.unbounded_reads(*r.bars.last().unwrap())
+        );
     }
 }
 
@@ -648,9 +1207,9 @@ fn window_unlike_whole(p: &Program, ds: &Dataset, pg: &abt_query::kernel::Progra
 /// A relation with a calendar lookback of its own that another rule reads
 /// through a lag is first asked for at a bar already `skip` old, and reads
 /// `back` before that: `skip + back` behind the bar decided. The retention
-/// horizon is the longest chain of lookbacks (`chain_reach`, ERRATA E-180;
-/// the longest single lookback dropped the rows `gain` reads, and the
-/// window run decided nothing, saying nothing). The window run writes the
+/// horizon keeps what the chains of lookbacks reach (`Kernel::chain_floor`,
+/// ERRATA E-180, E-183; the longest single lookback dropped the rows `gain`
+/// reads, and the window run decided nothing, saying nothing). The window run writes the
 /// whole run's rows, and the whole run made afterwards into the store that
 /// holds the window run's rows completes there.
 #[test]
@@ -696,7 +1255,8 @@ fn a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a
 /// The same chain inside one rule: a calendar window whose rows read a
 /// lagged row, asked for at month starts only, so that most of the
 /// window's bars are solved for the first time `span` after they closed.
-/// Nested lookbacks add up in the horizon (`chain_reach`, E-180).
+/// Nested lookbacks add up in the horizon (`Kernel::chain_floor`, E-180,
+/// E-183).
 #[test]
 fn a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a_calendar_window_reads_a_lagged_row() {
     let src = review_book(
@@ -715,6 +1275,160 @@ fn a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a
     let (p, ds, _) = review_market(&src, "nested", 300, |_, _| false);
     let pg = common::plan_program(&src, "nested");
     window_against_whole(&p, &ds, &pg, None, 20);
+}
+
+/// `ds` without the tuples of any relation dated from `from` to `to`: the
+/// market was closed, and its calendars have no label there.
+fn closed(mut ds: Dataset, from: i64, to: i64) -> Dataset {
+    for (rel, tuples) in ds.facts.iter_mut() {
+        let open: Vec<bool> = tuples.iter().map(|tu| !tu.iter().any(|v| v.as_time().is_some_and(|t| (from..=to).contains(&t)))).collect();
+        if let Some(at) = ds.available_at.get_mut(rel) {
+            let mut keep = open.iter();
+            at.retain(|_| *keep.next().unwrap());
+        }
+        let mut keep = open.iter();
+        tuples.retain(|_| *keep.next().unwrap());
+    }
+    ds
+}
+
+/// A chain of lookbacks whose steps cross a closure longer than a week
+/// (ERRATA E-183): the market is closed for thirty of its days. `past`
+/// reads `gain` at a lagged bar, and `gain`, first asked for there, steps
+/// back again: by `prev` from the first bar after the closure to the last
+/// before it, or by a `lag` that lands in the closure and takes that same
+/// bar. The horizon follows the chain on the calendar's own labels
+/// (`Kernel::held_reach`) and holds the rows and the results each step
+/// lands on. A week a step, which holds over weekends and holidays
+/// (`chain_reach`, E-180, as it was), held neither: the window run halted
+/// at the first bar whose lag landed in the closure, where `gain` was read
+/// at the last bar before it, six weeks back and behind the horizon.
+#[test]
+fn a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a_chain_steps_back_over_a_closure_longer_than_a_week() {
+    for (name, step) in [("closedprev", "prev(T, T0)"), ("closedlag", "lag(T, near, T0)")] {
+        let gain = format!("    gain(A, T, G) :- universe(A, T), close(A, T, P1), {}, close(A, T0, P0), G = P1 / P0 - 1.", step);
+        let src = review_book(
+            name,
+            "    skip : Duration = 40d\n    near : Duration = 3d\n    w : Scalar = 0.02",
+            &[
+                "    rel gain(A: Equity, @T, G: Scalar)",
+                &gain,
+                "    rel past(A: Equity, @T, G: Scalar)",
+                "    past(A, T, G) :- universe(A, T), lag(T, skip, T1), gain(A, T1, G).",
+                "    observe past",
+            ],
+            &[
+                "    decide(T, hold(A, w)) :- past(A, T, G), G > 0.",
+                "    decide(T, hold(A, 0)) :- held(A, T, _), past(A, T, G), G <= 0.",
+            ],
+        );
+        let (p, ds, bars) = review_market(&src, name, 300, |_, _| false);
+        assert!(bars[180] - bars[149] > 40 * DAY, "the closure is {} days", (bars[180] - bars[149]) / DAY);
+        let ds = closed(ds, bars[150], bars[180] - 1);
+        let pg = common::plan_program(&src, name);
+        window_against_whole(&p, &ds, &pg, None, 50);
+    }
+}
+
+/// The plan's kernel services over the market, as `plan_services_over`
+/// makes them, whose window runs take their reach `short` nanoseconds
+/// short (`KernelService::with_short_reach`).
+fn short_services(prog: &Program, ds: &Dataset, short: i64) -> (abt_query::data::Data, Vec<abt_query::kernel::Kernel>, abt_kernel::kernel::DataClient) {
+    let svc = abt::serve_dataset(ds, prog).unwrap();
+    let data = abt_query::data::Data::connect(abt::connect_data(&svc).unwrap()).unwrap();
+    let store = abt_kernel::kernel::DataClient::connect(abt::connect_data(&svc).unwrap()).unwrap();
+    let s = svc.clone();
+    let k = abt_kernel::kernel::service::KernelService::with_short_reach(
+        std::sync::Arc::new(move || abt::connect_data(&s).map_err(RunError::Config).and_then(abt_kernel::kernel::DataClient::connect)),
+        short,
+    );
+    let kernels = vec![abt_query::kernel::Kernel::connect(abt::connect_kernel(&k).unwrap()).unwrap()];
+    (data, kernels, store)
+}
+
+/// A plan's run that reads a tuple before its window opens that it left out
+/// (ERRATA E-183; here its reach is taken thirty days short) halts in the
+/// words the query layer reads, and the plan executor makes it again with
+/// its whole history under the same id, into the same store: that run
+/// leaves no tuple out, completes, and the store holds what the plan
+/// executed with `--history all` over a store of its own holds, with a
+/// warning that says what happened; under `--history window` the run stays
+/// halted, with the reason. On a book whose first read behind is refused
+/// where it is made (a lagged row), and on one whose read is a range, noted
+/// and halted on at the bar's end (a calendar window, which meets the rows
+/// that were kept and would give a mean of fewer): the bar that halted
+/// decided on that mean, and the halted run wrote none of that bar's rows
+/// (`RunResult::cut_back`), or the whole run's would be refused beside
+/// them.
+#[test]
+fn a_plan_makes_a_run_that_halts_on_a_tuple_its_window_left_out_again_with_its_whole_history() {
+    use abt_query::plan::exec::{execute, Endpoints, Options};
+    let lagged = "    ref(A, T, R) :- universe(A, T), lag(T, back, T0), close(A, T0, R).";
+    // A mean the data layer does not answer for the kernel (two relations
+    // in its conjunction): the kernel reads the window's rows itself.
+    let mean = "    ref(A, T, R) :- universe(A, T), R = mean(P) over (T1 in window[back] min 1, close(A, T1, P), open(A, T1, O), P > O).";
+    for (name, rule) in [("shortlag", lagged), ("shortmean", mean)] {
+        let src = review_book(
+            name,
+            "    back : Duration = 40d\n    w : Scalar = 0.02",
+            &["    rel ref(A: Equity, @T, R: Price<USD>)", rule, "    observe ref"],
+            &[
+                "    decide(T, hold(A, w)) :- ref(A, T, R), close(A, T, P), P > R.",
+                "    decide(T, hold(A, 0)) :- held(A, T, _), ref(A, T, R), close(A, T, P), P <= R.",
+            ],
+        );
+        let (p, ds, bars) = review_market(&src, name, 300, |_, _| false);
+        let pg = common::plan_program(&src, name);
+        let at = |t: i64| abt_kernel::kernel::time::format_timestamp(t);
+        let text = format!("study {0} {{ program {0}\n window {1} .. {2}\n steps {{ run main }} }}", name, at(bars[150]), at(bars[280]));
+        let study = abt_query::plan::plan(&abt_query::plan::parse(&text).unwrap(), name).unwrap();
+        let executed = |short: Option<i64>, history: Option<History>| {
+            let (data, kernels, store) = match short {
+                Some(short) => short_services(&p, &ds, short),
+                None => common::plan_services_over(&p, &ds, 1),
+            };
+            let opts = Options { history, ..Options::default() };
+            let ex = execute(&study, &pg, &Endpoints { data: &data, kernels: &kernels }, &opts).unwrap_or_else(|e| panic!("{} ({:?}, {:?}): {}", name, short, history, e));
+            let rows = common::run_rows(&store, &ex.outcomes[0].run_id);
+            (ex, rows)
+        };
+        let again = |o: &abt_query::plan::exec::Outcome| -> Vec<String> { o.warnings.iter().map(|w| w.message.clone()).filter(|m| m.contains("made again with its whole history")).collect() };
+
+        // The plan as it is executed with `--history all`, over a store of its own.
+        let (all, rows0) = executed(None, Some(History::All));
+        let a = &all.outcomes[0];
+        assert_eq!(a.status, "completed", "{}", name);
+        assert!(a.curve.len() > 100 && a.trading.fills > 50, "{}: {} bars of the curve, {} fills", name, a.curve.len(), a.trading.fills);
+
+        // Its window run, whose reach holds: no halt, the same rows.
+        let (kept, rows1) = executed(None, None);
+        let k = &kept.outcomes[0];
+        assert_eq!((k.status.as_str(), &k.run_id, again(k)), ("completed", &a.run_id, Vec::new()), "{}", name);
+        common::assert_same_run_rows(&format!("{}, its window run", name), &rows0, &rows1);
+
+        // Its reach thirty days short: halted, and made again whole.
+        let (made, rows2) = executed(Some(30 * DAY), None);
+        let o = &made.outcomes[0];
+        assert_eq!((o.status.as_str(), &o.run_id), ("completed", &a.run_id), "{}: {:?}", name, o.warnings);
+        let said = again(o);
+        assert!(
+            said.len() == 1 && said[0].contains(abt_wire::BEHIND_WINDOW) && said[0].contains("E-183") && !said[0].contains(abt_wire::LATE_BEHIND_WINDOW),
+            "{}: {:?}",
+            name,
+            o.warnings
+        );
+        common::assert_same_run_rows(&format!("{}, made whole after its window run halted on a tuple it left out", name), &rows0, &rows2);
+
+        // Asked for the window, the run stays halted.
+        let (window, _) = executed(Some(30 * DAY), Some(History::Window));
+        let w = &window.outcomes[0];
+        assert!(
+            w.status.starts_with("halted(") && w.status.contains(abt_wire::BEHIND_WINDOW) && w.status.contains("--history all") && w.status.contains("`close`"),
+            "{}: {}",
+            name,
+            w.status
+        );
+    }
 }
 
 /// A window run through a kernel service that meets a read behind its
@@ -836,6 +1550,95 @@ fn a_plan_run_that_keeps_only_its_window_halts_on_the_previous_row_of_a_name_abs
     let pg = common::plan_program(&src, "absent");
     let why = window_halts_and_the_whole_run_follows(&p, &ds, &pg, 50);
     assert!(why.contains("`universe`"), "the halt names the relation read behind the horizon: {}", why);
+}
+
+/// A lookback first derived at a key a rule took from a tuple (ERRATA
+/// E-180, E-183): `back` reads at each name's previous row a mean of forty
+/// days that nothing asks for at its own bar. The horizon holds what the
+/// chains of reads reach from the bar decided, and a previous row is a bar
+/// back. S007 alone has a bar on one day and none for the twenty after, so
+/// the mean at that day is first derived four weeks behind, when S007 is
+/// back, and would read forty days before it from stores trimmed since.
+/// The run that keeps only its window follows the reads of that one
+/// derivation from its bar (`Kernel::reads_dropped`, `reach_from`), finds
+/// they start before the trim, and halts naming the relation; the whole
+/// run follows. (The mean has two relations in its conjunction, so the
+/// kernel reads the window's rows itself.)
+#[test]
+fn a_plan_run_that_keeps_only_its_window_halts_on_a_lookback_first_derived_at_the_previous_row_of_a_name_back_after_an_absence() {
+    let src = review_book(
+        "slowback",
+        "    span : Duration = 40d\n    w : Scalar = 0.02",
+        &[
+            "    rel slow(A: Equity, @T, M: Price<USD>)",
+            "    slow(A, T, M) :- universe(A, T), M = mean(P) over (T1 in window[span] min 1, close(A, T1, P), open(A, T1, O), P > O * 0.5).",
+            "    rel back(A: Equity, @T, T0: Timestamp, M0: Price<USD>)",
+            "    back(A, T, T0, M0) :- universe(A, T), prev_row(A, T, T0), slow(A, T0, M0).",
+            "    observe back",
+        ],
+        &[
+            "    decide(T, hold(A, w)) :- back(A, T, T0, M0), close(A, T, P), P > M0.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, M0), close(A, T, P), P <= M0.",
+        ],
+    );
+    let alone = |e: u32, i: usize| if e == 7 { (150..170).contains(&i) } else { i == 149 };
+    let (p, ds, _) = review_market(&src, "slowback", 300, alone);
+    let pg = common::plan_program(&src, "slowback");
+    let why = window_halts_and_the_whole_run_follows(&p, &ds, &pg, 50);
+    assert!(why.contains("`slow`"), "the halt names the relation whose lookback starts before the trim: {}", why);
+}
+
+/// The same derivation in its calendar's first bucket (ERRATA E-180,
+/// E-183): `back` reads at each name's previous row, when that row ends a
+/// month, the month's mean. At the calendar's first label a bucket reaches
+/// back to the data's first bar, a chain with no earliest bar
+/// (`reach::WHOLE`). S007 alone has a bar on January's last day, and none
+/// in the weeks after, so its January mean is first derived late in
+/// February, after the eviction's cutoff and once the trim has dropped
+/// January's first rows. The run that keeps only its window follows that
+/// derivation's reads (`Kernel::reads_dropped`), finds they start at the
+/// data's first bar, and halts naming the relation; the whole run follows.
+/// (Taken for a chain whose reads were all held, the mean was derived
+/// silently from the rows the trim left.)
+#[test]
+fn a_plan_run_that_keeps_only_its_window_halts_on_a_months_mean_first_derived_in_the_first_month_at_the_previous_row_of_a_name_back_after_an_absence() {
+    let src = common::StrategyParts {
+        name: "firstmonth".into(),
+        calendars: Some("monthly = months(1)".into()),
+        params: "    w : Scalar = 0.02".into(),
+        rules: [
+            "    rel mmean(A: Equity, @T: monthly, M: Price<USD>)",
+            "    mmean(A, T, M) :- close@monthly(A, T, _), M = mean(P) over (T1 in bucket(monthly, T), close(A, T1, P), open(A, T1, O), P > O * 0.5).",
+            "    rel back(A: Equity, @T, T0: Timestamp, M0: Price<USD>)",
+            "    back(A, T, T0, M0) :- universe(A, T), prev_row(A, T, T0), mmean(A, T0, M0).",
+            "    observe back",
+        ]
+        .join("\n"),
+        decides: [
+            "    decide(T, hold(A, w)) :- back(A, T, T0, M0), close(A, T, P), P > M0.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, M0), close(A, T, P), P <= M0.",
+        ]
+        .join("\n"),
+        execution: common::FRICTIONLESS.replace("numerics running", "numerics two_pass"),
+        ..Default::default()
+    }
+    .render();
+    // January's last bar, and S007's first bar back, late in February.
+    let (_, _, all) = review_market(&src, "firstmonth", 300, |_, _| false);
+    let february = abt_tests::day("2018-02-01");
+    let last = all.partition_point(|&b| b < february) - 1;
+    let back = all.partition_point(|&b| b < february + 25 * DAY);
+    assert!(
+        all[last] >= february - 3 * DAY && all[back] < february + 30 * DAY,
+        "{} and {} days",
+        (february - all[last]) / DAY,
+        (all[back] - february) / DAY
+    );
+    let alone = |e: u32, i: usize| if e == 7 { (last + 1..back).contains(&i) } else { i == last };
+    let (p, ds, _) = review_market(&src, "firstmonth", 300, alone);
+    let pg = common::plan_program(&src, "firstmonth");
+    let why = window_halts_and_the_whole_run_follows(&p, &ds, &pg, 50);
+    assert!(why.contains("`mmean`"), "the halt names the relation whose bucket starts with the data: {}", why);
 }
 
 /// The plan executor over the same book and market (ERRATA E-180): the run
