@@ -115,6 +115,7 @@ pub struct Outcome {
     /// The first and last bar the metrics are over.
     pub window: Option<(i64, i64)>,
     pub periods_per_year: f64,
+    /// Over the run's report periods kept (E-185): `n` counts them.
     pub returns: ReturnMetrics,
     pub trading: TradingMetrics,
     /// The fixed-base and round-trip rows the red flags read (E-95).
@@ -122,9 +123,13 @@ pub struct Outcome {
     /// The plan's objective's value (NaN when undefined).
     pub objective: f64,
     pub warnings: Vec<Warning>,
-    /// The equity curve over the bars kept.
+    /// The equity curve over the bars kept, a point per report period
+    /// (`metrics::period_curve`).
     #[serde(skip)]
     pub curve: Vec<(i64, f64)>,
+    /// The report periods are days, not decision bars (E-185).
+    #[serde(skip)]
+    pub by_day: bool,
 }
 
 /// A grid's result (Q-3.1's multiple-testing group).
@@ -360,6 +365,7 @@ impl<'a> Executor<'a> {
                 })
                 .unwrap_or_default(),
             curve: vec![],
+            by_day: false,
         };
         if let Ok((binding, _)) = crate::run::binding_of(self.ends.data, &ran.run_id) {
             o.binding = binding;
@@ -367,14 +373,23 @@ impl<'a> Executor<'a> {
         if ran.status == "completed" {
             let run = Run::read(self.ends.data, &ran.run_id)?;
             let ppy = run.periods_per_year();
-            let curve = metrics::masked_curve(&run.metric_curve(), &|t| self.keeps(&a.keep, t));
+            // The run's report periods over the bars kept (E-185): its bars
+            // when the report calendar is the decision calendar, else its
+            // days, which `ppy` counts.
+            let keep = |t: i64| self.keeps(&a.keep, t);
+            let curve = metrics::period_curve(&run, &keep);
             o.periods_per_year = ppy;
             o.returns = metrics::return_metrics(&curve, ppy);
             o.trading = metrics::trading_metrics(&run, ppy);
-            o.trades = metrics::trade_metrics(&run, ppy, &|t| self.keeps(&a.keep, t));
+            o.trades = metrics::trade_metrics(&run, ppy, &keep);
             o.objective = metrics::objective_value(&self.plan.objective, &o.returns, &o.trading, &o.trades).unwrap_or(f64::NAN);
             o.window = curve.first().zip(curve.last()).map(|(f, l)| (f.0, l.0));
             o.curve = curve;
+            o.by_day = run.periods().0;
+            // A sessions calendar without a day: the UTC days, said (E-186).
+            if let Some(note) = metrics::period_fallback(&run) {
+                o.warnings.push(warn("report", note));
+            }
         } else {
             o.warnings.push(warn("execution", format!("run {} of step {}: {}", ran.run_id, a.step, ran.status)));
         }
@@ -944,7 +959,8 @@ pub fn execute(plan: &Plan, prog: &Program, ends: &Endpoints, opts: &Options) ->
     if let Some(m) = out.main().map(|o| o.returns.clone()) {
         let dsr = metrics::deflated_sharpe(m.sharpe_period, m.n, m.skew, m.kurtosis, counted.count.max(1), out.var_trials);
         let ppy = out.main().map(|o| o.periods_per_year).unwrap_or(252.0);
-        sample_warnings(&mut out.warnings, &m, ppy, &dsr);
+        let unit = if out.main().is_some_and(|o| o.by_day) { "days" } else { "bars" };
+        sample_warnings(&mut out.warnings, &m, ppy, unit, &dsr);
         out.dsr = Some(dsr);
     }
     for g in &out.grids {
@@ -1058,11 +1074,15 @@ fn metrics_variance(x: &[f64]) -> f64 {
     x.iter().map(|v| (v - m).powi(2)).sum::<f64>() / (x.len() as f64 - 1.0)
 }
 
-/// The short-sample and multiple-testing warnings of the main result.
-fn sample_warnings(warnings: &mut Vec<Warning>, m: &ReturnMetrics, ppy: f64, dsr: &DeflatedSharpe) {
+/// The short-sample and multiple-testing warnings of the main result, whose
+/// report periods are `unit` (E-185).
+fn sample_warnings(warnings: &mut Vec<Warning>, m: &ReturnMetrics, ppy: f64, unit: &str, dsr: &DeflatedSharpe) {
     let years = m.n as f64 / ppy;
     if years < 2.0 {
-        warnings.push(warn("short-sample", format!("the sample holds {:.1} years of bars; confidence in any metric is low below two", years)));
+        warnings.push(warn(
+            "short-sample",
+            format!("the sample holds {:.1} years of {}; confidence in any metric is low below two", years, unit),
+        ));
     }
     let mintrl = metrics::min_track_record_length(m.sharpe_period, 0.0, m.skew, m.kurtosis, 0.95);
     if mintrl.is_finite() && (m.n as f64) < mintrl {

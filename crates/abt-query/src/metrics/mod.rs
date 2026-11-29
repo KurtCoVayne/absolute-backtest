@@ -12,6 +12,15 @@
 //! - A return is a simple per-bar return `e_t / e_{t-1} - 1` of the equity
 //!   curve (the book marked at each bar's close, before that bar's
 //!   decisions). The series has one observation fewer than the curve.
+//! - A plan's curve and returns are the run's report periods (E-185,
+//!   `period_curve`, `periods_kept`): its decision bars when the report
+//!   calendar is the decision calendar, its days on `days` or a sessions
+//!   calendar, so that `periods_per_year` annualises the periods it counts.
+//!   On a sessions calendar a bar belongs to the first of its days on or
+//!   after the bar's own UTC day, and after the last to the last, whatever
+//!   the run's span (E-186): a run cut short has the periods of the whole
+//!   run's prefix. A sessions calendar without a day falls back to the UTC
+//!   days, with a note (`period_fallback`).
 //! - Mean and standard deviation are the sample ones (n − 1). Skewness and
 //!   kurtosis use population moments; `kurtosis` is excess (normal = 0), and
 //!   the Bailey–López de Prado formulas, which take raw kurtosis, add 3.
@@ -85,7 +94,8 @@ impl Returns {
 /// Return-based metrics of one run (data-bundle doc, section 7).
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReturnMetrics {
-    /// Return observations (bars minus one).
+    /// Return observations: the curve's points less one (a plan outcome's
+    /// report periods, E-185; the bars less one of `abt metrics`' curve).
     pub n: usize,
     pub total_return: f64,
     pub cagr: f64,
@@ -733,42 +743,178 @@ pub fn period_returns(r: &Run, by_day: bool) -> Vec<(i64, f64, f64)> {
 }
 
 /// The period returns per day on a reporting calendar: every calendar day
-/// from the run's first to its last, a day without activity counting zero,
-/// and only those days (a book reported on its lead market's sessions).
+/// from the run's first bar's to its last bar's, a day without activity
+/// counting zero, and only those days (a book reported on its lead
+/// market's sessions). A bar on a day the calendar lacks belongs to the
+/// next day it has, and after its last day to the last (E-186), whatever
+/// the run's span: no bar's P&L is left out, and a run cut short has the
+/// periods of the longer run's prefix. A calendar without a day is the UTC
+/// days (`period_fallback`).
 pub fn period_returns_on(r: &Run, by_day: bool, calendar: Option<&std::collections::BTreeSet<i64>>) -> Vec<(i64, f64, f64)> {
-    let rows = period_returns_raw(r, by_day);
-    let Some(cal) = calendar.filter(|_| by_day) else { return rows };
-    let (Some(first), Some(last)) = (r.book.first().map(|b| b.t), r.book.last().map(|b| b.t)) else {
-        return vec![];
+    grouped(r, by_day, calendar, &|_| true, None).into_iter().map(|p| (p.t, p.ret, p.pnl)).collect()
+}
+
+/// The note a run's figures carry when its report is on a sessions
+/// calendar that has no day (a root the binding holds no session of): its
+/// periods are then the UTC days its bars are on, as on `days` (E-186).
+pub fn period_fallback(r: &Run) -> Option<String> {
+    match r.periods() {
+        (true, Some(days)) if days.is_empty() => Some("the report's sessions calendar has no day in the binding: the periods are the UTC days of the run's bars".to_string()),
+        _ => None,
+    }
+}
+
+/// A run's report periods under a mask (E-185): the bars `keep` admits, each
+/// masked on its own time, grouped into the periods the run's report states
+/// (`Run::periods`, K-7.1, E-58). A row is `(t, return, P&L)`: per decision
+/// bar, `t` the bar's time and the bar's own return (`Run::bar_returns`),
+/// whether or not the bar before it is kept; per day, `t` the day's first
+/// instant, the day's kept bars summed on a fixed base and compounded
+/// otherwise, and on a reporting calendar every day of it from the day the
+/// first kept bar belongs to to the last kept bar's, a day without a bar
+/// counting zero when its first instant is kept (as `period_returns_on`,
+/// which this is when every bar is kept). A day's stamp is its own: before
+/// the kept bars of its day, after those of a day the calendar lacks
+/// (E-186), and so can lie outside the mask its bars are kept by. What a
+/// plan's claims and tests read as a run's returns, and what its `return`
+/// is a mean over.
+pub fn periods_kept(r: &Run, keep: &dyn Fn(i64) -> bool) -> Vec<(i64, f64, f64)> {
+    let (by_day, days) = r.periods();
+    grouped(r, by_day, days.as_ref(), keep, None).into_iter().map(|p| (p.t, p.ret, p.pnl)).collect()
+}
+
+/// The equity curve of a run's report periods under a mask (E-185), the
+/// curve a plan's outcome, its PBO, its sub-period Sharpe ratios and its
+/// walk-forward read: per decision bar `masked_curve` of the metric curve,
+/// unchanged; per day, as `masked_curve` builds it from bars, the first
+/// kept bar's equity, then each period compounding the return of its kept
+/// bars after that one, at the time of its last kept bar (the day's first
+/// instant for a day without one).
+pub fn period_curve(r: &Run, keep: &dyn Fn(i64) -> bool) -> Vec<(i64, f64)> {
+    let (by_day, days) = r.periods();
+    let curve = r.metric_curve();
+    if !by_day {
+        return masked_curve(&curve, keep);
+    }
+    let Some(first) = r.book.iter().position(|b| keep(b.t)) else { return vec![] };
+    let mut e = curve[first].1;
+    let mut out = vec![(curve[first].0, e)];
+    for p in grouped(r, true, days.as_ref(), keep, Some(first)) {
+        e *= 1.0 + p.ret;
+        out.push((p.last, e));
+    }
+    out
+}
+
+/// One report period of a run under a mask.
+struct Period {
+    /// The day's first instant, or the bar's time when a period is a bar.
+    t: i64,
+    /// The time of the last bar kept in it (`t` for a day without one).
+    last: i64,
+    ret: f64,
+    pnl: f64,
+}
+
+/// The kept bars' own returns and P&L in the run's periods, the bar `skip`
+/// (a curve's first point) left out of the sums.
+fn grouped(r: &Run, by_day: bool, calendar: Option<&std::collections::BTreeSet<i64>>, keep: &dyn Fn(i64) -> bool, skip: Option<usize>) -> Vec<Period> {
+    let book = &r.book;
+    let base_capital = r.base_capital();
+    // Bar i's own return and P&L, as `Run::bar_returns` states them.
+    let own = |i: usize| -> (f64, f64) {
+        let base = base_capital.unwrap_or(book[i - 1].nav);
+        (if base > 0.0 { (book[i].nav - book[i - 1].nav) / base } else { 0.0 }, book[i].nav - book[i - 1].nav)
     };
-    let (lo, hi) = (time::day_key(first) * time::DAY, time::day_key(last) * time::DAY);
-    let by: BTreeMap<i64, (f64, f64)> = rows.into_iter().map(|(t, x, p)| (t, (x, p))).collect();
-    cal.range(lo..=hi)
-        .map(|d| {
-            let (x, p) = by.get(d).copied().unwrap_or((0.0, 0.0));
-            (*d, x, p)
+    let add = |sum: Option<(f64, f64)>, (x, p): (f64, f64)| -> (f64, f64) {
+        match sum {
+            None => (x, p),
+            Some((s, q)) => (if base_capital.is_some() { s + x } else { (1.0 + s) * (1.0 + x) - 1.0 }, q + p),
+        }
+    };
+    let counted = |i: usize| i > 0 && keep(book[i].t) && Some(i) != skip;
+    if !by_day {
+        return (1..book.len())
+            .filter(|&i| counted(i))
+            .map(|i| {
+                let (ret, pnl) = own(i);
+                Period {
+                    t: book[i].t,
+                    last: book[i].t,
+                    ret,
+                    pnl,
+                }
+            })
+            .collect();
+    }
+    let day = |t: i64| time::day_key(t) * time::DAY;
+    let Some(cal) = calendar.filter(|c| !c.is_empty()) else {
+        // Every calendar day a counted bar is on (and so on a sessions
+        // calendar without a day, `period_fallback`).
+        let mut out: Vec<Period> = Vec::new();
+        for i in (1..book.len()).filter(|&i| counted(i)) {
+            let (t, d) = (book[i].t, day(book[i].t));
+            match out.last_mut() {
+                Some(p) if p.t == d => {
+                    (p.ret, p.pnl) = add(Some((p.ret, p.pnl)), own(i));
+                    p.last = t;
+                }
+                _ => {
+                    let (ret, pnl) = own(i);
+                    out.push(Period { t: d, last: t, ret, pnl });
+                }
+            }
+        }
+        return out;
+    };
+    // A bar belongs to the calendar's first day on or after its own day, and
+    // after the calendar's last to the last (E-186), whatever the run's span:
+    // a run cut short keeps the day its last bars belong to in a longer run.
+    // The days the run's bars belong to are the first bar's to the last's.
+    let (Some(first), Some(last)) = (book.first(), book.last()) else { return vec![] };
+    let all: Vec<i64> = cal.iter().copied().collect();
+    let day_of = |t: i64| all.partition_point(|d| *d < day(t)).min(all.len() - 1);
+    let k0 = day_of(first.t);
+    let days = &all[k0..=day_of(last.t)];
+    let of = |t: i64| day_of(t) - k0;
+    let mut at: Vec<Day> = vec![Day::default(); days.len()];
+    let mut span: Option<(usize, usize)> = None;
+    for (i, b) in book.iter().enumerate() {
+        let k = of(b.t);
+        at[k].bar = true;
+        if !keep(b.t) {
+            continue;
+        }
+        at[k].last = Some(b.t);
+        span = Some(span.map_or((k, k), |(lo, _)| (lo, k)));
+        if counted(i) {
+            at[k].sum = Some(add(at[k].sum, own(i)));
+        }
+    }
+    let Some((lo, hi)) = span else { return vec![] };
+    (lo..=hi)
+        .filter(|&k| at[k].last.is_some() || (!at[k].bar && keep(days[k])))
+        .map(|k| {
+            let (ret, pnl) = at[k].sum.unwrap_or((0.0, 0.0));
+            Period {
+                t: days[k],
+                last: at[k].last.unwrap_or(days[k]),
+                ret,
+                pnl,
+            }
         })
         .collect()
 }
 
-fn period_returns_raw(r: &Run, by_day: bool) -> Vec<(i64, f64, f64)> {
-    let pnl: Vec<f64> = r.book.windows(2).map(|w| w[1].nav - w[0].nav).collect();
-    let bars: Vec<(i64, f64, f64)> = r.bar_returns().into_iter().zip(pnl).map(|((t, x), p)| (t, x, p)).collect();
-    if !by_day {
-        return bars;
-    }
-    let mut days: Vec<(i64, f64, f64)> = Vec::new();
-    for (t, x, p) in bars {
-        let d = time::day_key(t) * time::DAY;
-        match days.last_mut() {
-            Some(last) if last.0 == d => {
-                last.1 = if r.base_capital().is_some() { last.1 + x } else { (1.0 + last.1) * (1.0 + x) - 1.0 };
-                last.2 += p;
-            }
-            _ => days.push((d, x, p)),
-        }
-    }
-    days
+/// A day of a reporting calendar while a run's bars are grouped.
+#[derive(Clone, Default)]
+struct Day {
+    /// A bar of the run belongs to it, kept or not.
+    bar: bool,
+    /// The last kept bar that belongs to it.
+    last: Option<i64>,
+    /// The counted bars' return and P&L.
+    sum: Option<(f64, f64)>,
 }
 
 /// The two conventions a book is reported in (data-bundle doc, section 7):
