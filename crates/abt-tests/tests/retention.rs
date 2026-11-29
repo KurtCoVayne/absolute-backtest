@@ -500,3 +500,367 @@ fn a_trimmed_run_halts_on_a_tuple_received_behind_its_window_and_the_whole_run_i
     assert_eq!(tv::digest(&again), tv::digest(&whole));
     common::assert_same_run_rows("the whole run made after the halt", &common::run_rows(&alone, &whole.run_id), &common::run_rows(&store, &again.run_id));
 }
+
+// ---------------------------------------------------------------------
+// Review of E-180 and E-181 (Nov 28): the cases below hold a run that
+// keeps only its window against the run that keeps its history where the
+// retention tests above do not look. Each one that fails names an open
+// defect and is `#[ignore]`d with it, so that the suite stays green until
+// the defect is closed: `cargo test -p abt-tests --test retention --
+// --ignored` runs them.
+// ---------------------------------------------------------------------
+
+/// A daily book around the given parameters, rules and decide rules, its
+/// aggregates in two passes.
+fn review_book(name: &str, params: &str, rules: &[&str], decides: &[&str]) -> String {
+    review_book_under(name, "numerics two_pass", params, rules, decides)
+}
+
+/// `review_book` under the given numerics.
+fn review_book_under(name: &str, numerics: &str, params: &str, rules: &[&str], decides: &[&str]) -> String {
+    common::StrategyParts {
+        name: name.into(),
+        params: params.into(),
+        rules: rules.join("\n"),
+        decides: decides.join("\n"),
+        execution: common::FRICTIONLESS.replace("numerics running", numerics),
+        ..Default::default()
+    }
+    .render()
+}
+
+/// The late market's gaps: S003 misses one bar in five and S017 one in
+/// seven.
+fn late_gaps(e: u32, i: usize) -> bool {
+    (e == 3 && i % 5 == 2) || (e == 17 && i % 7 == 4)
+}
+
+/// What two makings of one run differ in, but for the counts
+/// `assert_same_run_rows` leaves out: each relation that differs, with its
+/// rows' counts and the first row that does.
+fn unlike(a: &common::RunRows, b: &common::RunRows) -> Vec<String> {
+    if a.iter().map(|(n, _)| n).ne(b.iter().map(|(n, _)| n)) {
+        return vec!["the relations written".into()];
+    }
+    let mut out = Vec::new();
+    for ((n, x), (_, y)) in a.iter().zip(b) {
+        if x == y || ["report", "coverage", "plans"].contains(&n.as_str()) {
+            continue;
+        }
+        let first = (0..x.len().max(y.len())).find(|&i| x.get(i) != y.get(i));
+        let row = |rows: &[Vec<String>]| {
+            first
+                .and_then(|i| rows.get(i))
+                .map(|r| r.iter().map(|v| v.chars().take(24).collect::<String>()).collect::<Vec<_>>().join(" "))
+                .unwrap_or_else(|| "no row".into())
+        };
+        out.push(format!("{} ({} rows against {}; first [{}] against [{}])", n, x.len(), y.len(), row(x), row(y)));
+    }
+    out
+}
+
+/// The book's program and its market: 24 names over `days` days from
+/// 2018-01-02, less the bars `gap` picks (by name and by the bar's place
+/// among the market's bars), and the market's bars.
+fn review_market(src: &str, name: &str, days: usize, gap: impl Fn(u32, usize) -> bool) -> (Program, Dataset, Vec<i64>) {
+    let names: Vec<String> = (0..24).map(|i| format!("S{:03}", i)).collect();
+    let syms: Vec<&str> = names.iter().map(String::as_str).collect();
+    let p = common::program(src, name);
+    let mut ds = abt_kernel::data::synthetic_for_program(&p, &syms, (2018, 1, 2), days, 29);
+    let mut bars: Vec<i64> = ds.facts["close"].iter().filter_map(|tu| tu[1].as_time()).collect();
+    bars.sort_unstable();
+    bars.dedup();
+    for rel in ["open", "high", "low", "close", "volume"] {
+        ds.facts.get_mut(rel).unwrap().retain(|tu| {
+            let (Some(e), Some(t)) = (tu[0].as_equity(), tu[1].as_time()) else { return true };
+            !gap(e, bars.partition_point(|&d| d < t))
+        });
+    }
+    (p, ds, bars)
+}
+
+/// The run keeping its history against the run keeping only its window,
+/// each through a kernel service over a store of its own: what each
+/// decided and what the window run dropped and read behind its horizon,
+/// printed; then the same rows written.
+fn window_against_whole(p: &Program, ds: &Dataset, pg: &abt_query::kernel::Program, start: Option<i64>, least_decisions: u64) {
+    let differs = window_unlike_whole(p, ds, pg, start, least_decisions);
+    assert!(differs.is_empty(), "{}, its window against its history:\n  {}", p.strategy, differs.join("\n  "));
+}
+
+/// `window_against_whole` without its last assertion: what the two runs'
+/// rows differ in.
+fn window_unlike_whole(p: &Program, ds: &Dataset, pg: &abt_query::kernel::Program, start: Option<i64>, least_decisions: u64) -> Vec<String> {
+    let (whole, rows0) = made(p, ds, pg, &[], History::All, start);
+    let (window, rows1) = made(p, ds, pg, &[], History::Window, start);
+    for (history, r) in [("all", &whole), ("window", &window)] {
+        eprintln!(
+            "{} with history {}: {}, {} decisions, {} fills, {} rows dropped, {} held, {} reads behind the horizon, {} answered with nothing",
+            p.strategy, history, r.status, r.report["decisions"], r.report["fills"], r.report["rows_dropped"], r.report["rows_held"], r.report["horizon_reads"], r.report["horizon_misses"]
+        );
+    }
+    assert_eq!(whole.status, "completed", "{}", p.strategy);
+    assert!(
+        whole.report["decisions"].as_u64().unwrap_or(0) >= least_decisions,
+        "{}: the whole run decided {}",
+        p.strategy,
+        whole.report["decisions"]
+    );
+    assert!(window.report["rows_dropped"].as_u64().unwrap_or(0) > 0, "{}: nothing was behind the horizon", p.strategy);
+    assert_eq!(whole.run_id, window.run_id, "{}", p.strategy);
+    let differs = unlike(&rows0, &rows1);
+    for d in &differs {
+        eprintln!("{}: the window run differs in {}", p.strategy, d);
+    }
+    differs
+}
+
+/// A relation with a calendar lookback of its own that another rule reads
+/// through a lag is first asked for at a bar already `skip` old, and reads
+/// `back` before that: `skip + back` behind the bar decided, where the
+/// retention horizon is the longer of the two (`Kernel::build`,
+/// `memo_horizon`). ERRATA E-180 names the exposure as open and not
+/// reproduced: this reproduces it on the plan path.
+#[test]
+#[ignore = "open defect (review of E-180): the retention horizon is the longest single lookback, not the longest chain; the window run reads rows it dropped and decides nothing"]
+fn a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a_lag_reads_a_relation_with_a_lag_of_its_own() {
+    let src = review_book(
+        "chained",
+        "    back : Duration = 40d\n    skip : Duration = 40d\n    w : Scalar = 0.02",
+        &[
+            "    rel gain(A: Equity, @T, G: Scalar)",
+            "    gain(A, T, G) :- universe(A, T), close(A, T, P1), lag(T, back, T0), close(A, T0, P0), G = P1 / P0 - 1.",
+            "    rel past(A: Equity, @T, G: Scalar)",
+            "    past(A, T, G) :- universe(A, T), lag(T, skip, T1), gain(A, T1, G).",
+            "    observe past",
+        ],
+        &[
+            "    decide(T, hold(A, w)) :- past(A, T, G), G > 0.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), past(A, T, G), G <= 0.",
+        ],
+    );
+    let (p, ds, _) = review_market(&src, "chained", 300, |_, _| false);
+    let pg = common::plan_program(&src, "chained");
+    // What follows a window run that differs: the run made again with its
+    // whole history into the store that holds the window run's rows.
+    {
+        let (_data, kernels, _store) = common::plan_services_over(&p, &ds, 1);
+        let req = |history| RunRequest {
+            history: Some(history),
+            ..Default::default()
+        };
+        let first = kernels[0].run(&pg, &req(History::Window)).unwrap();
+        let _ = kernels[0].release(&first.run_id);
+        match kernels[0].run(&pg, &req(History::All)) {
+            Ok(r) => eprintln!("chained: the whole run into the window run's store: {}", r.status),
+            Err(e) => eprintln!("chained: the whole run into the window run's store is refused: {}", e),
+        }
+    }
+    window_against_whole(&p, &ds, &pg, None, 50);
+}
+
+/// The same chain inside one rule: a calendar window whose rows read a
+/// lagged row, asked for at month starts only, so that most of the
+/// window's bars are solved for the first time `span` after they closed.
+#[test]
+#[ignore = "open defect (review of E-180): a lag inside a calendar window reaches `span + back` behind the bar and the horizon holds the longer of the two"]
+fn a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a_calendar_window_reads_a_lagged_row() {
+    let src = review_book(
+        "nested",
+        "    span : Duration = 40d\n    back : Duration = 40d\n    w : Scalar = 0.02",
+        &[
+            "    rel lagged(A: Equity, @T, M: Price<USD>)",
+            "    lagged(A, T, M) :- universe(A, T), month_start(T), M = mean(P0) over (T1 in window[span] min 1, universe(A, T1), lag(T1, back, T0), close(A, T0, P0)).",
+            "    observe lagged",
+        ],
+        &[
+            "    decide(T, hold(A, w)) :- lagged(A, T, M), close(A, T, P), P > M.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), lagged(A, T, M), close(A, T, P), P <= M.",
+        ],
+    );
+    let (p, ds, _) = review_market(&src, "nested", 300, |_, _| false);
+    let pg = common::plan_program(&src, "nested");
+    window_against_whole(&p, &ds, &pg, None, 20);
+}
+
+/// A book whose `win` is each name's mean close over its last `k` rows,
+/// asked for only from `first` on when a date is given.
+fn rows_book(name: &str, k: usize, numerics: &str, first: Option<&str>) -> String {
+    let win = format!(
+        "    win(A, T, M) :- px(A, T, P),{} M = mean(Q) over (T1 in rows[k], px(A, T1, Q)).",
+        if first.is_some() { " T >= first," } else { "" }
+    );
+    let params = format!(
+        "    k : Count = {}\n    w : Scalar = 0.02{}",
+        k,
+        first.map(|d| format!("\n    first : Timestamp = {}", d)).unwrap_or_default()
+    );
+    review_book_under(
+        name,
+        numerics,
+        &params,
+        &[
+            "    rel px(A: Equity, @T, P: Price<USD>)",
+            "    px(A, T, P) :- universe(A, T), close(A, T, P).",
+            "    rel win(A: Equity, @T, M: Price<USD>)",
+            &win,
+            "    observe win",
+        ],
+        &[
+            "    decide(T, hold(A, w)) :- win(A, T, M), px(A, T, P), P > M.",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), win(A, T, M), px(A, T, P), P <= M.",
+        ],
+    )
+}
+
+/// A `rows` window group is fed forward bar by bar from its first call,
+/// and the first call walks back for the rows before it
+/// (`Kernel::rows_walk`: N anchored bars, a checkpoint's span and slack).
+/// A group first called after the stores were trimmed (here a rule that
+/// asks for the window only from a date on; a guard that first holds for a
+/// name in mid-run is the same call) walks over what the horizon left: the
+/// derived rows of N + 3 bars of the calendar (`Kernel::evict_memo`; a bar
+/// behind it is answered with nothing). That is fewer rows than N for a
+/// name that has a row every other bar, and no window at the checkpoint
+/// the group's sums are rebuilt at, so that a name with every row has its
+/// mean by another order of additions. (A run from the middle of its
+/// market does not meet it over its first bars: nothing is trimmed before
+/// the executor has its own windows' bars.)
+#[test]
+#[ignore = "open defect (review of E-180): a rows window group first called after the first trim walks back over what the horizon left: fewer rows for a name with gaps, other sums at the checkpoint for every name"]
+fn a_plan_run_that_keeps_only_its_window_gives_a_rows_window_first_asked_for_in_mid_run_the_whole_runs_rows() {
+    // S005 has a row at every other bar.
+    let sparse = |e: u32, i: usize| e == 5 && i % 2 == 1;
+    let mut differs: Vec<String> = Vec::new();
+    // From the market's first bar, the window asked for from a date on:
+    // every name's group is first called there. The 220th bar is 40 bars
+    // after the checkpoint of a window of 60.
+    for (name, k, numerics, at, gaps) in [("guardsparse", 30, "numerics two_pass", 201, true), ("guardsums", 60, "numerics running", 220, false)] {
+        let gap = |e: u32, i: usize| gaps && sparse(e, i);
+        let (_, ds, bars) = review_market(&rows_book(name, k, numerics, None), name, 300, gap);
+        let first = abt_kernel::kernel::time::format_timestamp(bars[at]);
+        let src = rows_book(name, k, numerics, Some(&first));
+        let p = common::program(&src, name);
+        let pg = common::plan_program(&src, name);
+        differs.extend(window_unlike_whole(&p, &ds, &pg, None, 50).into_iter().map(|d| format!("{}: {}", name, d)));
+    }
+    assert!(differs.is_empty(), "a rows window first asked for in mid-run differs under the window:\n  {}", differs.join("\n  "));
+}
+
+/// ERRATA E-134, open since Nov 25 and not reproduced there: a name absent
+/// for longer than the horizon. At its first bar back its previous row is
+/// found (the eviction keeps the latest tuple of a relation read `asof`)
+/// and the derived relation read at that row is not (`px`, which is not
+/// temporally recursive): the window run answers with nothing, and counts
+/// the read, where the whole run holds the row. S007 has no bar from the
+/// 120th to the 180th.
+#[test]
+#[ignore = "open defect (ERRATA E-134, a plan's default since E-180): a name back after an absence longer than the horizon reads nothing at its previous row"]
+fn a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_for_a_name_absent_for_longer_than_its_horizon() {
+    let src = prev_book("absent", None);
+    let (p, ds, _) = review_market(&src, "absent", 300, |e, i| e == 7 && (120..=180).contains(&i));
+    let pg = common::plan_program(&src, "absent");
+    window_against_whole(&p, &ds, &pg, None, 50);
+}
+
+/// A book that reads each name's previous row through a derived relation
+/// (`back`), alone or beside a `rows` window of `k` rows.
+fn prev_book(name: &str, k: Option<usize>) -> String {
+    let mut rules = vec![
+        "    rel px(A: Equity, @T, P: Price<USD>)".to_string(),
+        "    px(A, T, P) :- universe(A, T), close(A, T, P).".to_string(),
+        "    rel back(A: Equity, @T, T0: Timestamp, P0: Price<USD>)".to_string(),
+        "    back(A, T, T0, P0) :- universe(A, T), prev_row(A, T, T0), px(A, T0, P0).".to_string(),
+        "    rel up(A: Equity, @T)".to_string(),
+    ];
+    match k {
+        Some(_) => {
+            rules.push("    rel win(A: Equity, @T, M: Price<USD>)".into());
+            rules.push("    win(A, T, M) :- px(A, T, P), M = mean(Q) over (T1 in rows[k], px(A, T1, Q)).".into());
+            rules.push("    up(A, T) :- back(A, T, T0, P0), px(A, T, P), P > P0, win(A, T, M), P > M.".into());
+        }
+        None => rules.push("    up(A, T) :- back(A, T, T0, P0), px(A, T, P), P > P0.".into()),
+    }
+    rules.push("    observe back".into());
+    let rules: Vec<&str> = rules.iter().map(String::as_str).collect();
+    review_book(
+        name,
+        &format!("    k : Count = {}\n    w : Scalar = 0.02", k.unwrap_or(1)),
+        &rules,
+        &[
+            "    decide(T, hold(A, w)) :- up(A, T).",
+            "    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, P0), px(A, T, P), P <= P0.",
+        ],
+    )
+}
+
+/// The boundary of `Kernel::recomputable` (ERRATA E-181): closes received
+/// 5 to 16 days after their bars. A trimmed run either halts in the words
+/// the query layer reads or goes on, and one that goes on writes what the
+/// whole run writes: it may not go on over a result it can no longer
+/// derive. On a book without a calendar lookback, where the memo's horizon
+/// is its week of slack alone (and, with a `rows` window, the window's
+/// bars): the tuple's bar can then be the oldest the memo holds, and what
+/// that bar reads at the name's previous row is already evicted.
+#[test]
+#[ignore = "open defect (review of E-181): `recomputable` lets a late tuple at the eviction's cutoff through, and the bar's read of the previous row is answered with nothing"]
+fn a_trimmed_run_that_goes_on_over_a_tuple_received_late_writes_what_the_whole_run_writes_however_late_the_tuple() {
+    let mut differs: Vec<String> = Vec::new();
+    for (name, k) in [("prevbook", None), ("prevrows", Some(6))] {
+        let src = prev_book(name, k);
+        for days in 5..=16i64 {
+            let (p, ds, _) = review_market(&src, name, 220, late_gaps);
+            let (ds, late) = with_late_closes(ds, |e, i| ([3, 7, 11].contains(&e) && i > 60 && (i + e as usize).is_multiple_of(37)).then_some(days));
+            assert!(late > 5, "{}: {} late closes", name, late);
+            let run = |trim: bool| {
+                let client = common::client(&p, &ds);
+                let mut cfg = ExecConfig::from_program(&p);
+                cfg.trim_stores = trim;
+                run_writing(&p, &client, cfg).map(|r| {
+                    let rows = common::run_rows(&client, &r.run_id);
+                    (r, rows)
+                })
+            };
+            let (whole, rows0) = run(false).unwrap_or_else(|e| panic!("{}, {} days late, whole: {}", name, days, e));
+            assert!(
+                whole.late.len() > 5 && whole.decisions.len() > 20,
+                "{}: {} late, {} decisions",
+                name,
+                whole.late.len(),
+                whole.decisions.len()
+            );
+            match run(true) {
+                Err(e) => {
+                    let why = e.to_string();
+                    assert!(why.contains(abt_wire::LATE_BEHIND_WINDOW), "{}, {} days late: {}", name, days, why);
+                    eprintln!("{}, closes {} days late: the trimmed run halts ({})", name, days, why.chars().take(90).collect::<String>());
+                }
+                Ok((trimmed, rows1)) => {
+                    let unlike: Vec<String> = unlike(&rows0, &rows1);
+                    eprintln!(
+                        "{}, closes {} days late: the trimmed run goes on ({} late, {} rows dropped, {} reads behind the horizon, {} answered with nothing){}",
+                        name,
+                        days,
+                        trimmed.late.len(),
+                        trimmed.stats.trimmed_rows,
+                        trimmed.stats.horizon_reads,
+                        trimmed.stats.horizon_misses,
+                        if unlike.is_empty() {
+                            " and writes the whole run's rows".to_string()
+                        } else {
+                            format!(" and differs in {}", unlike.join(", "))
+                        }
+                    );
+                    if !unlike.is_empty() {
+                        differs.push(format!("{}, {} days late: {}", name, days, unlike.join(", ")));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        differs.is_empty(),
+        "a trimmed run went on over a late tuple and differs from the whole run:\n  {}",
+        differs.join("\n  ")
+    );
+}
