@@ -1252,7 +1252,10 @@ lets the kernel find them (3.6); the weekly facts are the daily facts
 bucketed (3.3); the total-return price is the catalog's `tr_index` derived
 from close, the dividends going ex in the week, each reinvested at the close
 of its ex-date as the book compounds its days, and its split (B-3, ERRATA
-E-162 to E-164); the S&P
+E-162 to E-164), but for a dividend going ex on a split's day, which is
+what a holder of a share before the split has, where the book adds the
+vendor's amount per share before the split to a close after it (ERRATA
+E-189); the S&P
 1500 is written as the union of its three indices rather than a label built
 in an ingest script, a relation of the day read in `eligible` at the
 name's own last bar of the week, which `close@base(A, L, _) asof T` binds

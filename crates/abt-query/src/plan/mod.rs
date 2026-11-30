@@ -121,7 +121,8 @@ pub enum Input {
     Feed { relation: String, filter: Option<String> },
     /// A relation the run observed (its ledger).
     Feature { relation: String, of: Ref },
-    /// The run's bar returns.
+    /// The run's returns per report period: its bars, or its days when its
+    /// report is by day (E-185).
     Returns(Ref),
     /// The run's event log.
     Events(Ref),

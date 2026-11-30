@@ -6,14 +6,21 @@
 
 use abt_tests as common;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::sync::Arc;
 
+use abt_data::adapter::{ingest_keyed, Security, Terms};
+use abt_data::service::DataService;
+use abt_data::Store;
 use abt_kernel::check::Program;
 use abt_kernel::data::{business_days, check_identities, load_parquet_dir, write_parquet_dir};
 use abt_kernel::kernel::time::format_timestamp;
-use abt_kernel::kernel::{Dataset, ExecConfig, RunError, Value};
+use abt_kernel::kernel::{DataClient, Dataset, ExecConfig, Replay, RunError, Value};
 use abt_kernel::table::{to_text, write_text_table};
 use abt_tests::run;
+use arrow::array::{ArrayRef, Float64Array, RecordBatch, StringArray, TimestampNanosecondArray};
+use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 
 /// Buy the security carrying `ticker` once, when flat, and hold it.
 fn hold_named(ticker: &str) -> Program {
@@ -224,6 +231,203 @@ fn the_security_table_loads_and_round_trips_through_parquet() {
     let err = load_parquet_dir(&p, &dir).expect_err("overlapping tickers");
     assert!(err.contains("AAA"), "{}", err);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// A futures contract's rows keyed by its vendor key: `close` over the
+/// days given and its `future_spec` (last trade and expiry on `last`), as
+/// the Databento adapter writes them.
+fn contract_rows(key: &str, root: &str, days: &[i64], last: i64) -> Vec<(String, RecordBatch)> {
+    let ns = || DataType::Timestamp(TimeUnit::Nanosecond, None);
+    let keys = || -> ArrayRef { Arc::new(StringArray::from(vec![key; days.len()])) };
+    let close = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("A", DataType::Utf8, false),
+            Field::new("T", ns(), false),
+            Field::new("P", DataType::Float64, true),
+            Field::new("r", ns(), false),
+        ])),
+        vec![
+            keys(),
+            Arc::new(TimestampNanosecondArray::from(days.to_vec())),
+            Arc::new(Float64Array::from(vec![7.1; days.len()])),
+            Arc::new(TimestampNanosecondArray::from(days.to_vec())),
+        ],
+    )
+    .unwrap();
+    let one = |t: i64| -> ArrayRef { Arc::new(TimestampNanosecondArray::from(vec![t])) };
+    let spec = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Utf8, false),
+            Field::new("first_trade", ns(), false),
+            Field::new("root", DataType::Utf8, true),
+            Field::new("expiry", ns(), true),
+            Field::new("last_trade", ns(), true),
+            Field::new("point_value", DataType::Float64, true),
+            Field::new("tick", DataType::Float64, true),
+            Field::new("settlement", DataType::Utf8, true),
+            Field::new("r", ns(), false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(vec![key])),
+            one(days[0]),
+            Arc::new(StringArray::from(vec![root])),
+            one(last),
+            one(last),
+            // The vendor gives the contract no point value (CNHZ8's NaN).
+            Arc::new(Float64Array::from(vec![f64::NAN])),
+            Arc::new(Float64Array::from(vec![0.0001])),
+            Arc::new(StringArray::from(vec!["physical"])),
+            one(days[0]),
+        ],
+    )
+    .unwrap();
+    vec![("future.close".to_string(), close), ("future_spec".to_string(), spec)]
+}
+
+/// A store of the equity source's EXC (its key 127575) and AAA (E1), a bar
+/// of each on every day of `days`.
+fn exc_store(tag: &str, days: &[i64]) -> Store {
+    let mut store = Store::temporary(&format!("identity-{}-{}", tag, std::process::id())).unwrap();
+    let mut ds = Dataset::new();
+    let exc = ds.add_security("127575", "EXC", days[0], None);
+    let aaa = ds.add_security("E1", "AAA", days[0], None);
+    for &t in days {
+        common::add_bar(&mut ds, exc, t, 40.0, 1_000_000.0);
+        common::add_bar(&mut ds, aaa, t, 10.0, 1_000_000.0);
+    }
+    ds.derive_tickers();
+    abt::ingest_dataset(&mut store, &ds, "equity", &abt::dataset_attributes(&ds, "@1d", &BTreeMap::new())).unwrap();
+    store
+}
+
+/// What a source states of daily rows it vouches for.
+fn reviewed_daily() -> BTreeMap<String, String> {
+    BTreeMap::from([("reviewed".to_string(), "complete".to_string()), ("calendar".to_string(), "1d".to_string())])
+}
+
+/// A futures contract of no declared multiplier, as CNHZ8 is.
+fn future_terms(key: &str) -> Terms {
+    Terms {
+        key: key.into(),
+        class: "future".into(),
+        multiplier: None,
+        commission_per_contract: None,
+    }
+}
+
+/// Buy 10 of every name when flat, and hold.
+fn hold_all() -> Program {
+    common::program(
+        &common::strategy("hold_all", "    qty : Quantity<Shares> = 10 shares", "", "    decide(T, trade(A, qty)) :- universe(A, T), flat(A, T)."),
+        "hold_all",
+    )
+}
+
+/// ERRATA E-188: an instrument is its registry id (D-2.3), so an equity
+/// and a futures contract that two sources name by one key are two. The
+/// pipeline's equity store holds Norgate's EXC (asset 127575) and, added
+/// later, Databento's CNHZ8 (instrument 127575, last trade 2018-12-31);
+/// interned by the key alone they were one symbol, which took the
+/// contract's terms, and every EXC position from the contract's last trade
+/// on was closed as its expiry.
+#[test]
+fn an_equity_and_a_futures_contract_of_two_sources_sharing_a_key_are_two_instruments() {
+    common::init();
+    let days = business_days((2024, 1, 8), 6);
+    let mut store = exc_store("two", &days);
+    // Databento's contract 127575, CNHZ8, listed before the equities' first
+    // day (so the registry lists it first) and trading to its last trade on
+    // day 2.
+    let contract = Security {
+        key: "127575".into(),
+        ticker: "CNHZ8".into(),
+        from: days[0] - 3 * 86_400_000_000_000,
+        to: None,
+    };
+    ingest_keyed(
+        &mut store,
+        "databento",
+        &[contract],
+        &[future_terms("127575")],
+        &contract_rows("127575", "CNH", &days[..3], days[2]),
+        "databento",
+        &reviewed_daily(),
+    )
+    .unwrap();
+    let svc = DataService::new(store);
+    let client = DataClient::connect(abt::connect_data(&svc).unwrap()).unwrap();
+    // Every name bought when flat and held: the equity held through the
+    // contract's last trade keeps its position.
+    let p = hold_all();
+    let cfg = ExecConfig {
+        initial_cash: 100_000.0,
+        ..ExecConfig::frictionless()
+    };
+    let r = abt_kernel::kernel::run_on(&p, None, &client, cfg, &Replay::default()).unwrap();
+    assert!(r.events.iter().all(|ev| ev.kind.name() != "contract_expiry"), "{:#?}", r.events);
+    assert_eq!(r.fills.len(), 2, "one buy of each name: {:?}", r.fills);
+    let held: BTreeMap<String, f64> = r.final_positions.iter().map(|(s, q)| (r.symbols[*s as usize].clone(), *q)).collect();
+    assert_eq!(held, BTreeMap::from([("127575".to_string(), 10.0), ("E1".to_string(), 10.0)]));
+    // Two symbols with two ids: the equity, registered first, named by its
+    // key as before and without terms, the contract by its key and vendor
+    // with its own; a key no other source has is the name it was.
+    let bound = abt_kernel::kernel::bind(&p, &client).unwrap();
+    let mut names = bound.symbols.names().to_vec();
+    names.sort();
+    assert_eq!(names, ["127575", "127575@databento", "E1"]);
+    let (e, f) = (bound.symbols.get("127575").unwrap(), bound.symbols.get("127575@databento").unwrap());
+    assert!(bound.ids[e as usize] < bound.ids[f as usize], "two registry ids, EXC's first: {:?}", bound.ids);
+    assert!(!bound.contracts.contains_key(&e), "EXC is a share: {:?}", bound.contracts.get(&e));
+    let spec = bound.contracts[&f].future_spec.clone().expect("CNHZ8's terms");
+    assert_eq!((spec.root.as_str(), spec.last_trade, bound.contracts[&f].future), ("CNH", Some(days[2]), true));
+    assert_eq!(bound.resolve_ticker("EXC", None), Ok(e));
+    assert_eq!(bound.resolve_ticker("CNHZ8", None), Ok(f));
+}
+
+/// ERRATA E-188: the name made for an instrument whose key another has is
+/// no other instrument's key or name. One source keys an instrument
+/// `127575@databento`, so Databento's CNHZ8 (127575, after EXC) is
+/// `127575#ID`, and another keys one `127575#ID` as well: CNHZ8 is then
+/// `127575#ID#`, and five instruments are five symbols of five ids.
+#[test]
+fn a_name_made_for_an_instrument_whose_key_another_has_is_no_other_instruments_key() {
+    common::init();
+    let days = business_days((2024, 1, 8), 6);
+    let mut store = exc_store("names", &days);
+    let named = |key: &str, ticker: &str| Security {
+        key: key.into(),
+        ticker: ticker.into(),
+        from: days[0],
+        to: None,
+    };
+    ingest_keyed(&mut store, "v2", &[named("127575@databento", "AT")], &[], &[], "v2", &reviewed_daily()).unwrap();
+    let cnh = ingest_keyed(
+        &mut store,
+        "databento",
+        &[named("127575", "CNHZ8")],
+        &[future_terms("127575")],
+        &contract_rows("127575", "CNH", &days[..3], days[2]),
+        "databento",
+        &reviewed_daily(),
+    )
+    .unwrap()
+    .ids["127575"];
+    let hash = format!("127575#{}", cnh);
+    ingest_keyed(&mut store, "v4", &[named(&hash, "HASH")], &[], &[], "v4", &reviewed_daily()).unwrap();
+    let svc = DataService::new(store);
+    let client = DataClient::connect(abt::connect_data(&svc).unwrap()).unwrap();
+    let bound = abt_kernel::kernel::bind(&hold_all(), &client).unwrap();
+    let made = format!("{}#", hash);
+    let mut names = bound.symbols.names().to_vec();
+    names.sort();
+    assert_eq!(names, ["127575", hash.as_str(), made.as_str(), "127575@databento", "E1"], "ids by symbol {:?}", bound.ids);
+    let ids: BTreeSet<u64> = bound.ids.iter().copied().collect();
+    assert_eq!(ids.len(), 5, "five registry ids: {:?}", bound.ids);
+    let f = bound.symbols.get(&made).unwrap();
+    assert_eq!(bound.ids[f as usize], cnh);
+    assert_eq!(bound.contracts[&f].future_spec.as_ref().map(|s| s.root.as_str()), Some("CNH"));
+    assert_eq!(bound.resolve_ticker("CNHZ8", None), Ok(f));
+    assert_eq!(bound.resolve_ticker("HASH", None), Ok(bound.symbols.get(&hash).unwrap()));
 }
 
 #[test]

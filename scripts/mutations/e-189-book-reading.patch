@@ -1,0 +1,25 @@
+# proposition: E-189 (a dividend going ex on a split's day is the store's amount, per share after the split, added to the day's close: (close + D) split)
+# mutation: the book's reading again, the store's amount times the day's split factor (E-164)
+# test: cargo test -p abt-tests --test dividend_week a_daily_return_is_the_days_factor_to_the_bit
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/corpus-v2/lib/catalog.dsl b/corpus-v2/lib/catalog.dsl
+--- a/corpus-v2/lib/catalog.dsl
++++ b/corpus-v2/lib/catalog.dsl
+@@ -44,11 +44,14 @@ library catalog {
+     # base calendar L is the bar and G is 1.
+     rel dividend_reinvested(A: Equity, @T, X: Price<USD>, G: Scalar)
+     dividend_reinvested(A, T, X, 1.0) :- dividend_at(A, T, D), prev(T, T1), close@base(A, L, _) asof T,
+-        N = count(Ex) over (dividend(A, T, Ex, _, _), Ex > T1, Ex < L, close@base(A, Ex, _)), N = 0, X = D.
++        FL = case { split@base(A, L, F0) -> F0 ; else -> 1 },
++        N = count(Ex) over (dividend(A, T, Ex, _, _), Ex > T1, Ex < L, close@base(A, Ex, _)), N = 0, X = D * FL.
+     dividend_reinvested(A, T, X, G) :- dividend_at(A, T, D), prev(T, T1), close@base(A, L, _) asof T,
++        FL = case { split@base(A, L, F0) -> F0 ; else -> 1 },
+         S = sum(Amt) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, _)),
+-        G = prod(1 + Amt / C) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, C)),
+-        X = D - S.
++        G = prod(1 + Amt * F / C) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, C),
++            F = case { split@base(A, Ex, F0) -> F0 ; else -> 1 }),
++        X = (D - S) * FL.
+ 
+     # Total return from the entity's previous row with each dividend
+     # reinvested at the close of its ex-date, as a daily

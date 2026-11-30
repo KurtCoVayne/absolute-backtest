@@ -1,0 +1,17 @@
+# proposition: E-182 (a day two sessions close on states one tick, the definition's where either contract has one)
+# mutation: a definition's tick is a second row beside the stated one of its day
+# test: cargo test -p abt-data --test databento a_day_of_two_sessions_states_the_definitions_tick_and_never_the_stated_one_beside_it
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
+index 0c0fe31..0bf4420 100644
+--- a/crates/abt-data/src/adapters/databento.rs
++++ b/crates/abt-data/src/adapters/databento.rs
+@@ -1208,7 +1208,7 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
+             // the definition's where either session's contract has one.
+             let same_day = tick_day.filter(|l| l.0 == day);
+             match (same_day, defined) {
+-                (Some((_, true, n)), Some(tk)) => {
++                (Some((_, true, n)), Some(tk)) if day < 0 => {
+                     *tick_rows.nums.last_mut().expect("the day's tick row") = vec![tk];
+                     ticks_stated -= n;
+                     ticks_from_definition += n + 1;
