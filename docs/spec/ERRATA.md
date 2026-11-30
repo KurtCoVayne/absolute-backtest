@@ -3372,6 +3372,117 @@ batch driver agree on every corpus program. Each bless since:
   kept tuples, and read in place of the oldest bucket; it belongs with
   change (a) of package 7, which puts the horizon on the plan path,
   where runs are resumed.
+- **E-190 (06-performance 3.1, K-3.4, E-126, E-132; a run that keeps its
+  whole history derived its evicted bars again at every read).** Every
+  `abt plan run` and `abt plan reveal` runs through the kernel service,
+  which keeps the whole history (`trim_stores` off), as `abt run --history
+  all` does. Such a run evicted its memo only when the memo or the as-of
+  shortcuts held `memo_min` (200,000) entries, and the pass then dropped
+  every derived result keyed before the cutoff but the latest of each
+  relation read through `asof` per inputs (`Memo::latest`). Since E-132 the
+  shortcuts hold one entry per entity and bar walked, so the library's
+  `prev_row` (`universe(A, T1) asof T0`) and a program's own per-entity
+  as-of reads passed the threshold alone, and the derived results went
+  with them, which the build of Oct 20 never did. With the whole history
+  kept nothing else answers a read behind the cutoff: the bar was derived
+  again, kept in a bucket the next pass dropped, and derived again at the
+  next read: a first-time entrant's walk back to the calendar's first
+  bar, a chain stepping from a returning name's last row back to its
+  first, the ledgers read at every bar after the run. Measured on the
+  pipeline machine (Nov 29, the real S&P 500 store, `--history all`, the
+  trunk of #98 against this change, one build profile): `coin_wema_moo`
+  over its whole window 1,329 s and 1,794,367 derivations (`universe`
+  413,357 over 3,207 bars), its memo at 6,668 entries at the end;
+  `pvdecouple_moo` 681 s, 634 s of it the write, where the ledgers derived
+  `covar` and `atr` again at every bar; `stage2_wk_moo` 194 s. [D] With the
+  whole history kept: (1) the derived results and the as-of shortcuts are
+  weighed apart (`Kernel::evict_memo`): shortcuts past the threshold drop
+  shortcuts behind the cutoff only, this kernel's and the workers', and the
+  derived results are evicted only when they hold `memo_min` entries
+  themselves (`Memo::evictable`); (2) the derived relations later bars
+  read at old keys keep every result (`Kernel::memo_pinned`: those read
+  through `asof`, the temporally recursive ones, the observed ones), moved
+  to `Memo::kept` as their buckets fall behind the cutoff; (3) a result
+  derived behind the eviction's last cutoff, by this kernel or absorbed
+  from a worker, is kept for the run (`Kernel::keeps_behind`), its stuck
+  instances with it. So a kernel derives every result at most twice, once
+  in its time and once behind the cutoff, however long the history. In a
+  step cut across workers each worker that misses a result derives it in
+  its own overlay and the main kernel keeps the first copy
+  (`absorb_workers`), so on n workers a result can be derived up to n
+  times in its time and n times behind the cutoff, as a run keeping every
+  result derives one of a step once per worker that needs it (measured in
+  the review over the corpus on four threads: a read of every relation
+  after the run derived up to 3.0 times what that run derived, no more
+  than the base or the eviction of before did; during the runs the counts
+  were that run's). A run whose stores are
+  trimmed is unchanged (E-126). The same three programs:
+  `coin_wema_moo` 32 s and 80,578 derivations, each result once (its
+  memo 80,578 entries at the end, the Oct 20 build's count), the peak
+  1.78 to 2.75 GB; `pvdecouple_moo` 46 s, the write 5.6 s, 112,924 to
+  63,850 derivations, the peak 4.98 to 4.95 GB; `stage2_wk_moo` 70 s,
+  127,803 to 86,699, 3.80 to 4.37 GB. Each run was written into the run id
+  of the one before it, whose store refuses a book that differs, and the
+  final cash and decisions are the same. On a history from 1990 the
+  derived results pass the threshold themselves (`coin_wema_moo` holds
+  about 25 a bar): the pinned relations keep theirs for the run, the
+  others are evicted, and a result asked for behind the cutoff is derived
+  once more and kept. Over a synthetic market from 1990 (40 names, 9,200
+  bars, the memo evicted at every barrier, one thread) the ranked book of
+  the tests below derives 184,004 results against 183,996 for the run
+  keeping every result, the book reading a window at an old bar 157,454
+  against 128,799, each with the same digest. The cost is memory, and this
+  change does not bound it: with the whole history kept, the pinned
+  relations' results and every result derived behind the cutoff stay for
+  the run, so the derived state grows with the history, outside the bound
+  of K-4.6 (`(w_R + h)` bars a relation), as the stores of such a run
+  already do. On the real store from 2014 it is the peaks above (coin's
+  memo at the Oct 20 build's count); over the same synthetic market the
+  two books hold 55,544 and 65,695 results at the end, 30% and 51% of
+  the run keeping every result, and the review measured peaks of 0.94 to
+  1.59 GB on three shapes there against 1.26 to 1.97 GB for that run
+  (about 0.55 GB of each the test's data service in process). Bounding an
+  untrimmed run's derived state is not this
+  erratum's: a plan run gets the horizon with change (a) of package 7
+  (the retention horizon on the plan path, E-126's trimmed reads).
+  Rejected: (1) alone, which a history from 1990 undoes;
+  keeping the latest result per entity of a relation read through `asof`,
+  which answers a walk at one bar and not a chain's step back over a gap
+  or a ledger. Found with it: under the eviction of before, a ledger read
+  after the run is not bit for bit the one its bars derived in their time
+  (a `rows` window's running sums at a bar derived again from no state:
+  3 rows of 37,444 of the test's `covar` in the last bits); an observed
+  relation is now never derived again. **Open:** an observation's `where
+  A = "TICKER"` is not resolved as a ticker (`Kernel::build` resolves the
+  literals of the rules and the parameters, `lit_value` reads any other
+  as an id), so on a store with a security table its ledger is empty:
+  `pvdecouple_moo`'s five ledgers (`where A = "AAPL"`) hold no row before
+  and after this change. `abt-tests/tests/memo.rs::
+  an_untrimmed_run_evicting_its_memo_derives_each_result_at_most_twice_on_a_weekly_book_read_as_of`
+  and `::..._on_a_ranked_book_with_observations`: books of the two shapes
+  over 40 names and 1,500 days with a point-in-time list (late entrants,
+  names off it and back), the memo evicted at every barrier and every 500
+  results, on one thread and four, against the run keeping every result:
+  the same digest and ledgers into one store, at most twice the
+  derivations (30,249 against 30,090 and 30,004 against 29,996 on one
+  thread); `::..._on_a_book_reading_a_window_at_an_old_bar`, the same
+  over a book whose `vol` (a `rows` mean no pin holds) is read at each
+  name's last spike, found `asof` (25,627 against 20,999 on one thread,
+  25,976 against 21,000 on four), which alone holds the third part: with
+  nothing derived behind the cutoff kept it derives 245,951 times, where
+  the two books above pass (30,273 and 30,004);
+  `::an_untrimmed_run_evicting_its_memo_for_its_as_of_shortcuts_alone_keeps_every_derived_result`,
+  which alone holds the first part: the weekly book over 200 names, whose
+  run keeping every result ends with 225,970 as-of shortcuts
+  (`Kernel::asof_memo_len`) and 30,344 derived results, evicted at a
+  threshold of 30,345, holds and derives exactly those 30,344, the same
+  digest (under the gate of before it holds 10,965 and derives 30,728,
+  where the other three pass). Under `scripts/mutations/e-190-evict-all.patch`
+  (the eviction of before) all four fail: the weekly book derives 1,332,358
+  times, the ranked book's `covar` ledger differs, the window book derives
+  5,189,758 times, and the 200 names hold 5,462 results and derive
+  2,421,782 times. `kernel/mod.rs` `memo_tests::
+  a_pinned_relations_results_are_kept_as_the_cutoff_passes_them`.
 - **E-136 (ST-8.3, E-90; the replay keeps the earliest row of a label
   where the append kept the latest) -- open, found by reading (Nov 25),
   not reproduced.** One appended batch holding two rows of an

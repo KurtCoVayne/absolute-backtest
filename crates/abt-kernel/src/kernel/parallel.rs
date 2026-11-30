@@ -51,13 +51,30 @@ impl<'p> Kernel<'p> {
     }
 
     /// A derived result: a worker's goes to its overlay, the main kernel's to
-    /// the memo (which no worker holds between steps).
+    /// the memo (which no worker holds between steps), kept for the run when
+    /// it is behind the eviction's last cutoff (`keeps_behind`).
     pub(crate) fn memo_insert(&mut self, key: MemoKey, d: Derived) {
         if self.worker.is_some() {
             self.overlay.insert(key, d);
+        } else if self.keeps_behind(&key) {
+            self.memo.keep(key, d);
         } else {
             self.memo.insert(key, d);
         }
+    }
+
+    /// Whether a result derived now at `key` is kept for the rest of the run
+    /// (E-190): with the whole history held, a result keyed behind the
+    /// eviction's last cutoff was asked for after its bucket was dropped (or
+    /// before any bar of the run derived it), and a run that drops it again
+    /// derives it again at the next read -- once per entity walking back to
+    /// it, once per bar of a chain stepping through it. Kept, every result
+    /// is derived at most twice on a kernel (a worker of a step that misses
+    /// it derives it in its overlay). A run whose stores are trimmed keeps
+    /// nothing so: it reads behind its horizon from the latest tuples kept
+    /// (E-126).
+    pub(crate) fn keeps_behind(&self, key: &MemoKey) -> bool {
+        !self.cfg.trim_stores && Memo::time_of(key) < self.evict_cutoff
     }
 
     /// A stored relation's block at a key: the main kernel's lookup sorts a
@@ -320,7 +337,11 @@ impl<'p> Kernel<'p> {
             debug_assert_eq!(w.symbols.names().len(), self.symbols.names().len(), "a worker interned a symbol");
             for (k, d) in std::mem::take(&mut w.overlay).into_entries() {
                 if self.memo.get(&k).is_none() {
-                    self.memo.insert(k, d);
+                    if self.keeps_behind(&k) {
+                        self.memo.keep(k, d);
+                    } else {
+                        self.memo.insert(k, d);
+                    }
                 }
             }
             for (k, s) in w.memo_stuck.drain() {
