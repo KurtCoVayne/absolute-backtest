@@ -1674,10 +1674,14 @@ batch driver agree on every corpus program. Each bless since:
     The others are dropped and counted (`LiveFeed::outside_window`), so a
     recorded day of the root holds the bars a staged day holds (E-176).
   - **The end.** The feed ends at the first bar closing after `--end`, or
-    at the first message of the gateway's own (a heartbeat, one every 30
-    seconds when nothing is sent) read at or after it. So a replay of the
-    past keeps the bars it replays, and a quiet session still ends on
-    time.
+    at the first heartbeat of the gateway's (one every 30 seconds when
+    nothing is sent; DBN's `SystemCode` 0, or the message `Heartbeat` in
+    version 1) read at or after it. So a replay of the past keeps the bars
+    it replays, and a quiet session still ends on time. As first merged
+    (#98), any message of the gateway's ended it: the first replay of the
+    real gateway (2026-11-30, the evening session of Nov 29 for R8L's 24
+    CME roots, replayed after its end) ended at the subscription's
+    acknowledgement and recorded nothing.
   - **The key** is read from `$DATABENTO_API_KEY` (or `--key-env`) and
     never printed.
   - **Not yet.** What a live R8L needs beyond the recording:
@@ -1700,7 +1704,7 @@ batch driver agree on every corpus program. Each bless since:
       session's versions, which state none.
   `abt-data/tests/databento.rs::a_recorded_live_session_keeps_a_roots_window_and_ends_at_its_end`;
   falsified: `scripts/mutations/e-187-window-ignored.patch`,
-  `e-187-end-ignored.patch`.
+  `e-187-end-ignored.patch`, `e-187-any-message-ends.patch`.
 
 - **E-70 (D-2.3, D-2.4, D-4.4, D-7.6, D-7.7, Q-6; the option class's data
   as built).**
