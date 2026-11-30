@@ -117,6 +117,17 @@ fn bar_step(rtype: u8) -> i64 {
     }
 }
 
+/// Whether a gateway message is its heartbeat: DBN's `SystemCode` 0, or in
+/// version 1, which carries no code, the message `Heartbeat`. The gateway's
+/// other messages (the subscription's acknowledgement, a replay completed, a
+/// slow reader warned) say nothing of the clock.
+pub fn is_heartbeat(msg: &str, code: Option<u8>) -> bool {
+    match code {
+        Some(c) => c == 0,
+        None => msg == "Heartbeat",
+    }
+}
+
 /// The root of a continuous symbol (`ES.v.0` → `ES`), or the symbol.
 pub fn root_of(symbol: &str) -> &str {
     symbol.split('.').next().unwrap_or(symbol)
@@ -387,9 +398,10 @@ impl Adapter for DatabentoLive {
 /// A session as a feed: one bar's rows at a time.
 ///
 /// With `until`, the feed ends at the first bar closing after that instant,
-/// or at the first message of the gateway's own (a heartbeat: one every 30
-/// seconds when nothing is sent) read at or after it, so a quiet session
-/// ends on time and a replay of the past keeps every bar it replays. With
+/// or at the first heartbeat of the gateway's (one every 30 seconds when
+/// nothing is sent) read at or after it, so a quiet session ends on time and
+/// a replay of the past keeps every bar it replays: the acknowledgement the
+/// gateway sends before a replay's first bar is no heartbeat. With
 /// a root's session windows (E-176), a bar of the root that does not lie
 /// inside its day's window is dropped and counted, as an ingest of the same
 /// bars drops it, so a recorded day holds what a staged day holds (E-187).
@@ -452,7 +464,7 @@ impl Feed for LiveFeed {
         while let Some(a) = self.session.next()? {
             let hd = match &a.decoded.record {
                 Record::Ohlcv { hd, .. } => *hd,
-                Record::System { .. } if self.until.is_some_and(|u| a.at >= u) => return Ok(None),
+                Record::System { msg, code, .. } if is_heartbeat(msg, *code) && self.until.is_some_and(|u| a.at >= u) => return Ok(None),
                 _ => continue,
             };
             let start = hd.ts_event as i64;

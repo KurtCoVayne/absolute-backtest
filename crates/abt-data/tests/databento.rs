@@ -1139,6 +1139,26 @@ fn a_recorded_live_session_keeps_a_roots_window_and_ends_at_its_end() {
     let mut feed = LiveFeed::new(g(addr).connect_with(key).unwrap(), "future", 0).until(until).windows(windows);
     assert!(feed.next().unwrap().is_none());
     h.join().unwrap();
+    // The gateway's acknowledgement is no heartbeat: a replay whose end has
+    // passed (the wall clock is past 2024) keeps the bars it replays after
+    // it. Found by the first replay of the real gateway (2026-11-30), which
+    // ended at the acknowledgement and recorded nothing.
+    let ack = rec(Record::System {
+        hd: Header {
+            rtype: rtype::SYSTEM,
+            publisher_id: 1,
+            instrument_id: 0,
+            ts_event: t("2024-03-11T14:30:30") as u64,
+        },
+        msg: "Subscription request 0 for ohlcv-1m data succeeded".into(),
+        code: Some(1),
+    });
+    let (addr, h) = gateway_sending(vec![ack, bar(7, t("2024-03-11T14:31:00"), 5101.0, 12)]);
+    let mut feed = LiveFeed::new(g(addr).connect_with(key).unwrap(), "future", 0).until(until);
+    assert_eq!(column(relation(&feed.next().unwrap().unwrap(), "future.close"), "P"), vec![5101.0]);
+    h.join().unwrap();
+    assert!(abt_data::adapters::databento_live::is_heartbeat("Heartbeat", None));
+    assert!(!abt_data::adapters::databento_live::is_heartbeat("Subscription request 0 for ohlcv-1m data succeeded", None));
     // A heartbeat before the end is passed over: the bar after it is read.
     let (addr, h) = gateway_sending(vec![heartbeat("2024-03-11T14:31:30"), bar(7, t("2024-03-11T14:31:00"), 5101.0, 12)]);
     let far = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i64 + 3_600 * 1_000_000_000;

@@ -1,0 +1,16 @@
+# proposition: E-187 (a recorded live session ends at a heartbeat after its end, not at another gateway message)
+# mutation: any gateway message read after the end ends the feed (as first merged in #98)
+# test: cargo test -p abt-data --test databento a_recorded_live_session_keeps_a_roots_window_and_ends_at_its_end
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/adapters/databento_live.rs b/crates/abt-data/src/adapters/databento_live.rs
+--- a/crates/abt-data/src/adapters/databento_live.rs
++++ b/crates/abt-data/src/adapters/databento_live.rs
+@@ -464,7 +464,7 @@
+         while let Some(a) = self.session.next()? {
+             let hd = match &a.decoded.record {
+                 Record::Ohlcv { hd, .. } => *hd,
+-                Record::System { msg, code, .. } if is_heartbeat(msg, *code) && self.until.is_some_and(|u| a.at >= u) => return Ok(None),
++                Record::System { .. } if self.until.is_some_and(|u| a.at >= u) => return Ok(None),
+                 _ => continue,
+             };
+             let start = hd.ts_event as i64;
