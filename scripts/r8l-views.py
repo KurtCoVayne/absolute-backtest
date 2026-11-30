@@ -15,7 +15,7 @@ holds another day's bars. A file after LAST, the last whole session, is left out
 union, an instrument defined in several kept once (the latest file's row).
 
 Env: VENDOR (the directory of the pulls, /srv/absolute/data/vendor), REFRESH (the newest pull's directory
-name), REPAIR (the repair's, where there is one), REFRAME (the pull of the stretches written again whole, where
+name), REPAIR (the repair's, where there is one; several separated by colons, in the order they were made), REFRAME (the pull of the stretches written again whole, where
 there is one), LAST (the last whole session, YYYY-MM-DD), FILTERED (the outright-filtered history, where there
 is one).
 """
@@ -29,21 +29,22 @@ import pyarrow.parquet as pq
 
 V = Path(os.environ.get("VENDOR", "/srv/absolute/data/vendor"))
 REFRESH = V / os.environ.get("REFRESH", "dbn-refresh-20261126")
-REPAIR = V / os.environ.get("REPAIR", "dbn-repair-20261126")
+REPAIRS = [V / n for n in os.environ.get("REPAIR", "dbn-repair-20261126").split(":") if n]
 REFRAME = V / os.environ.get("REFRAME", "dbn-reframe-20261127")
 LAST = os.environ.get("LAST", "2026-11-26")
-# The last three of each are the newest pull, the repair and the stretches written again whole; the others are
+# The last of each are the newest pull, the repairs and the stretches written again whole; the others are
 # the history a root must have.
 SRC = {
-    "GLBX.MDP3": [V / "dbn/GLBX.MDP3", V / "dbn-live/GLBX.MDP3", V / "dbn-extra/GLBX.MDP3", REFRESH / "GLBX.MDP3", REPAIR / "GLBX.MDP3", REFRAME / "GLBX.MDP3"],
-    "IFUS.IMPACT": [V / "dbn-ifus/IFUS.IMPACT", V / "dbn-extra/IFUS.IMPACT", REFRESH / "IFUS.IMPACT", REPAIR / "IFUS.IMPACT", REFRAME / "IFUS.IMPACT"],
+    "GLBX.MDP3": [V / "dbn/GLBX.MDP3", V / "dbn-live/GLBX.MDP3", V / "dbn-extra/GLBX.MDP3", REFRESH / "GLBX.MDP3", *(r / "GLBX.MDP3" for r in REPAIRS), REFRAME / "GLBX.MDP3"],
+    "IFUS.IMPACT": [V / "dbn-ifus/IFUS.IMPACT", V / "dbn-extra/IFUS.IMPACT", REFRESH / "IFUS.IMPACT", *(r / "IFUS.IMPACT" for r in REPAIRS), REFRAME / "IFUS.IMPACT"],
 }
+NEWER = 2 + len(REPAIRS)  # the newest pull, the repairs and the stretches written again whole
 WHOLE = json.loads((REFRAME / "whole.json").read_text()) if (REFRAME / "whole.json").exists() else {}
 FILTERED = Path(os.environ.get("FILTERED", "/srv/absolute/full/outrights/GLBX.MDP3/ohlcv-1m"))
 
 out = Path(sys.argv[1])
 for root in sys.argv[2:]:
-    ds = next((d for d, dirs in SRC.items() if any((s / "ohlcv-1m" / f"{root}.FUT").is_dir() for s in dirs[:-3])), None)
+    ds = next((d for d, dirs in SRC.items() if any((s / "ohlcv-1m" / f"{root}.FUT").is_dir() for s in dirs[:-NEWER])), None)
     if ds is None:
         sys.exit(f"{root}: no history in {V}")
     days = out / root / "ohlcv-1m" / f"{root}.FUT"

@@ -1,5 +1,6 @@
 //! The tables a test reads (Q-4.1, Q-5.1's INPUT), from the data layer:
-//! a run's bar returns; its decisions as rule activations, or its fills as
+//! a run's returns per report period (its bars, or its days when its report
+//! is by day, E-185); its decisions as rule activations, or its fills as
 //! realised against modelled slippage; an observed relation's ledger, with
 //! forward returns when the test asks for them; a relation of the binding;
 //! a ledger step's table; a grid's runs side by side. Every table holds the
@@ -20,11 +21,17 @@ fn table(time: Vec<i64>, entity: Option<Vec<u64>>, columns: BTreeMap<String, Vec
     Table { time: Some(time), entity, columns }
 }
 
-/// A run's bar returns (the fixed-base or compounded returns its report
-/// block states), as the series `returns`.
+/// A run's returns per report period over the bars kept (the fixed-base or
+/// compounded returns its report block states, `metrics::periods_kept`,
+/// E-185), as the series `returns`: a row per decision bar at its time, or
+/// per day at the day's first instant.
 pub fn returns(data: &Data, run: &str, keep: Keep) -> Result<Table, Error> {
-    let (t, x): (Vec<i64>, Vec<f64>) = Run::read(data, run)?.bar_returns().into_iter().filter(|(t, _)| keep(*t)).unzip();
+    let (t, x): (Vec<i64>, Vec<f64>) = period_returns(&Run::read(data, run)?, keep).into_iter().unzip();
     Ok(table(t, None, BTreeMap::from([("returns".to_string(), x)])))
+}
+
+fn period_returns(run: &Run, keep: Keep) -> Vec<(i64, f64)> {
+    crate::metrics::periods_kept(run, keep).into_iter().map(|(t, x, _)| (t, x)).collect()
 }
 
 /// The name of the i-th of n trials' column, ordered as the grid is.
@@ -33,12 +40,12 @@ pub fn trial_column(i: usize, n: usize) -> String {
     format!("trial{:0w$}", i, w = width)
 }
 
-/// A grid's runs side by side: one column of bar returns per run
-/// (`trial0`, ...), on the bars every run has.
+/// A grid's runs side by side: one column of period returns per run
+/// (`trial0`, ...), on the periods every run has.
 pub fn grid(data: &Data, runs: &[String], keep: Keep) -> Result<Table, Error> {
     let series: Vec<BTreeMap<i64, f64>> = runs
         .iter()
-        .map(|r| Run::read(data, r).map(|x| x.bar_returns().into_iter().filter(|(t, _)| keep(*t)).collect()))
+        .map(|r| Run::read(data, r).map(|x| period_returns(&x, keep).into_iter().collect()))
         .collect::<Result<_, _>>()?;
     let Some(first) = series.first() else { return Ok(Table::default()) };
     let common: Vec<i64> = first.keys().filter(|t| series.iter().all(|s| s.contains_key(t))).copied().collect();

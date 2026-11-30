@@ -15,10 +15,12 @@
 //!
 //! The weekly total return is the book's daily compounding over the week
 //! (stageanalyst `strategy/ivmom/data.py`: `trf = (close + div_cash) *
-//! split / previous close`, multiplied over the week, ERRATA E-163, E-164):
-//! a dividend going ex before the week's last bar is reinvested at the
-//! close of its ex-date, and a dividend on a split's day is the vendor's
-//! amount added to that day's close.
+//! split / previous close`, multiplied over the week, ERRATA E-163): a
+//! dividend going ex before the week's last bar is reinvested at the close
+//! of its ex-date. A dividend on a split's day is the store's amount, per
+//! share after the split, added to that day's close: what a holder of a
+//! share before the split has (E-189, the owner's decision of Nov 29; the
+//! book adds the vendor's amount, per share before the split, E-164).
 
 #![allow(clippy::result_large_err)]
 
@@ -189,54 +191,89 @@ fn a_weekly_row_takes_every_dividend_of_one_name_going_ex_in_its_week() {
     assert_eq!(nums(&mut k, "dividend_at", w3, "Z"), None);
 }
 
-/// The weekly total return is the product of the book's daily factors
-/// `(close + D) split / previous close` over the week (E-163, E-164), to
-/// rounding: Z's two dividends each reinvested at its ex-date's close (47,
-/// then 48); W's dividend of its split's Wednesday the vendor's 0.5 on the
-/// day's close, 36, before the split, `(36 + 0.5) 2 / 71`; V's on the label
-/// day, its split's, `(47 + 1) 2 / 93`. One period on the week's closes,
-/// `(P F + D) / P0`, gave Z (49 + 0.24) / 44, W (37 x 2 + 0.25) / 69 and V
-/// (47 x 2 + 0.5) / 89.
+/// The weekly total return is the product of the daily factors
+/// `(close + D) split / previous close` over the week (E-163), D the
+/// store's amount (E-189), to rounding: Z's two dividends each reinvested
+/// at its ex-date's close (47, then 48); W's dividend of its split's
+/// Wednesday the store's 0.25 on the day's close, 36, before the split,
+/// `(36 + 0.25) 2 / 71`; V's on the label day, its split's,
+/// `(47 + 0.5) 2 / 93`. One period on the week's closes, `(P F + D) / P0`,
+/// gave Z (49 + 0.24) / 44, W (37 x 2 + 0.25) / 69 and V (47 x 2 + 0.5) /
+/// 89; the book's reading of a split day's amount (E-164) gave W
+/// `(36 + 0.5) 2 / 71` and V `(47 + 1) 2 / 93` on those days.
 #[test]
 fn a_weekly_return_compounds_each_dividend_at_the_close_of_its_ex_date() {
     let p = weekly();
     let (_, mut k) = common::run_kernel(&p, &compounding_market(), ExecConfig::from_program(&p)).unwrap();
     let [_, w2, w3] = LABELS;
-    let book = |days: &[(f64, f64, f64, f64)]| days.iter().map(|&(c, d, s, c0)| (c + d) * s / c0).product::<f64>() - 1.0;
-    let z = book(&[(45.0, 0.0, 1.0, 44.0), (46.0, 0.0, 1.0, 45.0), (47.0, 0.12, 1.0, 46.0), (48.0, 0.12, 1.0, 47.0), (49.0, 0.0, 1.0, 48.0)]);
-    let w = book(&[(70.0, 0.0, 1.0, 69.0), (71.0, 0.0, 1.0, 70.0), (36.0, 0.5, 2.0, 71.0), (36.5, 0.0, 1.0, 36.0), (37.0, 0.0, 1.0, 36.5)]);
-    let v = book(&[(90.0, 0.0, 1.0, 89.0), (91.0, 0.0, 1.0, 90.0), (92.0, 0.0, 1.0, 91.0), (93.0, 0.0, 1.0, 92.0), (47.0, 1.0, 2.0, 93.0)]);
+    let days = |days: &[(f64, f64, f64, f64)]| days.iter().map(|&(c, d, s, c0)| (c + d) * s / c0).product::<f64>() - 1.0;
+    let z = days(&[(45.0, 0.0, 1.0, 44.0), (46.0, 0.0, 1.0, 45.0), (47.0, 0.12, 1.0, 46.0), (48.0, 0.12, 1.0, 47.0), (49.0, 0.0, 1.0, 48.0)]);
+    let w = days(&[(70.0, 0.0, 1.0, 69.0), (71.0, 0.0, 1.0, 70.0), (36.0, 0.25, 2.0, 71.0), (36.5, 0.0, 1.0, 36.0), (37.0, 0.0, 1.0, 36.5)]);
+    let v = days(&[(90.0, 0.0, 1.0, 89.0), (91.0, 0.0, 1.0, 90.0), (92.0, 0.0, 1.0, 91.0), (93.0, 0.0, 1.0, 92.0), (47.0, 0.5, 2.0, 93.0)]);
     for (name, week, want) in [("Z", w2, z), ("W", w3, w), ("V", w3, v)] {
         let got = nums(&mut k, "total_return", week, name).unwrap_or_else(|| panic!("{}'s return at {}: no tuple", name, week))[0];
-        assert!((got - want).abs() <= 1e-14 * (1.0 + want.abs()), "{}'s return at {}: {} against the book's {}", name, week, got, want);
+        assert!((got - want).abs() <= 1e-14 * (1.0 + want.abs()), "{}'s return at {}: {} against the days' {}", name, week, got, want);
     }
-    // Z's two compounded, none at the week's close; V's at the week's close,
-    // the vendor's 1.
+    // Z's two compounded, none at the week's close; W's compounded at its
+    // Wednesday's close; V's at the week's close, the store's 0.5.
     near(
         nums(&mut k, "dividend_reinvested", w2, "Z"),
         &[0.0, (1.0 + 0.12 / 47.0) * (1.0 + 0.12 / 48.0)],
         "Z's dividends reinvested",
     );
-    near(nums(&mut k, "dividend_reinvested", w3, "V"), &[1.0, 1.0], "V's dividend reinvested");
+    near(nums(&mut k, "dividend_reinvested", w3, "W"), &[0.0, 1.0 + 0.25 / 36.0], "W's dividend reinvested");
+    near(nums(&mut k, "dividend_reinvested", w3, "V"), &[0.5, 1.0], "V's dividend reinvested");
 }
 
-/// On the base calendar the total return is the book's daily factor to the
-/// bit, a split day's dividend the vendor's amount (E-164): W's Wednesday
-/// `(36 + 0.5) 2 / 71 - 1`, V's Friday `(47 + 1) 2 / 93 - 1`, Z's Wednesday
-/// `(47 + 0.12) / 46 - 1`, as `(P F + D) / P0 - 1` gave the last.
+/// On the base calendar the total return is the day's factor
+/// `(close + D) split / previous close` to the bit, D the store's amount:
+/// a split day's is per share after the split (E-189). W's Wednesday
+/// `(36 + 0.25) 2 / 71 - 1`, V's Friday `(47 + 0.5) 2 / 93 - 1`, Z's
+/// Wednesday `(47 + 0.12) / 46 - 1`, as `(P F + D) / P0 - 1` gave the
+/// last; the book's reading (E-164) gave W `(36 + 0.5) 2 / 71 - 1` and V
+/// `(47 + 1) 2 / 93 - 1`.
 #[test]
-fn a_daily_return_is_the_books_daily_factor_to_the_bit() {
+fn a_daily_return_is_the_days_factor_to_the_bit() {
     let p = daily();
     let (_, mut k) = common::run_kernel(&p, &compounding_market(), ExecConfig::from_program(&p)).unwrap();
     for (name, at, c, d, s, c0) in [
-        ("W", "2024-01-24", 36.0, 0.5, 2.0, 71.0),
-        ("V", "2024-01-26", 47.0, 1.0, 2.0, 93.0),
+        ("W", "2024-01-24", 36.0, 0.25, 2.0, 71.0),
+        ("V", "2024-01-26", 47.0, 0.5, 2.0, 93.0),
         ("Z", "2024-01-17", 47.0, 0.12, 1.0, 46.0),
     ] {
         let got = nums(&mut k, "total_return", at, name).unwrap_or_else(|| panic!("{}'s return at {}: no tuple", name, at))[0];
         let want: f64 = (c + d) * s / c0 - 1.0;
-        assert_eq!(got.to_bits(), want.to_bits(), "{}'s return at {}: {} against the book's {}", name, at, got, want);
+        assert_eq!(got.to_bits(), want.to_bits(), "{}'s return at {}: {} against the day's {}", name, at, got, want);
     }
+}
+
+/// DowDuPont on 2019-06-03 (E-189, the owner's decision of Nov 29): a
+/// 1-for-3 reverse split (factor 0.333333) and one Corteva share for each
+/// new DD share. Norgate's amount is 8.99 a share before the split, a third
+/// of a Corteva share at 26.97; the store holds 26.970026, the adapter's
+/// amount over the factor. DD closed at 30.52 and then at 76.099998. A
+/// holder of three old shares ($91.56) has one DD share ($76.10) and one
+/// Corteva share ($26.97): +12.6%, `(P + D) F / P0 - 1` with the store's
+/// amount. The book's reading gave -7.1% and the build of Oct 20 +71.5%.
+#[test]
+fn a_dividend_going_ex_on_a_splits_day_is_what_a_holder_of_a_share_before_it_has() {
+    let mut ds = Dataset::new();
+    let bars = abt_kernel::data::business_days((2019, 5, 29), 5);
+    let dd = ds.add_security("DD", "DD", bars[0], None);
+    for (t, c) in bars.iter().zip([30.11, 30.40, 30.52, 76.099998, 75.91]) {
+        common::add_bar(&mut ds, dd, *t, c, 1000.0);
+    }
+    let day = |s: &str| Value::Time(parse_timestamp(s).unwrap());
+    ds.add("split", vec![Value::Equity(dd), day("2019-06-03"), Value::Num(0.333333)]);
+    ds.add("dividend", vec![Value::Equity(dd), day("2019-06-03"), day("2019-06-03"), day("2019-06-03"), Value::Num(26.970026)]);
+    ds.derive_tickers();
+    let p = daily();
+    let (_, mut k) = common::run_kernel(&p, &ds, ExecConfig::from_program(&p)).unwrap();
+    let got = nums(&mut k, "total_return", "2019-06-03", "DD").expect("DD's return on its split's day")[0];
+    let want: f64 = (76.099998 + 26.970026) * 0.333333 / 30.52 - 1.0;
+    assert_eq!(got.to_bits(), want.to_bits(), "DD's return: {} against {}", got, want);
+    assert!((got - 0.1257).abs() < 1e-4, "{}", got);
+    assert!((got - ((76.10 + 26.97) / 91.56 - 1.0)).abs() < 1e-5, "{} is not the holder's", got);
 }
 
 /// On the base calendar a bar's bucket is the bar: a dividend counts on

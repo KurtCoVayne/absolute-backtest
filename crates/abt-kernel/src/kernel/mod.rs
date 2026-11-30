@@ -50,7 +50,8 @@ pub(crate) type AsofKey = (usize, Vec<Option<Value>>, i64);
 /// The memo of derived results, bucketed by the temporal key so that
 /// dropping the past costs only what is dropped; the latest old result of
 /// each relation read through `asof`, per inputs, is kept apart (a later bar
-/// may read it however old).
+/// may read it however old), and in a run that keeps its whole history the
+/// results no eviction drops (`kept`, E-190).
 #[derive(Clone, Default)]
 pub(crate) struct Memo {
     by_time: BTreeMap<i64, FxHashMap<MemoKey, Derived>>,
@@ -66,6 +67,13 @@ pub(crate) struct Memo {
     /// it holds, without a regrouping per entity at each barrier. The
     /// entities a later result no longer holds move to `latest_rows`.
     latest_block: FxHashMap<usize, LatestBlock>,
+    /// The results no eviction drops (E-190), in a run that keeps its whole
+    /// history: those of the relations later bars read at old keys
+    /// (`Kernel::memo_pinned`), moved here as their buckets fall behind the
+    /// cutoff, and every result derived behind the eviction's last cutoff
+    /// (`Kernel::keeps_behind`), which a later bar asked for after its
+    /// bucket was dropped and would ask for again.
+    kept: FxHashMap<MemoKey, Derived>,
     len: usize,
     /// The derived results read as columns (the block evaluator), by
     /// relation and bar: each is the result the row memo holds at that key,
@@ -116,6 +124,11 @@ impl Memo {
         if let Some(hit) = self.by_time.get(&t).and_then(|b| b.get(key)) {
             return Some(hit);
         }
+        if !self.kept.is_empty() {
+            if let Some(hit) = self.kept.get(key) {
+                return Some(hit);
+            }
+        }
         // Before the oldest bucket: only a kept latest result can answer.
         if !self.latest.is_empty() && self.by_time.first_key_value().map(|(k, _)| t < *k).unwrap_or(true) {
             if let Some((kt, d)) = self.latest.get(&(key.0, key.1[1..].to_vec())) {
@@ -131,6 +144,17 @@ impl Memo {
         if self.by_time.entry(Memo::time_of(&key)).or_default().insert(key, d).is_none() {
             self.len += 1;
         }
+    }
+
+    /// A result kept for the run, outside the buckets the eviction drops
+    /// (E-190).
+    pub(crate) fn keep(&mut self, key: MemoKey, d: Derived) {
+        self.kept.insert(key, d);
+    }
+
+    /// Whether the result at `key` is kept for the run.
+    pub(crate) fn is_kept(&self, key: &MemoKey) -> bool {
+        !self.kept.is_empty() && self.kept.contains_key(key)
     }
 
     pub(crate) fn clear(&mut self) {
@@ -156,22 +180,33 @@ impl Memo {
 
     /// Every result, bucket by bucket (a worker's overlay absorbed).
     pub(crate) fn into_entries(self) -> impl Iterator<Item = (MemoKey, Derived)> {
-        self.by_time.into_values().flatten()
+        self.by_time.into_values().flatten().chain(self.kept)
     }
 
     pub(crate) fn len(&self) -> usize {
+        self.len + self.latest.len() + self.kept.len()
+    }
+
+    /// The results an eviction pass weighs (`Kernel::evict_memo`): every
+    /// one but those kept for the run.
+    pub(crate) fn evictable(&self) -> usize {
         self.len + self.latest.len()
     }
 
     /// Drop every result keyed before `cutoff`, keeping the latest of each
-    /// `keep` relation per inputs.
-    fn evict_before(&mut self, cutoff: i64, keep: &FxHashSet<usize>, entity_pos: &[Option<usize>], chained: &FxHashSet<usize>) {
+    /// `keep` relation per inputs, and every result of a `pinned` relation
+    /// whole (E-190).
+    fn evict_before(&mut self, cutoff: i64, keep: &FxHashSet<usize>, entity_pos: &[Option<usize>], chained: &FxHashSet<usize>, pinned: &FxHashSet<usize>) {
         self.blocks.evict_before(cutoff);
         let recent = self.by_time.split_off(&cutoff);
         let old = std::mem::replace(&mut self.by_time, recent);
         for (t, bucket) in old {
             self.len -= bucket.len();
             for (k, d) in bucket {
+                if pinned.contains(&k.0) {
+                    self.kept.entry(k).or_insert(d);
+                    continue;
+                }
                 // Per entity, the latest tuples of a temporally recursive
                 // relation: a run whose stores are trimmed answers a read of
                 // the entity's previous row from here (`Kernel::call`); no
@@ -2718,10 +2753,20 @@ pub struct Kernel<'p> {
     /// Memo retention (data-bundle doc, section 2, "State"): derived tuples
     /// older than `memo_horizon` seconds before the current bar (and than the
     /// last few bars) are dropped, except the latest of each relation read
-    /// through `asof`, which a later bar may read however old. `None` keeps
-    /// everything (a lookback the program does not bound).
+    /// through `asof`, which a later bar may read however old, and with the
+    /// whole history kept what `memo_pinned` and `keeps_behind` keep
+    /// (E-190). `None` keeps everything (a lookback the program does not
+    /// bound).
     pub(crate) memo_horizon: Option<i64>,
     pub(crate) asof_read: FxHashSet<usize>,
+    /// In a run that keeps its whole history, the derived relations later
+    /// bars read at old keys, whose results no eviction drops (E-190): those
+    /// read through `asof` (a walk reaches each entity's own old bars since
+    /// E-132), the temporally recursive ones (a read of an entity's
+    /// previous row reaches back over a gap), the observed ones (their
+    /// ledgers read every bar after the run). Empty when the stores are
+    /// trimmed: such a run reads none of them behind its horizon (E-126).
+    pub(crate) memo_pinned: FxHashSet<usize>,
     /// The longest `rows` window per resolution, in bars: a window cache
     /// that went cold re-solves up to that many bars back, so the memo keeps
     /// them (plus slack).
@@ -3628,6 +3673,7 @@ impl<'p> Kernel<'p> {
             summary_rows: Vec::new(),
             memo_horizon,
             asof_read,
+            memo_pinned: FxHashSet::default(),
             rows_lookback,
             asof_memo_next: memo_min.max(1),
             memo_min,
@@ -3659,6 +3705,18 @@ impl<'p> Kernel<'p> {
                     })
             })
             .collect();
+        if !k.cfg.trim_stores {
+            let observed = prog.observes.iter().filter_map(|o| k.rel_ids.get(&o.rel).copied());
+            let pinned: FxHashSet<usize> = k
+                .asof_read
+                .iter()
+                .copied()
+                .chain(k.recursive_rels.iter().copied())
+                .chain(observed)
+                .filter(|&r| !k.rels[r].stored)
+                .collect();
+            k.memo_pinned = pinned;
+        }
         k.compile_col_plans();
         Ok(k)
     }
@@ -3793,17 +3851,25 @@ impl<'p> Kernel<'p> {
 
     /// Drop memo entries no later bar needs (see `memo_horizon`): those keyed
     /// before both `t - horizon` and `keep_from`, except the latest entry of
-    /// each relation read through `asof` for its inputs. A dropped entry is
-    /// recomputed if asked for, so this bounds memory, never changes results.
+    /// each relation read through `asof` for its inputs and, in a run that
+    /// keeps its whole history, every result of the relations later bars
+    /// read at old keys (`memo_pinned`) and every result derived behind the
+    /// last cutoff (`keeps_behind`, E-190). A dropped entry is recomputed if
+    /// asked for, so this bounds memory, never changes results.
     pub fn evict_memo(&mut self, t: i64, keep_from: i64) {
         let Some(h) = self.memo_horizon else { return };
         let started = std::time::Instant::now();
         // A small memo is not worth a pass -- unless the stores are trimmed:
         // then the memo is evicted at every barrier, since what it would
         // keep is unreachable and it would be the run's unbounded holder
-        // otherwise (its entries are keys, a few per bar).
+        // otherwise (its entries are keys, a few per bar). With the whole
+        // history kept, the derived results and the as-of shortcuts are
+        // weighed apart (E-190): shortcuts past the threshold (one per entity
+        // and bar walked since E-132) drop shortcuts only, and the derived
+        // results are evicted only when they are past it themselves.
         let memo_min = self.memo_min;
-        if !self.cfg.trim_stores && self.memo.len() < memo_min && self.asof_memo.len() < memo_min && self.workers.iter().all(|w| w.asof_memo.len() < memo_min) {
+        let derived = self.cfg.trim_stores || self.memo.evictable() >= memo_min;
+        if !derived && self.asof_memo.len() < memo_min && self.workers.iter().all(|w| w.asof_memo.len() < memo_min) {
             return;
         }
         let mut cutoff = (t - h).min(keep_from);
@@ -3828,18 +3894,23 @@ impl<'p> Kernel<'p> {
         // (what was memoised behind it since is dropped when it moves):
         // under a rows window of another calendar it moves once a bar of
         // that calendar, not once a barrier.
-        if cutoff == self.evict_cutoff && self.asof_memo.len() < self.asof_memo_next && self.workers.iter().all(|w| w.asof_memo.len() < w.asof_memo_next) {
+        if (!derived || cutoff == self.evict_cutoff) && self.asof_memo.len() < self.asof_memo_next && self.workers.iter().all(|w| w.asof_memo.len() < w.asof_memo_next) {
             self.stats.evict_secs += started.elapsed().as_secs_f64();
             return;
         }
-        let entity_pos: Vec<Option<usize>> = self.rels.iter().map(|r| if r.stored { None } else { r.entity_positions.first().copied() }).collect();
-        let chained: FxHashSet<usize> = self.recursive_rels.iter().copied().collect();
-        self.memo.evict_before(cutoff, &self.asof_read, &entity_pos, &chained);
-        self.evict_cutoff = cutoff;
-        if self.horizon_floor != i64::MAX {
-            self.horizon_floor = self.horizon_floor.max(cutoff);
+        if derived {
+            let entity_pos: Vec<Option<usize>> = self.rels.iter().map(|r| if r.stored { None } else { r.entity_positions.first().copied() }).collect();
+            let chained: FxHashSet<usize> = self.recursive_rels.iter().copied().collect();
+            self.memo.evict_before(cutoff, &self.asof_read, &entity_pos, &chained, &self.memo_pinned);
+            self.evict_cutoff = cutoff;
+            if self.horizon_floor != i64::MAX {
+                self.horizon_floor = self.horizon_floor.max(cutoff);
+            }
+            // A kept result keeps its stuck instances: a later call whose
+            // pattern meets one halts there as it did.
+            let memo = &self.memo;
+            self.memo_stuck.retain(|k, _| Memo::time_of(k) >= cutoff || memo.is_kept(k));
         }
-        self.memo_stuck.retain(|k, _| Memo::time_of(k) >= cutoff);
         // The as-of shortcuts are not bucketed: scanned only once they double.
         if self.asof_memo.len() >= self.asof_memo_next {
             self.asof_memo.retain(|(_, _, k), _| *k >= cutoff);
@@ -4142,6 +4213,13 @@ impl<'p> Kernel<'p> {
     /// Entries in the memo now (reported by `--timing`).
     pub fn memo_len(&self) -> usize {
         self.memo.len()
+    }
+
+    /// The most as-of shortcuts one table holds now, this kernel's or a
+    /// worker's: what `evict_memo` weighs against `memo_min` beside the
+    /// derived results (E-190).
+    pub fn asof_memo_len(&self) -> usize {
+        self.workers.iter().map(|w| w.asof_memo.len()).fold(self.asof_memo.len(), usize::max)
     }
 
     /// The kernel's symbol names, by symbol id (identifier order).
@@ -5982,6 +6060,7 @@ mod memo_tests {
         let entity_pos: Vec<Option<usize>> = ENTITY.iter().map(|e| Some(*e)).collect();
         let chained: FxHashSet<usize> = [0, 1].into_iter().collect();
         let keep: FxHashSet<usize> = [1].into_iter().collect();
+        let unpinned: FxHashSet<usize> = FxHashSet::default();
         let (mut whole_blocks, mut spilled, mut behind) = (0, 0, 0);
         for seed in 0..40u64 {
             let mut rng = crate::data::Rng::new(seed);
@@ -6033,7 +6112,7 @@ mod memo_tests {
                 if pick(3) > 0 {
                     cutoff = cutoff.max(t - pick(4) as i64);
                     let before = new.latest_rows.len();
-                    new.evict_before(cutoff, &keep, &entity_pos, &chained);
+                    new.evict_before(cutoff, &keep, &entity_pos, &chained, &unpinned);
                     old.evict_before_per_entity(cutoff, &keep, &entity_pos, &chained);
                     spilled += new.latest_rows.len() - before;
                     assert_eq!(new.len(), old.len());
@@ -6059,6 +6138,39 @@ mod memo_tests {
         );
     }
 
+    /// E-190: a pinned relation's results leave their buckets for `kept` as
+    /// the cutoff passes them and are read back from there, another
+    /// relation's are dropped; a result kept outside the buckets survives
+    /// any cutoff; a kept result counts in `len` and not in `evictable`, and
+    /// a clear drops it.
+    #[test]
+    fn a_pinned_relations_results_are_kept_as_the_cutoff_passes_them() {
+        let entity_pos: Vec<Option<usize>> = ENTITY.iter().map(|e| Some(*e)).collect();
+        let none = FxHashSet::default();
+        let pinned: FxHashSet<usize> = [1].into_iter().collect();
+        let key = |rel: usize, t: i64| -> MemoKey { (rel, vec![Value::Time(t)]) };
+        let mut m = Memo::default();
+        for t in 1..=4 {
+            for rel in 0..2 {
+                m.insert(key(rel, t), Arc::new(vec![row(rel, 7, t, t as f64)]));
+            }
+        }
+        m.evict_before(3, &none, &entity_pos, &none, &pinned);
+        assert!(m.get(&key(0, 1)).is_none() && m.get(&key(0, 2)).is_none(), "the other relation's old results are dropped");
+        assert_eq!(m.get(&key(1, 1)).map(|d| d[0].clone()), Some(row(1, 7, 1, 1.0)));
+        assert_eq!(m.get(&key(1, 2)).map(|d| d[0].clone()), Some(row(1, 7, 2, 2.0)));
+        assert!(m.get(&key(0, 3)).is_some() && m.get(&key(1, 4)).is_some());
+        assert_eq!((m.len(), m.evictable(), m.oldest()), (6, 4, Some(3)));
+        m.keep(key(0, 1), Arc::new(vec![row(0, 7, 1, 9.0)]));
+        m.evict_before(10, &none, &entity_pos, &none, &pinned);
+        assert_eq!(m.get(&key(0, 1)).map(|d| d[0].clone()), Some(row(0, 7, 1, 9.0)));
+        assert!(m.get(&key(0, 3)).is_none() && m.get(&key(1, 4)).is_some());
+        assert!(m.is_kept(&key(1, 3)) && !m.is_kept(&key(0, 3)));
+        assert_eq!((m.len(), m.evictable(), m.oldest()), (5, 0, None));
+        m.clear();
+        assert!(m.len() == 0 && m.get(&key(1, 1)).is_none());
+    }
+
     #[test]
     fn a_result_kept_whole_is_read_per_entity_and_gives_way_as_the_rows_did() {
         let entity_pos = vec![Some(0)];
@@ -6068,12 +6180,12 @@ mod memo_tests {
         let mut m = Memo::default();
         m.insert((0, vec![Value::Time(1)]), at(1, 0..40));
         m.insert((0, vec![Value::Time(2)]), at(2, 10..50));
-        m.evict_before(2, &none, &entity_pos, &chained);
+        m.evict_before(2, &none, &entity_pos, &chained, &none);
         // The first result is held whole: no entity was regrouped.
         assert!(m.latest_rows.is_empty() && m.latest_block[&0].t == 1);
         assert_eq!(read(&m, 0, 5), Some((1, vec![row(0, 5, 1, 1.0)])));
         assert_eq!(read(&m, 0, 45), None);
-        m.evict_before(3, &none, &entity_pos, &chained);
+        m.evict_before(3, &none, &entity_pos, &chained, &none);
         // The second takes its place: the ten names it lacks keep their
         // tuples of the first bar, the others read the second.
         assert_eq!(m.latest_rows.len(), 10);
@@ -6084,7 +6196,7 @@ mod memo_tests {
         // nothing: of two results at one bar the first stands, and a later
         // bar's tuples stand before an earlier bar's.
         m.insert((0, vec![Value::Time(1)]), Arc::new((0..60).map(|e| row(0, e, 1, 9.0)).collect()));
-        m.evict_before(3, &none, &entity_pos, &chained);
+        m.evict_before(3, &none, &entity_pos, &chained, &none);
         assert_eq!(read(&m, 0, 5), Some((1, vec![row(0, 5, 1, 1.0)])));
         assert_eq!(read(&m, 0, 15), Some((2, vec![row(0, 15, 2, 2.0)])));
         assert_eq!(read(&m, 0, 55), Some((1, vec![row(0, 55, 1, 9.0)])), "a name no result held before");

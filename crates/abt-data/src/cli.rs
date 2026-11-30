@@ -11,7 +11,7 @@
 //!                  [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake]
 //!                  [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...]
 //! abt-data ingest  [--store DIR] --adapter databento --from PATH|URL [--class future|equity] [--processing-delay S] [--roll volume|expiry]
-//!                  [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--point-values 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE]
+//!                  [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--point-values 'ROOT=V;...'] [--tick-sizes 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE]
 //!                  [--dataset D --schema ohlcv-1m --symbols A,B --stype-in parent --key-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]
 //! abt-data ingest  [--store DIR] --adapter orats --from PATH|URL [--tickers SPY,SPX] [--terms 'SPX=european:cash:am;...'] [--multiplier 100]
 //!                  [--snapshots true] [--start DATE] [--end DATE] [--token-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]
@@ -30,6 +30,10 @@
 //! `databento` reads DBN or Parquet files, or the historical API at a URL
 //! (`adapters::databento`): futures keyed by `instrument_id` and rolled into
 //! continuous series, equities joined to the store's tickers.
+//! `--point-values` gives a root's currency per point in place of its
+//! definitions' size; `--tick-sizes` gives a root's minimum price increment only
+//! where a definition states none, and a definition's own tick is kept
+//! (ERRATA E-182).
 //! `orats` reads ORATS's strikes files, or its Data API at a URL
 //! (`adapters::orats`): option contracts keyed by their OCC symbols, their
 //! underlyings joined to the store's tickers.
@@ -100,8 +104,9 @@ fn fail(m: &str) -> ! {
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  abt data serve   [--store DIR] [--socket PATH] [--config FILE] [--profile workstation|dedicated] [--clock-rate R [--clock-origin T]] [--grace 'CAL=SECONDS;...'] [--record synthetic --session S --start T --end T [--symbols A,B] [--bar 1m] [--delay MS] [--seed N] | --record databento_live --session S --symbols ES.v.0,NQ.v.0 --end T [--start T] [--session-windows 'ROOT=HH:MM-HH:MM;...'] [--dataset D] [--schema ohlcv-1m] [--processing-delay S] [--addr HOST:PORT] [--key-env VAR]]   (a live session recorded while the service serves; abt run --mode live-sim --session S reads it)\n  abt data ingest  [--store DIR] --adapter norgate --from LAKE [--lists 'NAME=LABEL;...'] [--series 'TICKER=NAME;...'] [--tickers 'QQQ=ETF;...'] [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake] [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...] [--measure]\n  abt data ingest  [--store DIR] --adapter databento --from PATH|URL [--class future|equity] [--processing-delay S] [--roll volume|expiry] [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--level bars|session] [--undefined refuse|drop] [--point-values 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE] [--dataset D --schema ohlcv-1m --symbols A,B --stype-in parent --key-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter orats --from PATH|URL [--tickers SPY,SPX] [--terms 'SPX=european:cash:am;...'] [--multiplier 100] [--snapshots true] [--start DATE] [--end DATE] [--token-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]   (the option class from ORATS strikes; the underlyings must be in the store)\n  abt data ingest  [--store DIR] --adapter bundle_v2 --from DIR --class CLASS [--base CAL] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter synthetic --class CLASS [--base CAL] [--days N] [--start DATE] [--symbols A,B,C] [--seed N] [--measure]   (--measure: every hot version's staging report as a JSON line: S2 counts, S3 bytes per structure, S4 checks, the milliseconds of S1 to S5)\n  abt data catalog [--store DIR] [--class CLASS | --sources [--config FILE]]\n  abt data resolve [--store DIR] --demand FILE|- [--config FILE] [--explain] [--dry-run] [--json]\n  abt data query   [--store DIR] 'REL [latest] [at T | over T0..T1] [for KEY,...] [where COL OP VALUE [and ...]] [r <= T]' [--view BINDING|VERSION] [--as-of-seq N] [--explain] [--ticks] [--parquet FILE]\n  abt data stats   [--store DIR] [--relation R] [--json] [--measure]   (--json: each version's record, its attributes included; a hot version's line carries its segment and append bytes, tail rows and journal records; --measure: ST-9's lines of each hot version from its files, bytes per row)
-  abt data consolidate [--store DIR] RELATION [--tails]   (ST-8.7: the journaled appends folded into base segments under the same version id; --tails: the tails too, for a store staged and then served, E-173)\n  abt data pin|unpin [--store DIR] VERSION | --binding B\n  abt data gc      [--store DIR] [--disk-budget BYTES]\n\n  --store DIR   the store (default $ABT_STORE, else ./abt-store)\n  --config FILE the source catalog (D-7.1): the sources beside the store, their offers, prices and quotas, as JSON; without it the store is the only source\n  --demand FILE a demand (D-7.2) as JSON, `-` for standard input; --dry-run plans it and buys nothing, --explain prints the plan's steps, costs and notes\n  --parquet F   write a query's answer to F as Parquet (labels and text as strings) instead of printing it; a run's outputs are kernel.<run>.<relation>\n  --ticks       a hot relation's price and quantity columns as exact decimals (Decimal128 at the finest scale, ST-10.4) instead of their f64 views
+        "usage:\n  abt data serve   [--store DIR] [--socket PATH] [--config FILE] [--profile workstation|dedicated] [--clock-rate R [--clock-origin T]] [--grace 'CAL=SECONDS;...'] [--record synthetic --session S --start T --end T [--symbols A,B] [--bar 1m] [--delay MS] [--seed N] | --record databento_live --session S --symbols ES.v.0,NQ.v.0 --end T [--start T] [--session-windows 'ROOT=HH:MM-HH:MM;...'] [--dataset D] [--schema ohlcv-1m] [--processing-delay S] [--addr HOST:PORT] [--key-env VAR]]   (a live session recorded while the service serves; abt run --mode live-sim --session S reads it)\n  abt data ingest  [--store DIR] --adapter norgate --from LAKE [--lists 'NAME=LABEL;...'] [--series 'TICKER=NAME;...'] [--tickers 'QQQ=ETF;...'] [--start DATE] [--end DATE] [--universe-start DATE] [--universe-end DATE] [--member-to first_out|last_day] [--values rounded|lake] [--limit N] [--scheme S] [--exceptions FILE] [--source NAME] [--report FILE] [--attributes K=V,...] [--measure]\n  abt data ingest  [--store DIR] --adapter databento --from PATH|URL [--class future|equity] [--processing-delay S] [--roll volume|expiry] [--session-gap MIN] [--session-break HH:MM] [--session-windows 'ROOT=HH:MM-HH:MM[,HH:MM-HH:MM@DATE];...'] [--level bars|session] [--undefined refuse|drop] [--point-values 'ROOT=V;...'] [--tick-sizes 'ROOT=V;...'] [--settlement 'ROOT=cash;...'] [--commission C] [--start DATE] [--end DATE] [--dataset D --schema ohlcv-1m --symbols A,B --stype-in parent --key-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter orats --from PATH|URL [--tickers SPY,SPX] [--terms 'SPX=european:cash:am;...'] [--multiplier 100] [--snapshots true] [--start DATE] [--end DATE] [--token-env VAR] [--source NAME] [--report FILE] [--attributes K=V,...]   (the option class from ORATS strikes; the underlyings must be in the store)\n  abt data ingest  [--store DIR] --adapter bundle_v2 --from DIR --class CLASS [--base CAL] [--attributes K=V,...]\n  abt data ingest  [--store DIR] --adapter synthetic --class CLASS [--base CAL] [--days N] [--start DATE] [--symbols A,B,C] [--seed N] [--measure]   (--measure: every hot version's staging report as a JSON line: S2 counts, S3 bytes per structure, S4 checks, the milliseconds of S1 to S5)\n  abt data catalog [--store DIR] [--class CLASS | --sources [--config FILE]]\n  abt data resolve [--store DIR] --demand FILE|- [--config FILE] [--explain] [--dry-run] [--json]\n  abt data query   [--store DIR] 'REL [latest] [at T | over T0..T1] [for KEY,...] [where COL OP VALUE [and ...]] [r <= T]' [--view BINDING|VERSION] [--as-of-seq N] [--explain] [--ticks] [--parquet FILE]\n  abt data stats   [--store DIR] [--relation R] [--json] [--measure]   (--json: each version's record, its attributes included; a hot version's line carries its segment and append bytes, tail rows and journal records; --measure: ST-9's lines of each hot version from its files, bytes per row)
+  abt data consolidate [--store DIR] RELATION [--tails]   (ST-8.7: the journaled appends folded into base segments under the same version id; --tails: the tails too, for a store staged and then served, E-173)\n  abt data pin|unpin [--store DIR] VERSION | --binding B\n  abt data gc      [--store DIR] [--disk-budget BYTES]\n\n  --store DIR   the store (default $ABT_STORE, else ./abt-store)\n  --config FILE the source catalog (D-7.1): the sources beside the store, their offers, prices and quotas, as JSON; without it the store is the only source\n  --demand FILE a demand (D-7.2) as JSON, `-` for standard input; --dry-run plans it and buys nothing, --explain prints the plan's steps, costs and notes\n  --parquet F   write a query's answer to F as Parquet (labels and text as strings) instead of printing it; a run's outputs are kernel.<run>.<relation>\n  --ticks       (query) a hot relation's price and quantity columns as exact decimals (Decimal128 at the finest scale, ST-10.4) instead of their f64 views\n  --tick-sizes 'ROOT=V;...'   (ingest --adapter databento) a root's minimum price increment where a contract's definition states none (E-182): the tick of its sessions' days and the contract's in future_spec; a definition's own tick is kept, where --point-values replaces the definitions' size; --report FILE counts each root's sessions by where their day's tick came from
+
   --profile P   the memory profile (ST-9.2): workstation (the default: two kernels at a time) or dedicated (four); the served store is prefaulted and locked best effort, the shortfall reported by stats"
     );
     exit(1)
@@ -556,10 +561,26 @@ fn time(s: &str) -> Result<i64, String> {
     Time::parse_iso(s.trim()).map(|t| t.0).ok_or_else(|| format!("`{}` is not a time (YYYY-MM-DD[THH:MM[:SS]])", s))
 }
 
-/// An instrument key (a vendor key the registry holds) as its id.
+/// An instrument key (a vendor key the registry holds) as its id. A key
+/// several instruments share is the lowest id's, as a run names it; the
+/// others are addressed by the names a run gives them (ERRATA E-188):
+/// `KEY@VENDOR`, that vendor's key, and `KEY#ID` (with any `#` after it).
 fn key_id(store: &Store, key: &str) -> Result<u64, String> {
     let ins = crate::adapter::instruments(store).map_err(|e| e.to_string())?;
-    ins.iter().find(|i| i.key == key).map(|i| i.id).ok_or_else(|| format!("`{}` is no instrument key of the store", key))
+    if let Some(i) = ins.iter().find(|i| i.key == key) {
+        return Ok(i.id);
+    }
+    if let Some((k, vendor)) = key.rsplit_once('@') {
+        if let Some(&id) = crate::adapter::known_ids(store, vendor).map_err(|e| e.to_string())?.get(k) {
+            return Ok(id);
+        }
+    }
+    if let Some((k, id)) = key.trim_end_matches('#').rsplit_once('#') {
+        if let Some(i) = id.parse::<u64>().ok().and_then(|id| ins.iter().find(|i| i.id == id && i.key == k)) {
+            return Ok(i.id);
+        }
+    }
+    Err(format!("`{}` is no instrument key of the store", key))
 }
 
 /// The text form of a query (D-4.5): a relation, then clauses.
@@ -952,6 +973,11 @@ fn vendor_ingest(a: &Args, adapter: &str) {
             (got, "norgate", serde_json::to_value(&r).unwrap_or_default())
         }
         "databento" => {
+            // `--ticks` is `query`'s flag (E-88); given here it would be
+            // taken and read by nothing (E-182).
+            if a.opts.contains_key("ticks") {
+                fail("--ticks is a flag of `query`; an ingest states a root's tick size with --tick-sizes 'ROOT=V;...'");
+            }
             let mut settings = BTreeMap::new();
             let key = if from.starts_with("http://") || from.starts_with("https://") { "api" } else { "files" };
             settings.insert(key.to_string(), from);
@@ -965,6 +991,7 @@ fn vendor_ingest(a: &Args, adapter: &str) {
                 ("level", "level"),
                 ("undefined", "undefined"),
                 ("point-values", "point_values"),
+                ("tick-sizes", "tick_sizes"),
                 ("settlement", "settlement"),
                 ("commission", "commission"),
                 ("start", "from"),
@@ -997,6 +1024,16 @@ fn vendor_ingest(a: &Args, adapter: &str) {
             );
             for (why, n) in r.dropped.iter().filter(|(_, n)| **n > 0) {
                 eprintln!("note: {} rows left out: {}", n, why.replace('_', " "));
+            }
+            // What `--tick-sizes` did to each root it names and the read holds
+            // (E-182); the report carries the two counts for every root.
+            for (root, tick) in &d.options().tick_sizes {
+                if let Some(x) = r.roots.get(root) {
+                    eprintln!(
+                        "note: {}: {} sessions take the tick --tick-sizes states ({}), {} the definition's",
+                        root, x.ticks_stated, tick, x.ticks_from_definition
+                    );
+                }
             }
             (got, "databento", serde_json::to_value(&r).unwrap_or_default())
         }
@@ -1055,4 +1092,37 @@ fn sources(a: &Args) -> crate::resolver::Sources {
         eprintln!("note: {}: no adapter {}; it is planned, not bought from", path, m);
     }
     crate::resolver::Sources { catalog, adapters }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_id;
+    use crate::adapter::{ingest_keyed, Security};
+    use crate::Store;
+    use std::collections::BTreeMap;
+
+    /// ERRATA E-188: a key two sources share addresses the instrument
+    /// registered first, as a run names it, and the names a run gives the
+    /// other (`KEY@VENDOR`, `KEY#ID`) address that one.
+    #[test]
+    fn a_shared_key_is_the_first_instruments_and_a_runs_names_of_the_other_address_it() {
+        let mut store = Store::temporary(&format!("cli-keys-{}", std::process::id())).unwrap();
+        let attributes = BTreeMap::from([("reviewed".to_string(), "complete".to_string()), ("calendar".to_string(), "1d".to_string())]);
+        let security = |ticker: &str| Security {
+            key: "127575".into(),
+            ticker: ticker.into(),
+            from: 0,
+            to: None,
+        };
+        let exc = ingest_keyed(&mut store, "norgate", &[security("EXC")], &[], &[], "norgate", &attributes).unwrap().ids["127575"];
+        let cnh = ingest_keyed(&mut store, "databento", &[security("CNHZ8")], &[], &[], "databento", &attributes).unwrap().ids["127575"];
+        assert!(exc < cnh, "two instruments, EXC's id first: {} {}", exc, cnh);
+        assert_eq!(key_id(&store, "127575"), Ok(exc));
+        assert_eq!(key_id(&store, "127575@databento"), Ok(cnh));
+        assert_eq!(key_id(&store, "127575@norgate"), Ok(exc));
+        assert_eq!(key_id(&store, &format!("127575#{}", cnh)), Ok(cnh));
+        assert_eq!(key_id(&store, &format!("127575#{}##", cnh)), Ok(cnh));
+        assert!(key_id(&store, "127575@orats").is_err());
+        assert!(key_id(&store, &format!("555#{}", cnh)).is_err());
+    }
 }
