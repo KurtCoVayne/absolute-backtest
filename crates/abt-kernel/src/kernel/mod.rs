@@ -2745,7 +2745,8 @@ pub struct Kernel<'p> {
     pub(crate) quote_cols: Option<crate::sim::option::QuoteCols>,
     /// Some instrument is an option: marks and volumes are its quote's.
     pub(crate) has_options: bool,
-    /// What each equity literal of the program (a ticker) resolved to.
+    /// What each equity literal of the program (a ticker; in an
+    /// observation's `where`, an id or a ticker, E-191) resolved to.
     pub(crate) literal_equities: HashMap<String, Sym>,
     /// Contract terms by kernel symbol (futures); a symbol absent is a share.
     pub(crate) contracts: FxHashMap<Sym, Contract>,
@@ -2967,7 +2968,44 @@ impl<'p> Kernel<'p> {
         if let Some(m) = unresolved.first() {
             return Err(RunError::Config(m.clone()));
         }
+        // An observation's `where A = "…"` (ERRATA E-191): an id of the
+        // binding names that instrument, as `lit_value` always read it; any
+        // other string is a ticker and names the security carrying it at the
+        // bundle date, resolved once here as a rule's literal is. One that
+        // names neither leaves the ledger without a row (`outputs::
+        // where_pattern`, which does not intern it), and the run says so:
+        // an observation decides nothing (V-8.4), so it warns where a rule's
+        // literal refuses. Once per relation as written and literal: `observe
+        // R` of a relation declared on several calendars observes each
+        // instance `R@cal` with the same `where` (E-57).
+        let mut unknown_observed: Vec<(String, String, String)> = Vec::new();
+        for o in &prog.observes {
+            let written = o.rel.split_once('@').map_or(o.rel.as_str(), |(r, _)| r);
+            for (v, l) in &o.wheres {
+                let Lit::Entity(s) = l else { continue };
+                if literal_equities.contains_key(s) {
+                    continue;
+                }
+                let sym = dataset
+                    .symbols
+                    .get(s)
+                    .or_else(|| if dataset.securities.is_empty() { None } else { dataset.resolve_ticker(s, as_of).ok() });
+                match sym {
+                    Some(sym) => {
+                        literal_equities.insert(s.clone(), sym);
+                    }
+                    None if unknown_observed.iter().any(|(r, _, u)| r == written && u == s) => {}
+                    None => unknown_observed.push((written.to_string(), v.clone(), s.clone())),
+                }
+            }
+        }
         let mut run_warnings: Vec<RunWarning> = dataset.warnings.clone();
+        for (rel, v, s) in &unknown_observed {
+            run_warnings.push(RunWarning {
+                bias: "observation".into(),
+                message: format!("`observe {} where {} = \"{}\"`: {}", rel, v, s, unobserved_why(dataset, v, s, as_of)),
+            });
+        }
         if !unknown_labels.is_empty() {
             unknown_labels.sort();
             unknown_labels.dedup();
@@ -4813,14 +4851,45 @@ fn price_column(sig: &Signature) -> Option<usize> {
         .position(|a| a.mode == Mode::Out && matches!(&a.ty, Ty::Quantity(d) if d.c2 == 2 && d.s2 == -2 && d.t2 == 0))
 }
 
+/// Why an observation's `where V = "S"` names no instrument (ERRATA E-191):
+/// no id of the binding and, with a security table, no security carrying
+/// the ticker at the bundle date `as_of`. A ticker whose carriers all gave
+/// it up before that date (a name delisted, a ticker changed) names them,
+/// the latest first, and the ways to observe it: by its id, or with the
+/// bundle date moved, which moves every ticker literal of the run.
+fn unobserved_why(dataset: &bind::Bound, v: &str, s: &str, as_of: Option<i64>) -> String {
+    if dataset.securities.is_empty() {
+        return format!("`{}` is no instrument of the binding, so its ledger holds no row", s);
+    }
+    let mut carried: Vec<(&str, i64)> = dataset.securities.iter().filter(|c| c.ticker == s).filter_map(|c| Some((dataset.symbols.name(c.id), c.to?))).collect();
+    if carried.is_empty() {
+        return format!("`{}` is no id of the binding and no ticker of the bundle, so its ledger holds no row", s);
+    }
+    carried.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+    carried.dedup();
+    let mut by: Vec<String> = carried.iter().take(3).map(|(id, to)| format!("{} before {}", id, time::format_timestamp(*to))).collect();
+    if carried.len() > 3 {
+        by.push(format!("and {} more", carried.len() - 3));
+    }
+    format!(
+        "`{}` is no id of the binding, and no security carries that ticker at the bundle date {} (it was carried by {}), so its ledger holds no row: observe it by its id (`where {} = \"{}\"`), or run with `--as-of` a date it was carried (which moves every ticker literal of the run)",
+        s,
+        time::format_timestamp(as_of.unwrap_or(0)),
+        by.join(", "),
+        v,
+        carried[0].0
+    )
+}
+
 pub(crate) fn lit_value(l: &Lit, symbols: &mut Symbols, labels: &mut Symbols, equities: &HashMap<String, Sym>) -> Value {
     match l {
         Lit::Int(i) => Value::Count(*i),
         Lit::Float(x) | Lit::Quantity(x, _) | Lit::Money(x, _) | Lit::Price(x, _) => Value::Num(*x),
         Lit::Duration(d) => Value::Dur(Box::new(*d)),
         Lit::Time(t) => Value::Time(*t),
-        // A ticker literal is what `Kernel::new` resolved it to; one it did
-        // not see (an unchecked program) reads as its own id.
+        // A ticker literal is what `Kernel::build` resolved it to (a rule's,
+        // a parameter's, an observation's, E-191); one it did not see (an
+        // unchecked program, a query's) reads as its own id.
         Lit::Str(s) | Lit::Entity(s) => Value::Equity(equities.get(s).copied().unwrap_or_else(|| symbols.intern(s))),
         Lit::Label(s) => Value::Label(labels.intern(s)),
     }

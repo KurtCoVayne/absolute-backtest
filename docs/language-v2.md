@@ -891,6 +891,10 @@ exactly as a replay would, which is Corollary F-7.3 made inspectable.
 block, `observe R [where ...] [trace relations | instances]`, adds to the
 goals of every bar t the atoms R(·, t, ·), restricted by `where` to bound
 identity arguments, so that the demand of Definition 5.3 becomes D_t ∪ O_t.
+A `where` literal of an instrument argument names the instrument of that
+id, or else the security carrying that ticker at the bundle date, as a
+rule's literal does; one that names neither is warned at the run's start,
+and its ledger has no row (ERRATA E-191).
 
 **Proposition 8.4 [N] (observation changes nothing that is decided).** For
 every program, catalog and set of observations O, the decide tuples of the
