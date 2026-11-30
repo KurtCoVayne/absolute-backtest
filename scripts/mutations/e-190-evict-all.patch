@@ -1,0 +1,37 @@
+# proposition: E-190 (a run keeping its whole history, its memo evicted, derives each result at most twice)
+# mutation: the eviction of before: the derived results evicted whenever the memo or the as-of shortcuts pass the threshold, no relation pinned, nothing derived behind the cutoff kept
+# test: cargo test -p abt-tests --test memo an_untrimmed_run_evicting_its_memo
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -203,7 +203,7 @@
+         for (t, bucket) in old {
+             self.len -= bucket.len();
+             for (k, d) in bucket {
+-                if pinned.contains(&k.0) {
++                if pinned.contains(&k.0) && false {
+                     self.kept.entry(k).or_insert(d);
+                     continue;
+                 }
+@@ -3868,7 +3868,7 @@
+         // and bar walked since E-132) drop shortcuts only, and the derived
+         // results are evicted only when they are past it themselves.
+         let memo_min = self.memo_min;
+-        let derived = self.cfg.trim_stores || self.memo.evictable() >= memo_min;
++        let derived = self.cfg.trim_stores || self.memo.evictable() >= memo_min || self.asof_memo.len() >= memo_min || self.workers.iter().any(|w| w.asof_memo.len() >= memo_min);
+         if !derived && self.asof_memo.len() < memo_min && self.workers.iter().all(|w| w.asof_memo.len() < memo_min) {
+             return;
+         }
+diff --git a/crates/abt-kernel/src/kernel/parallel.rs b/crates/abt-kernel/src/kernel/parallel.rs
+--- a/crates/abt-kernel/src/kernel/parallel.rs
++++ b/crates/abt-kernel/src/kernel/parallel.rs
+@@ -74,7 +74,7 @@
+     /// nothing so: it reads behind its horizon from the latest tuples kept
+     /// (E-126).
+     pub(crate) fn keeps_behind(&self, key: &MemoKey) -> bool {
+-        !self.cfg.trim_stores && Memo::time_of(key) < self.evict_cutoff
++        !self.cfg.trim_stores && Memo::time_of(key) < self.evict_cutoff && false
+     }
+ 
+     /// A stored relation's block at a key: the main kernel's lookup sorts a
