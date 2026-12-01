@@ -11,7 +11,7 @@
 #   5. checks it against the bucket (check.py) and that the old copy is untouched,
 #   6. points ndlake-current at it, and removes its own copies older than the one it linked from (two are kept:
 #      a reader that started before the switch keeps its files for a day).
-# It never changes or removes a lake it did not make (ndlake, ndlake-20261027).
+# It never changes or removes a lake it did not make (ndlake, the pipeline's own).
 # Safe to repeat: one run at a time (flock), a lake that failed its check is not fetched again until the bucket changes.
 #
 # --exact-timestamps is load-bearing. Without it `aws s3 sync` skips a file of the same size unless the local one is
@@ -23,7 +23,7 @@ BUCKET=ndlake-094828274452
 B=s3://$BUCKET
 V=/srv/absolute/data/vendor
 CUR=$V/ndlake-current
-SEED=$V/ndlake-20261027            # what the first run links from, before ndlake-current exists
+SEED=$V/ndlake                     # what a first run links from, when ndlake-current does not exist: the pipeline's own lake
 HERE=/srv/absolute/m8/ndlake-fetch
 PY=/srv/absolute/venv/bin/python   # has pyarrow; used read only
 FLOOR_GB=10                        # free space that must remain after the download

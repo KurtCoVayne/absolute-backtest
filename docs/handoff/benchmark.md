@@ -262,7 +262,7 @@ Three files in `C:\ndlake-builder\` change one run: `keep-on` (do not shut down)
 Four things to know:
 
 - **`aws s3 sync` needs `--exact-timestamps` here.** Without it a file of the same size is skipped unless the local one is newer, and the manifest is 3,521 bytes every day: the first fetch of Dec 1 kept the manifest of Oct 27 beside the bars of Dec 1, and the check refused it.
-- **The bucket holds 94 objects no manifest names:** `curated/bars_by_date/year=1896` to `year=1989`, of Aug 6, the layout before the `archive` partition. The engine's adapter reads every file under `bars_by_date`, so a lake that carries them holds the bars before 1990 twice. The fetch leaves them out; the lakes copied by hand before (`ndlake`, `ndlake-20261027`) carry them, which changes nothing for a store staged from 1990. The box's role cannot delete in the bucket: removing them is the owner's.
+- **The bucket holds 94 objects no manifest names:** `curated/bars_by_date/year=1896` to `year=1989`, of Aug 6, the layout before the `archive` partition. The engine's adapter reads every file under `bars_by_date`, so a lake that carries them holds the bars before 1990 twice. The fetch leaves them out; the pipeline's own lake, copied by hand in October (`ndlake`), carries them, which changes nothing for a store staged from 1990. The box's role cannot delete in the bucket: removing them is the owner's.
 - **The watermark's own day is not a US session.** At 11:00 UTC only Australia has closed (1,982 rows of Dec 1 in the build of Dec 1; the last whole US session is Nov 30). A US run ends at the watermark, exclusive.
 - **A thin day is not a broken day.** The fetch's first check refused a lake whose newest sessions had under 60% of the median's rows, and Thanksgiving has 7,969 against 24,508 (Canada, Australia and the futures trade). Whether a day is whole is the builder's gate `trading_day_gaps`, per market; the fetch now reports the rows of the last 15 sessions and judges none.
 
@@ -397,6 +397,16 @@ LISTS='Russell 1000=SP500;Russell Mid Cap=SP400;Russell 2000=SP600' END=2026-10-
 The book's rules are unchanged (its large-cap leg reads the Russell 1000, its mid-cap leg the Russell Mid Cap, a subset of the 1000, its small-cap leg the Russell 2000), so the run measures the engine at that width and is no book of the firm's. There is no canon for it.
 
 Measured on Nov 26 at `3c10fc5` on `m8-bench2` (4 CPUs, 15 GB), the store staged in 19 spans of two years: 12,373 assets from 1990 to 2026-10-26, a 3.7 GB store staged in 46 minutes, and **the run in 164.8 s**, under the owner's bound of 3 minutes. 5,115 decisions; the run's process at 2.57 GB and the data service at 8.54 GB, ready after 18.0 s; 129,628,985 rows trimmed. The stream is 135.2 s of it (decide 63.6, fill 23.0, insert 20.0, decode 7.3, trim 6.8, `inv` 5.6), the checks 25.0 s and the pushed aggregates 17.6 s. Its weekly returns (`d75e475ba90a…`) correlate 0.752 with the S&P 1500 canon, which is no reference for it.
+
+Measured again on Dec 1 at `9c9271c` on the pipeline machine (8 CPUs, 62 GB), on the lake of Dec 1 with the book's `$SPXTR`:
+
+```
+L=$(readlink -f /srv/absolute/data/vendor/ndlake-current)
+MW14_SPXTR=book SPANS="1990-01-01:1991-12-31 1992-01-01:1993-12-31 ... 2026-01-01:2026-12-31" \
+LISTS='Russell 1000=SP500;Russell Mid Cap=SP400;Russell 2000=SP600' /srv/absolute/m8/mw14-run.sh r3k-dec01 $L 2026-12-01
+```
+
+12,405 assets from 1990 to 2026-11-30, a 3.7 GB store staged in 64 minutes beside an agent's run (the same 19 spans), and **the run in 170.6 s** with no team request open: 5,165 decisions, the run's process at 2.56 GB and the data service at 8.66 GB, ready after 0.5 s (the store is whole in its base segments, E-173); 129,974,554 rows trimmed. Its weekly returns (`6e20d0b5506d…`) correlate 0.752 with the S&P 1500 canon, as on Nov 26. The two measurements are of different machines and builds (164.8 s on Graviton4 at `3c10fc5`), so they do not say which is the faster; both are under the owner's bound of 3 minutes.
 
 ## Traps met on Nov 6
 

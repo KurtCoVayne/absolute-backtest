@@ -978,6 +978,15 @@ last week is one day long. The vendor also restated `$SPXTR` on 76 of
 9,717 days (by up to 0.66%); both runs read the book's file there, and
 MW14 on the lake's own series is not measured.
 
+*MW14 on the real Russell 3000, on the daily lake (Dec 1).* The same
+cell as on Nov 26, at `9c9271c` on the pipeline machine (8 CPUs, 62 GB)
+with no team request open: 12,405 assets from 1990 to 2026-11-30, and
+the run takes **170.6 s**, inside the owner's bound of 3 minutes: 5,165
+decisions, the run's process at 2.56 GB, the data service at 8.66 GB
+and ready after 0.5 s. The store is 3.7 GB, staged in 19 spans in 64
+minutes beside an agent's run. The 164.8 s of Nov 26 were another
+machine's and another build's.
+
 *R8L on each root's primary session (Nov 26; E-176, E-177).* The
 Databento adapter takes a root's session windows (E-176) and
 `scripts/r8l-store.sh` stages the 26 roots with the book's: 33.2
@@ -1141,6 +1150,26 @@ tool calls, nothing killed. Its agent read the fill ledger as it is (a
 session) and reconciled two trades by hand against the store's bars
 before going on. Its notes name `plan_check` and the forward plan
 again. The runner's recorded spend stands at $76.68.
+
+A seventh run on Dec 1, the equity post alone, on a store staged by the
+installed build (`f733e45`) from the daily lake (the pipeline's
+`norgate` recipe with the five S&P lists and its ETFs: 12,271 assets
+from 1990, 2.3 GB, 17 minutes of ingests), behind a data service of its
+own with 12 GB ($0.37, 3,116 s, 23 tool calls). It is the first equity
+post to run its whole plan through the pipeline's runner: the
+translation check passed, and the base run and nine sensitivity runs
+over the whole history were made beside a staging, the service at
+10.2 GB at most and nothing killed. Every one of the ten runs halted at
+the mandatory ruin rule in August 1990 (the base at -$301,818: the
+proxy the agent wrote caps each name and not the book), so the agent
+reported `no_decisions` and submitted nothing: a verdict on the proxy,
+not a failure of the store or of the engine. A first attempt that hour
+failed in a minute for a reason of the session's own ($0.17): the
+runner had been started with a raised out-of-memory score, which
+`abt-slot`'s `choom` cannot lower without privilege, so every engine
+call refused to start. The slot's data map still tells an agent that
+equities end on 2026-10-14, since the pipeline's own stores read the
+lake of October. The runner's recorded spend stands at $82.11.
 
 ### The panel
 
