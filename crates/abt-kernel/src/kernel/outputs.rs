@@ -799,12 +799,7 @@ fn observe_from(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, from:
         if !info.inputs.is_empty() {
             continue;
         }
-        let mut pattern: Vec<Option<Value>> = vec![None; sig.args.len()];
-        for (v, lit) in &o.wheres {
-            if let Some(j) = sig.args.iter().position(|a| a.name == *v) {
-                pattern[j] = Some(super::lit_value(lit, &mut k.symbols, &mut k.labels, &k.literal_equities));
-            }
-        }
+        let Some(mut pattern) = where_pattern(k, sig, &o.wheres) else { continue };
         let bars: Vec<i64> = if sig.cal == prog.decision_cal { vec![t] } else { k.bars_between(&sig.cal, prev, t) };
         for b in bars {
             if masked(b) || b < from {
@@ -817,6 +812,26 @@ fn observe_from(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, from:
         }
     }
     Ok(())
+}
+
+/// An observation's `where` bindings over R's arguments, or `None` when a
+/// literal names nothing the kernel holds: an instrument `Kernel::build`
+/// did not resolve that is no id of the binding (it warned), a label no
+/// tuple carries. The observation has no row then (ERRATA E-191). Such a
+/// literal is not interned, as `lit_value` would: a run resumed from a
+/// checkpoint is refused when its symbols differ from the checkpoint's,
+/// and the build of the resumed run never held it.
+fn where_pattern(k: &mut Kernel, sig: &crate::ir::Signature, wheres: &[(String, crate::Lit)]) -> Option<Vec<Option<Value>>> {
+    let mut pattern: Vec<Option<Value>> = vec![None; sig.args.len()];
+    for (v, lit) in wheres {
+        let Some(j) = sig.args.iter().position(|a| a.name == *v) else { continue };
+        pattern[j] = Some(match lit {
+            crate::Lit::Str(s) | crate::Lit::Entity(s) => Value::Equity(k.literal_equities.get(s).copied().or_else(|| k.symbols.get(s))?),
+            crate::Lit::Label(s) => Value::Label(k.labels.get(s)?),
+            other => super::lit_value(other, &mut k.symbols, &mut k.labels, &k.literal_equities),
+        });
+    }
+    Some(pattern)
 }
 
 /// What an observed relation holds at a bar: its tuples, and each instance
@@ -909,17 +924,13 @@ fn ledger(
         return Ok(Err("not a relation the kernel holds".into()));
     };
     let info = k.rels[rel].clone();
-    let width = sig.args.len();
     let mut rows: Vec<LedgerRow> = Vec::new();
     if !info.inputs.is_empty() {
         return Ok(Err("the relation takes inputs; its extension is not enumerable".into()));
     }
-    let mut pattern: Vec<Option<Value>> = vec![None; width];
-    for (v, lit) in wheres {
-        if let Some(i) = sig.args.iter().position(|a| a.name == *v) {
-            pattern[i] = Some(super::lit_value(lit, &mut k.symbols, &mut k.labels, &k.literal_equities));
-        }
-    }
+    let Some(mut pattern) = where_pattern(k, sig, wheres) else {
+        return Ok(Ok(ledger_table(run, name, sig, k, ids, rows)?));
+    };
     // A block hold-out's bars are left out (Q-2.3).
     let mask = k.cfg.embargo_mask.clone();
     let bars: Vec<i64> = k

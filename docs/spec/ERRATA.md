@@ -3830,6 +3830,111 @@ batch driver agree on every corpus program. Each bless since:
   did before E-141. `Kernel::keep_read_after` keeps the listing alone, so
   that no ledger changes from what it was before E-141; the companions,
   the tickers and the classification belong to this fix.
+- **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
+  E-117, E-190; an observation's `where A = "TICKER"` named no
+  instrument).** `Kernel::build` resolves the equity literals of the
+  rules, the parameters and their overrides, and a chain's underlying,
+  through the security table: a ticker names the security carrying it at
+  the bundle date (`--as-of`, else the data's last bar; when none does
+  yet, the first to carry it after, E-117). An observation's `where`
+  literals were not among them, and `lit_value` reads a literal the build
+  did not resolve as its own id. On a store whose ids are not the
+  tickers, `observe R where A = "AAPL"` therefore bound `A` to no
+  instrument and wrote a ledger with no row and no warning, on every
+  build: found by E-190's review on the pipeline machine (Nov 29, the
+  real S&P 500 store), where `pvdecouple_moo`'s five ledgers (`where A =
+  "AAPL"`) held no row. By the same reading (from the code, not run),
+  R8L's `observe m_median where A = "ES"` has no row on a vendor store,
+  whose root is the series `ES.v.0` carrying the ticker `ES` (E-178); the
+  synthetic fixtures key the root `ES`, so the tests never met it. [D]
+  `Kernel::build` resolves an observation's literals with the others,
+  once:
+  - **An id** of the binding names that instrument, as `lit_value` read
+    it. So a program without observations, or observing by id, keeps its
+    run id, digests and rows bit for bit.
+  - **Any other string is a ticker** and names the security carrying it at
+    the bundle date, as a rule's literal does: resolved once at the build,
+    not at each observed bar. A ticker that changes hands names one
+    security for the whole ledger, the one a rule's literal of the same
+    text names, and `--as-of` moves both.
+  - The id is tried first, as `Kernel::equity` does for a command-line
+    binding (`abt table --symbol`, `for A = KEY`). A string that is one
+    instrument's id and another's ticker names the first here, where a
+    rule's literal, a ticker only, names the second. A string that is
+    also a rule's or a parameter's literal keeps that literal's
+    resolution, as `lit_value` read it before.
+  - **A string that is neither** leaves the ledger without a row, and the
+    run warns under the bias `observation`, once per relation as written
+    and literal (`observe R` of a relation on several calendars observes
+    each instance `R@cal`, E-57), naming the observation and the literal.
+    A rule's such literal refuses the run (`RunError::Config`); an
+    observation decides nothing (V-8.4), so its literal does not.
+  - **A name delisted or renamed before the bundle date** is such a
+    string when observed by its ticker, as in a rule: on the S&P 500
+    store over 1990 to 2026, every constituent that left before the
+    bundle date and whose ticker no security took after it (one that
+    did names that security), by the reading of the code, not run.
+    The warning then names the securities that carried the
+    ticker and the date each gave it up, the latest first, and the two
+    ways to observe it: by its id (`where A = "E4"`), or with `--as-of` a
+    date it was carried, which moves every ticker literal of the run.
+  - **Not interned.** `lit_value` interns a literal the build did not
+    resolve. At the barriers of a run whose stores are trimmed (E-126),
+    an observation's such literal (an instrument, or a label the data
+    never carries) entered the kernel's symbols at the first barrier,
+    and a run resumed from any later checkpoint was refused as "taken
+    over another dataset (its symbols differ)": the review of Nov 29 met
+    it for `where A = "ZZZ"` and, before this change, for `where A =
+    "AAA"` on a store with a security table, which is `pvdecouple_moo`'s
+    case when trimmed and checkpointed. The barriers and the ledger after
+    the run now read the `where` without interning
+    (`outputs::where_pattern`): a literal that names nothing the kernel
+    holds leaves the observation without a row.
+  - **Not here.** A one-atom `?` answered over a held or a live run's
+    state by the kernel service (`answer_held`, `answer_live`:
+    `Prepared::direct`, then `lit_value` in `ask_direct`) still reads an
+    instrument literal as an id, unless the program holds the same
+    literal: `? priced("AAA", T, P)` answers no row where `? priced("E1",
+    T, P)` answers E1's, and E1's when the program observes `"AAA"`.
+    `abt query` and a `?` of more atoms hold the body as a rule of a run
+    (`query::prepare`), whose literals are a rule's: a ticker resolves,
+    and one no instrument carries refuses. An observation's label literal
+    (`where S = "tech"`) that the data never carries is not warned as a
+    rule's is (`vocabulary`). And two observations of one relation write
+    one table, `kernel.<run>.ledger.R`: the last replaces the others
+    (`outputs::write` replaces a ledger), so `observe priced where A =
+    "AAA"` beside `observe priced where A = "BBBX"` stores BBBX's rows
+    alone while `post.ledgers` counts two. Before this change such
+    ledgers had no row on a ticker store; V-8.3's O_t is a union, so the
+    fix is one ledger per relation holding every observation's rows, and
+    it changes the rows of a program observing one relation twice by id:
+    it is left for an erratum of its own.
+  `abt-tests/tests/outputs.rs::an_observations_ticker_names_the_instrument_its_id_names`
+  (the ledgers of `where A = "AAA"` and `where A = "E1"` are one ledger,
+  E1's rows of the whole relation's, and so for `BBBX`, the ticker E2
+  takes in mid-run), `::an_observations_reused_ticker_names_the_security_carrying_it_at_the_bundle_date`
+  (BBB is E3 at the last bar and E2 as of the third day, for the book's
+  purchase and for the ledger alike),
+  `::an_observations_ticker_no_instrument_carries_is_warned_and_its_ledger_has_no_row`
+  (with a security table and without one); each book observes a literal
+  its parameters do not hold.
+  `::an_observations_ticker_given_up_before_the_bundle_date_is_warned_with_its_carrier`
+  (DDD, delisted at four fifths of the sample, and BBB, given up for
+  BBBX: no row and the carrier named; as of the day before, the id's
+  ledger),
+  `::an_observations_id_names_its_instrument_before_anothers_ticker_unless_a_parameter_holds_it`
+  (E2 carries the ticker `E1`: `where A = "E1"` is E1, and E2 when the
+  book's parameter is `"E1"`),
+  `::a_trimmed_run_observing_a_ticker_or_a_name_nothing_carries_resumes_from_each_of_its_checkpoints`
+  (`AAA` and `ZZZ`, as an instrument and as a label: every monthly
+  checkpoint resumes to the same final cash, and `ZZZ` is warned for
+  each of the two relations observing it). Falsified:
+  `scripts/mutations/e-191-observed-literal-as-id.patch` (the literal
+  read as an id again, with the warning kept): every test above but the
+  order's fails. Checked by hand and reverted, Nov 29: the literal
+  interned again at the barriers fails the resume test (checkpoint 0
+  refused), the ticker tried before the id fails the order's, and the
+  warning kept once per literal fails the resume test's count.
 - **E-144 (Proposition V-3.4, Definition V-3.5, V-7; a library rule's
   bar at a time other than its own).** V-3.4 gives every body atom
   outside a bucket aggregate the head's calendar, and V-7 makes a library
