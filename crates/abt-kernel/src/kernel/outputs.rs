@@ -681,6 +681,12 @@ fn summaries(run: &str, prog: &Program, bound: &Bound, cfg: &ExecConfig, result:
         if let Some(note) = &result.periods.note {
             rows.push(("period_note".into(), serde_json::json!(note).to_string(), None));
         }
+        // A run made again with its whole history after the run asked to
+        // keep only its window halted on what was behind it (`abt run`,
+        // ERRATA E-184): the halt's words.
+        if let Some(why) = &result.made_whole {
+            rows.push(("made_whole".into(), serde_json::json!(why).to_string(), None));
+        }
         for (i, w) in result.warnings.iter().enumerate() {
             rows.push((format!("warning.{}", i), serde_json::json!(w.message).to_string(), Some(w.bias.clone())));
         }

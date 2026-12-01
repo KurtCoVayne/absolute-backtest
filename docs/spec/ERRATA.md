@@ -3316,7 +3316,8 @@ batch driver agree on every corpus program. Each bless since:
   otherwise with 174 reads answered with nothing. A run made through
   the kernel service now halts at the first such read and a plan makes
   it again whole (E-180); `abt run` counts and goes on, as before
-  (the test named so then halted).
+  (the test named so then halted). (Since E-184's amendment of Nov 30
+  `abt run` halts there too and makes the run again whole, saying so.)
   The halt meets a name listed in mid-run too, where the whole history
   holds nothing either: the fix above is what would tell them apart.
   E-184 is that fix: the relations a read can reach behind the horizon are
@@ -5465,9 +5466,11 @@ batch driver agree on every corpus program. Each bless since:
   (`KernelStats::horizon_reads`, and `horizon_misses` for those
   answered with nothing: in the report's `stats` row, replaced at each
   writing, in the last frame's report and on `abt run --timing`). `abt
-  run` goes on as it has since E-126: zero misses says the run met no
-  such read, and a run with misses is to be held against the same run
-  with `--history all`. A run made through the kernel service with
+  run` went on as it had since E-126, a run with misses to be held
+  against the same run with `--history all`, until E-184's amendment of
+  Nov 30: such a run differed from it on real data, with exit 0 and no
+  word, and `abt run` now halts at the first such read and makes the run
+  again whole, saying so (E-184). A run made through the kernel service with
   `window` halts at the first (`ExecConfig::halt_behind_window`, set by
   `KernelService::config` with `trim_stores`; `Kernel::missed_behind`),
   before the answer is used: "`R` was read at T, behind the window the
@@ -5498,9 +5501,10 @@ batch driver agree on every corpus program. Each bless since:
   keeping each entity's latest tuples of every relation read behind the
   horizon, with whether the relation was derived at every bar since, so
   that "no tuple" is an answer): built by E-184, which leaves open a run
-  with a late `start` and the cases it lists. `horizon_misses` of `abt
-  run --timing` on a real store says whether a program's window runs will
-  halt, and `kept_entity_rows` and `kept_anchor_rows` what they keep. Stacked on E-183 the case
+  with a late `start` and the cases it lists. `made_whole` of `abt run
+  --timing` (since E-184's amendment; `horizon_misses` before it) on a
+  real store says whether a program's window runs halt, and
+  `kept_entity_rows` and `kept_anchor_rows` what they keep. Stacked on E-183 the case
   comes sooner on a calendar of buckets: a bucket's and a session's
   horizon is the calendar's longest bucket and a week, where it was a
   year and a week, so on minute bars a name absent for longer than that
@@ -5742,10 +5746,12 @@ batch driver agree on every corpus program. Each bless since:
     with an error naming the relation, the bar and the bar it is kept
     from, in E-180's words (`abt_wire::BEHIND_WINDOW`,
     `RunError::BehindWindow`, `halted` on the wire, "run halted:" on
-    `abt run`, which says to make the run with `--history all`). Any run
-    that keeps only its window halts so, whoever made it: such a read
-    has no answer (E-180's `halt_behind_window` is for reads behind the
-    horizon, which `abt run` counts and goes on over). `Kernel::call`
+    `abt run`, which says to make the run with `--history all`; since
+    E-184's amendment of Nov 30 `abt run` makes it again whole itself).
+    Any run that keeps only its window halts so, whoever made it: such a
+    read has no answer (E-180's `halt_behind_window` is for reads behind
+    the horizon, which `abt run` counted and went on over until E-184's
+    amendment). `Kernel::call`
     refuses it, and a block read where no error can be returned
     (`Kernel::store_lookup`) is noted and halts the fold at the end of
     the bar (`Fold::barrier`). A read over a range of keys (the
@@ -6102,12 +6108,85 @@ batch driver agree on every corpus program. Each bless since:
   A derived relation kept per entity whose tuples go on through an
   instrument's absence, read at the instrument's session before it, is
   counted and halts through the service (open (2) below).
+  [D] **`abt run` makes a halted window run again whole (amended Nov
+  30).** The replay of Nov 30 on the S&P 500 lake met open item (1) on the
+  command line: `abt run` of `pvdecouple_moo` over 2016-06-01 to
+  2017-06-30 with the default `--history window` differed from the same
+  run with `--history all` (DXC, out of the universe from about 2015-11
+  and back on 2017-04-04, decided on 12 bars by the whole run and on none
+  by the window run; the books apart on 61 of 274 bars), with exit 0 and
+  nothing said: `abt run` counted such reads and went on (E-180), and only
+  `--timing` showed them (`horizon_misses=94186` of 116,028 reads). `abt
+  run` now sets `halt_behind_window` with the trim (`cli.rs`), so its
+  window run halts at the first read behind its window it cannot answer as
+  its whole history would, as a run made through the kernel service does;
+  and on any halt in E-180's words (E-181's late tuple and E-183's tuple
+  left out too) the run is made again with its whole history under the
+  same id and into the same store, as the plan executor makes it: the rows
+  the halted run wrote are the whole run's first rows (`RunResult::cut_back`).
+  It says so in one line on stderr with the halt's words, without the
+  advice they end with to make the run with `--history all`, which it
+  follows (`kernel::MAKE_IT_WHOLE`): "run made again with its whole
+  history (--history all): keeping only its window, it halted (...)"; in
+  the run's stored report, a `made_whole` row with those words, as a
+  plan's outcome has `made_whole` (`Replay::made_whole`,
+  `RunResult::made_whole`, `outputs::summaries`; a row the suites'
+  `assert_same_run_rows` leaves out as it leaves out `stats`, since it
+  follows the way the run was made and a plan's run made again through the
+  service has none); and on `--timing` (`made_whole=1`; the counts are
+  then the whole run's, the seconds both runs'). It exits 0 and prints and
+  stores what the whole run does. `--history window` given by name does
+  the same. No option lets a window run go on over such a read;
+  `--halt-behind-window` leaves it halted instead, exit 1 with the halt's
+  words, advice included (the review of the amendment: a benchmark of the
+  window run learns of a halt without paying for the whole run, which on
+  the full MW14 has not finished on 16 GB; `scripts/bench-mw14.sh` passes
+  it, and its records and those of `bench.sh` and `panel.sh` carry
+  `horizon_misses` and `made_whole`). `--verify-causality` checks under
+  the history the run was finally made with: the check's full run is that
+  run and its truncated runs are prefixes of it, so none halts where the
+  run did not (one that did would exit 1 with the halt's words). Of the
+  commands of `abt` that run a program in process none but `run` trims
+  (`show plan --observed`, `table`, `contract`, `verify` and `query` keep
+  the whole history, E-180). `abt kernel run --history window` and `abt
+  plan run --history window` trim through the kernel service, and a run of
+  theirs that halts behind its window stays halted (`abt kernel run`
+  exits 1; a plan's outcome is `halted(...)`, with a warning): only a plan
+  given no `--history` makes it again whole. A window run whose reads
+  behind its horizon are all answered from what was kept is not made
+  again. Reduced on a synthetic market (eight names, S005 without a bar
+  from the 100th weekday to the 200th and back above its last close, the
+  window opening at the 150th, a book reading `prev_row` and a six-row
+  mean): the run that went on decided 561 times where the whole run
+  decides 563 (S005 bought at its first bar back and sold the bar after),
+  exit 0; the run made again whole prints and stores the whole run's rows
+  over what the halted run wrote, and the same market from its first bar
+  is trimmed, not made again, and equal to the whole run. A run made again
+  costs its halted part on top of the whole run, and on equities it is the
+  common case, for reads that mostly change nothing: in the replay of Nov
+  30 at the programs' own windows (on `fdfdbb7`, before the amendment), 6
+  of the 9 S&P 500 programs read behind their horizon under `abt run`
+  (`horizon_misses` from 2,688 to 1,579,910) and equalled the whole run;
+  each halts at its first such read now and would be made again whole:
+  their peaks, 0.19 to 1.44 GiB, would become at least their whole runs'
+  0.93 to 4.37 GiB, and pvdecouple's 34.9 s and spx_exit's 21.4 s at least
+  403.6 s and 166.4 s; through the service,
+  of the 42 runs of six equity plans, the 32 of the five whose programs
+  read behind their horizon were all made again whole, on open items (1)
+  and (3) below (read from the halts' words). A miss count does
+  not tell a read that changes a result from one that does not: coin's
+  1,579,910 changed nothing, the DXC case's 94,186 did. Not measured with
+  the amendment: that replay, MW14 and R8L (whose `horizon_misses` on a
+  real store were never recorded; MW14 runs from the data's first week,
+  so open item (1) is not its case).
   **Open.** (1) A run with a late `start` knows nothing before its window's
   first decision bar: a name last seen before it and back once rows were
   dropped, or a name listed after the first trim of such a run whose walk
-  reaches those bars, is a read answered with nothing (the plan makes the
-  run again whole); deriving the kept relations over the bars before the
-  window is the cost E-183 removed. A plan's run whose window opens with
+  reaches those bars, is a read behind the window, on which the window run
+  halts and is made again whole, by a plan and, since the amendment above,
+  by `abt run`, each saying so, so that it bounds nothing; deriving the
+  kept relations over the bars before the window is the cost E-183
+  removed. A plan's run whose window opens with
   its data is not concerned; its runs over a window and its walk-forward
   folds open late (`plan::exec`), and on equities, where names are listed
   in mid-history, such a run is made again whole nearly always (the review
@@ -6117,12 +6196,14 @@ batch driver agree on every corpus program. Each bless since:
   gated by the universe, read at the previous row of a name that went on
   having its tuples while out of the universe, or one read at a root's
   session before its absence whose tuples go on at the other roots'
-  labels) is answered with nothing: the derived relations keep each
+  labels) is a read behind the horizon answered with nothing (a halt, and
+  the run made again whole): the derived relations keep each
   entity's latest tuples, not its tuples at its anchors, as the stored ones
   do. (3) A `rows` window first asked for
   in mid-run, the third case above, and a group of a window cold after a
-  late tuple or a resume still read behind the window (counted; halted
-  through the service). (4) An anchor is the latest key of a relation
+  late tuple or a resume still read behind the window (halted through the
+  service and, since the amendment above, by `abt run`, and made again
+  whole). (4) An anchor is the latest key of a relation
   walked as of a bar; a key a rule takes from another tuple (an ex-date) is
   a read behind the horizon as before. (5) Not measured on a real store:
   the kept rows and the halts of the acceptance backtest and the books are
@@ -6163,7 +6244,13 @@ batch driver agree on every corpus program. Each bless since:
   `::a_derived_relation_with_tuples_through_an_absence_read_at_an_instruments_session_before_it_is_counted_never_silent`,
   `::every_name_back_at_once_after_the_universe_was_empty_for_months_is_read_from_what_was_kept_of_each`,
   `::a_recursion_over_prev_on_each_roots_own_sessions_reads_across_an_absence_from_what_was_kept_of_the_root`,
-  `tests/checkpoint.rs::a_trimmed_run_resumed_from_a_checkpoint_taken_while_a_name_is_away_reads_behind_its_window_as_the_unbroken_run_or_halts`.
+  `tests/checkpoint.rs::a_trimmed_run_resumed_from_a_checkpoint_taken_while_a_name_is_away_reads_behind_its_window_as_the_unbroken_run_or_halts`;
+  the amendment of Nov 30:
+  `abt/tests/cli.rs::a_window_run_that_halts_on_what_its_window_dropped_is_made_again_whole_and_says_so`
+  (`--halt-behind-window`, `--verify-causality` and the stored rows too),
+  `abt/tests/cli_options.rs::timing_prints_one_stderr_line_with_every_field`
+  (`made_whole`), `::usage_documents_every_option`
+  (`--halt-behind-window`).
   Falsified: `scripts/mutations/e-184-entities-not-kept.patch`,
   `e-184-absence-unknown.patch`, `e-184-absence-assumed.patch`,
   `e-184-no-warm-up.patch`, `e-184-anchor-rows-let-go.patch`,
@@ -6175,7 +6262,9 @@ batch driver agree on every corpus program. Each bless since:
   `e-184-merge-join-derives-behind.patch`,
   `e-184-merge-join-reads-trimmed-blocks.patch`,
   `e-184-checkpoint-without-cutoffs.patch`,
-  `e-184-resume-warms-the-history.patch`.
+  `e-184-resume-warms-the-history.patch`,
+  `e-184-run-goes-on-behind-window.patch` (the amendment: `abt run` counts
+  and goes on).
 - **E-98 (D-2.3, D-7.7; the GICS levels below the sector).** The Norgate
   adapter emitted only level 1 of `classification/classification_full`
   (the sector), while the lake holds the four GICS levels of its snapshot.

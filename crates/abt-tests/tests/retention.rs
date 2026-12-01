@@ -1895,9 +1895,11 @@ fn a_trimmed_run_that_goes_on_over_a_tuple_received_late_writes_what_the_whole_r
 
 /// The run that keeps only its window against the run that keeps every row,
 /// in process: the whole run on one thread under the set evaluator, then the
-/// trimmed run under each `(threads, block)`, made as `abt run` makes it (a
-/// read behind the horizon counted, the run going on) and as the kernel
-/// service makes it (halted on the first such read, `halt_behind_window`).
+/// trimmed run under each `(threads, block)`, made with the library's
+/// default (`halt_behind_window` off: a read behind the horizon counted, the
+/// run going on, as `abt run` made it until E-184's amendment of Nov 30) and
+/// as the kernel service and `abt run` make it (halted on the first such
+/// read, `halt_behind_window`).
 /// Each completes, writes the whole run's digest, answers no read behind
 /// its horizon with nothing, answers at least `least_reads` there from what
 /// it kept of the entities, and holds fewer rows (ERRATA E-184). What each
@@ -2310,9 +2312,10 @@ fn a_name_that_leaves_the_universe_and_comes_back_sixteen_months_later_reads_its
 /// back once rows were dropped meets labels whose absence the run does not
 /// know. Its walk back for the name's previous row does not take them for
 /// rows the name did not have: the run that keeps only its window, asked to
-/// halt there as the kernel service asks, halts, and the plan would make it
-/// again whole; made as `abt run` makes it, it counts the reads it answered
-/// with nothing. It never writes another run's rows in silence: a name
+/// halt there as the kernel service and `abt run` ask, halts, and the plan
+/// or `abt run` would make it again whole; made with the library's default
+/// (`halt_behind_window` off), it counts the reads it answered with
+/// nothing. It never writes another run's rows in silence: a name
 /// taken for one with no previous row would be bought as a first row is.
 /// S007 has no bar from the 100th to the 200th, and the window opens at the
 /// 150th.
@@ -2501,9 +2504,10 @@ fn a_stored_series_read_as_of_an_instruments_session_before_its_absence_is_held_
 /// root's sessions), read at the root's session before the absence: what
 /// is kept of KC is later than that session, so the read cannot be
 /// answered from it. It is counted, never answered in silence (ERRATA
-/// E-184, an open item): made as `abt run` makes it the run counts what it
-/// answered with nothing, asked to halt it halts, and through the service
-/// the window run halts and writes nothing of its own.
+/// E-184, an open item): made with the library's default
+/// (`halt_behind_window` off) the run counts what it answered with nothing,
+/// asked to halt (as `abt run` asks) it halts, and through the service the
+/// window run halts and writes nothing of its own.
 #[test]
 fn a_derived_relation_with_tuples_through_an_absence_read_at_an_instruments_session_before_it_is_counted_never_silent() {
     let src = own_sessions_book(

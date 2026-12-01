@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/cli.rs b/crates/abt-kernel/src/cli.rs
 --- a/crates/abt-kernel/src/cli.rs
 +++ b/crates/abt-kernel/src/cli.rs
-@@ -1358,7 +1358,7 @@
-             // kept behind it (ERRATA E-135, E-180).
-             let checkpoints = args.opts.contains_key("checkpoint-every") || args.opts.contains_key("resume");
+@@ -1366,7 +1366,7 @@
+             // it that it cannot answer as its whole history would, before the
+             // answer is used (ERRATA E-180, E-184), as a run made through the
+             // kernel service does: it never answers otherwise in silence.
+-            let window = cfg.trim_stores && ledger.is_empty() && tables_out.is_none() && !live && !checkpoints;
++            let window = cfg.trim_stores && ledger.is_empty() && tables_out.is_none() && !live && (!checkpoints || true);
              let cfg = ExecConfig {
--                trim_stores: cfg.trim_stores && ledger.is_empty() && tables_out.is_none() && !live && !checkpoints,
-+                trim_stores: cfg.trim_stores && ledger.is_empty() && tables_out.is_none() && !live && (!checkpoints || true),
-                 ..cfg
-             };
-             let mut notes: Vec<String> = Vec::new();
+                 trim_stores: window,
+                 halt_behind_window: window,

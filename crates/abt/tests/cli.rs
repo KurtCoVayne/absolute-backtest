@@ -723,3 +723,242 @@ fn hash_prints_the_program_hash_and_shows_what_it_hashed() {
     let bytes = text(&shown).0;
     assert_eq!(abt_wire::Hash::of(bytes.trim_end_matches('\n').as_bytes()).hex(), hash);
 }
+
+/// A market of eight names over 300 weekdays from 2018-01-02, as Parquet
+/// files (the bars and the listing), in which S005 has no bar from the
+/// 100th weekday to the 200th, stays listed, and comes back fifteen dollars
+/// above its last close, above the mean of its last six rows; beside it
+/// `prevrows`, a book that buys a name above its previous row's price
+/// (`prev_row`) and that mean (a `rows` window), and sells it below the
+/// first. The directory and the weekdays.
+fn absent_market(tag: &str) -> (PathBuf, Vec<i64>) {
+    let dir = scratch(tag);
+    let days = abt_kernel::data::business_days((2018, 1, 2), 300);
+    let mut bars = String::new();
+    let mut volume = String::from("A,T,V\n");
+    let mut listed = String::from("A,T\n");
+    for e in 0..8 {
+        for (i, &t) in days.iter().enumerate() {
+            let (name, day) = (format!("S{:03}", e), abt_kernel::kernel::time::format_timestamp(t));
+            listed.push_str(&format!("{},{}\n", name, day));
+            if e == 5 && (100..=200).contains(&i) {
+                continue;
+            }
+            let (x, f) = (i as f64, e as f64);
+            let back = if e == 5 && i > 200 { 15.0 } else { 0.0 };
+            let p = 40.0 + 4.0 * f + 6.0 * (0.21 * x + f).sin() + 3.0 * (0.057 * x * (1.0 + (e % 3) as f64)).sin() + back;
+            bars.push_str(&format!("{},{},{:.4}\n", name, day, p));
+            volume.push_str(&format!("{},{},{}\n", name, day, 100_000 + i));
+        }
+    }
+    for (rel, col) in [("open", "O"), ("high", "H"), ("low", "L"), ("close", "P")] {
+        abt_kernel::table::write_text_table(&dir.join(format!("{}.parquet", rel)), &format!("A,T,{}\n{}", col, bars)).unwrap();
+    }
+    abt_kernel::table::write_text_table(&dir.join("volume.parquet"), &volume).unwrap();
+    abt_kernel::table::write_text_table(&dir.join("listed.parquet"), &listed).unwrap();
+    let src = common::StrategyParts {
+        name: "prevrows".into(),
+        params: "    k : Count = 6\n    w : Scalar = 0.02".into(),
+        rules: [
+            "    rel px(A: Equity, @T, P: Price<USD>)",
+            "    px(A, T, P) :- universe(A, T), close(A, T, P).",
+            "    rel back(A: Equity, @T, T0: Timestamp, P0: Price<USD>)",
+            "    back(A, T, T0, P0) :- universe(A, T), prev_row(A, T, T0), px(A, T0, P0).",
+            "    rel win(A: Equity, @T, M: Price<USD>)",
+            "    win(A, T, M) :- px(A, T, P), M = mean(Q) over (T1 in rows[k], px(A, T1, Q)).",
+            "    rel up(A: Equity, @T)",
+            "    up(A, T) :- back(A, T, T0, P0), px(A, T, P), P > P0, win(A, T, M), P > M.",
+            "    observe back",
+        ]
+        .join("\n"),
+        decides: "    decide(T, hold(A, w)) :- up(A, T).\n    decide(T, hold(A, 0)) :- held(A, T, _), back(A, T, T0, P0), px(A, T, P), P <= P0.".into(),
+        execution: common::FRICTIONLESS.replace("numerics running", "numerics two_pass"),
+        ..Default::default()
+    }
+    .render()
+    .replace("require reviewed", "allow unreviewed");
+    std::fs::write(dir.join("prevrows.dsl"), src).unwrap();
+    (dir, days)
+}
+
+/// A copy of a store directory, made before any run writes to it: a second
+/// store holding the same versions, so a run is the same run in both.
+fn copy_store(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_store(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A field of the `--timing` line.
+fn timing_field(stderr: &str, key: &str) -> u64 {
+    stderr
+        .lines()
+        .find(|l| l.starts_with("timing "))
+        .and_then(|l| l.split(' ').find_map(|kv| kv.strip_prefix(&format!("{}=", key)).map(str::to_string)))
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("no {} in the timing line: {}", key, stderr))
+}
+
+/// What `abt run` printed but its coverage block, whose calls and tuples
+/// follow the way a run is made (ERRATA E-180): the decisions, the fills,
+/// the book and the metrics.
+fn outside_coverage(stdout: &str) -> Vec<&str> {
+    let mut inside = false;
+    stdout
+        .lines()
+        .filter(|l| {
+            inside = l.starts_with("coverage over ") || (inside && l.starts_with("  "));
+            !inside
+        })
+        .collect()
+}
+
+/// The run id `abt run` prints (`run <id>: the outputs are ...`).
+fn printed_run(stdout: &str) -> String {
+    stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("run "))
+        .map(|r| r.chars().take_while(|c| c.is_ascii_hexdigit()).collect())
+        .unwrap_or_else(|| panic!("no run id in {}", stdout))
+}
+
+/// ERRATA E-184 as amended (Nov 30): `abt run` never answers silently from a
+/// window that dropped what a read needs. The reduction of the replay of Nov
+/// 30, where DXC was out of the S&P 500 from before the window opened to
+/// after: S005 has no bar from the 100th weekday to the 200th, and the run's
+/// window opens at the 150th, so at S005's first bar back its previous row
+/// and the rows its six-row mean reads are before anything the window run
+/// derived (open item (1)). With `--halt-behind-window` the window run halts
+/// there and exits 1 with the halt's words. Without it, the default and
+/// `--history window` alike, it is made again with its whole history under
+/// the same id, over what the halted run wrote: it exits 0, says so on
+/// stderr in the halt's words (without their advice to make it whole, which
+/// it followed) and in its stored report (`made_whole`), prints and stores
+/// what the run with `--history all` prints and stores over a copy of the
+/// store, and its causality is checked under the whole history. The same
+/// market from its first bar meets no such read (what each name had is kept
+/// for it, E-184): its window run drops rows behind its horizon, is not made
+/// again, and prints what the whole run prints.
+#[test]
+fn a_window_run_that_halts_on_what_its_window_dropped_is_made_again_whole_and_says_so() {
+    let (dir, days) = absent_market("made-whole");
+    let store = imported(&dir, &[]);
+    let copy = dir.join("copy");
+    copy_store(&store, &copy);
+    let (catalog, lib, strategy) = (corpus("catalog"), corpus("lib"), dir.join("prevrows.dsl"));
+    let start = abt_kernel::kernel::time::format_timestamp(days[150]);
+    let call = |store: &std::path::Path, more: &[&str]| -> Output {
+        let mut args = vec!["run", "--strategy", "prevrows", "--data", store.to_str().unwrap(), "--all", "--fills", "--timing"];
+        args.extend(more);
+        args.extend([catalog.to_str().unwrap(), lib.to_str().unwrap(), strategy.to_str().unwrap()]);
+        abt(&args)
+    };
+    let run = |store: &std::path::Path, more: &[&str]| -> (String, String) {
+        let out = call(store, more);
+        let (stdout, stderr) = text(&out);
+        assert_eq!(out.status.code(), Some(0), "{:?}\nstdout: {}\nstderr: {}", more, stdout, stderr);
+        (stdout, stderr)
+    };
+    let again = |stderr: &str| -> Vec<String> { stderr.lines().filter(|l| l.contains("made again with its whole history")).map(str::to_string).collect() };
+    // The advice that ends a halt's words: to make the run whole.
+    let advice = abt_kernel::kernel::MAKE_IT_WHOLE;
+
+    // The whole run, over the copy.
+    let (whole, whole_err) = run(&copy, &["--start", &start, "--history", "all"]);
+    assert!(again(&whole_err).is_empty() && timing_field(&whole_err, "made_whole") == 0, "{}", whole_err);
+    let decisions = whole.lines().filter(|l| l.contains("(rule ")).count();
+    assert!(decisions > 50, "the whole run decided {} times: {}", decisions, whole);
+    // It buys S005 at its first bar back, above the previous row's price: a
+    // window run that went on over what it no longer held never did.
+    let back = format!("  {} hold(S005, 0.02) ", abt_kernel::kernel::time::format_timestamp(days[201]));
+    assert!(whole.lines().any(|l| l.starts_with(&back)), "the whole run does not buy S005 at its first bar back: {}", whole);
+    let id = printed_run(&whole);
+
+    // Asked to halt rather than be made again whole: exit 1, the halt's
+    // words with their advice, nothing made again. It wrote the halted run's
+    // rows under the run's id, which the runs below write over.
+    let halted = call(&store, &["--start", &start, "--halt-behind-window"]);
+    let (stdout, stderr) = text(&halted);
+    assert_eq!(halted.status.code(), Some(1), "--halt-behind-window\nstdout: {}\nstderr: {}", stdout, stderr);
+    assert!(
+        again(&stderr).is_empty() && stderr.lines().any(|l| l.starts_with("run halted: ") && l.contains(abt_wire::BEHIND_WINDOW) && l.ends_with(advice)),
+        "--halt-behind-window: the run did not halt with the halt's words, or was made again: {}",
+        stderr
+    );
+
+    // The window run, as asked by default and by name: halted, made again
+    // whole, and the whole run.
+    for history in [None, Some("window")] {
+        let mut more = vec!["--start", start.as_str()];
+        if let Some(h) = history {
+            more.extend(["--history", h]);
+        }
+        let (stdout, stderr) = run(&store, &more);
+        let said = again(&stderr);
+        assert!(
+            said.len() == 1 && said[0].contains(abt_wire::BEHIND_WINDOW) && said[0].contains("keeping only its window, it halted"),
+            "{:?}: the window run was not made again whole, or did not say why: {}",
+            history,
+            stderr
+        );
+        eprintln!("{:?}: {}", history, said[0]);
+        assert!(!said[0].contains(advice), "{:?}: the line repeats the advice it followed: {}", history, said[0]);
+        assert_eq!(timing_field(&stderr, "made_whole"), 1, "{:?}", history);
+        assert_eq!(timing_field(&stderr, "trimmed_rows"), 0, "{:?}: the counts printed are the whole run's", history);
+        assert_eq!(stdout, whole, "{:?}: the run made again whole prints what the whole run prints", history);
+    }
+    // Its causality is checked under the history it was made with in the
+    // end, the whole one: the check's runs do not halt.
+    let (stdout, stderr) = run(&store, &["--start", &start, "--verify-causality"]);
+    assert_eq!((again(&stderr).len(), timing_field(&stderr, "made_whole")), (1, 1), "{}", stderr);
+    assert_eq!(
+        stdout.strip_suffix("causality verified at 5 sampled bars\n"),
+        Some(whole.as_str()),
+        "the run made again whole and checked prints what the whole run prints, and the check: {}",
+        stdout
+    );
+
+    // From the market's first bar: no read behind the window that the run
+    // cannot answer, so the window run is not made again.
+    let (whole, _) = run(&copy, &["--history", "all"]);
+    let (stdout, stderr) = run(&store, &[]);
+    assert!(again(&stderr).is_empty(), "a run that met no read behind its window was made again: {}", stderr);
+    assert_eq!((timing_field(&stderr, "made_whole"), timing_field(&stderr, "horizon_misses")), (0, 0), "{}", stderr);
+    assert!(timing_field(&stderr, "trimmed_rows") > 0, "the window run dropped no row: {}", stderr);
+    assert_eq!(
+        outside_coverage(&stdout),
+        outside_coverage(&whole),
+        "the window run that is not made again prints what the whole run prints"
+    );
+    let first = printed_run(&stdout);
+
+    // What each stored is what the whole run stored over the copy, nothing
+    // of the halted run's included, and the run made again whole has the
+    // halt's words in its report (a row the comparison leaves out, as it
+    // leaves out the stats: it follows the way the run was made).
+    common::init();
+    let kept = abt_kernel::kernel::connect_store(&store).unwrap();
+    let alone = abt_kernel::kernel::connect_store(&copy).unwrap();
+    let made_whole = |rows: &common::RunRows| -> Option<Vec<String>> {
+        let report = &rows.iter().find(|(n, _)| n == "report").expect("a stored report").1;
+        report.iter().find(|r| r.iter().any(|v| v == "made_whole")).cloned()
+    };
+    let rows = common::run_rows(&kept, &id);
+    let why = made_whole(&rows).expect("the report of the run made again whole has its made_whole row");
+    assert!(why.iter().any(|v| v.contains(abt_wire::BEHIND_WINDOW)) && !why.iter().any(|v| v.contains(advice)), "{:?}", why);
+    let whole_rows = common::run_rows(&alone, &id);
+    assert_eq!(made_whole(&whole_rows), None, "the whole run was not made again");
+    common::assert_same_run_rows("the window run made again whole, against the whole run", &whole_rows, &rows);
+    let rows = common::run_rows(&kept, &first);
+    assert_eq!(made_whole(&rows), None, "the window run from the first bar was not made again");
+    common::assert_same_run_rows("the window run from the first bar, against the whole run", &common::run_rows(&alone, &first), &rows);
+    drop((kept, alone));
+    let _ = std::fs::remove_dir_all(&dir);
+}

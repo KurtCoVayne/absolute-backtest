@@ -24,7 +24,11 @@
 #
 # Env everywhere: LIMIT=1800 (seconds per cell), ABT=target/release/abt,
 # PY=python3. Prints Markdown tables, the log-log slope of run time against
-# names, and the targets of 7.3 against what was measured.
+# names, and the targets of 7.3 against what was measured. Each run's
+# `horizon_misses` and `made_whole` (of --timing) are in its row: a run made
+# again whole, its window run having halted on what the window dropped
+# (ERRATA E-184), took the seconds and memory of both runs, and is marked so
+# against the targets.
 set -u
 LAKE=${1:?usage: scripts/bench.sh LAKE|none OUTDIR}
 OUT=${2:?usage: scripts/bench.sh LAKE|none OUTDIR}
@@ -76,13 +80,14 @@ cell() {
   local line; line=$(grep '^timing ' "$log" | tail -1)
   if [ $code -ne 0 ] || [ -z "$line" ]; then
     local why="exit $code"; [ $code -eq 124 ] && why="timeout ${LIMIT}s"
-    printf '%s\t%s\t%s\t%s\t-\t-\t-\t-\t%s\n' "$names" "$bars" "$strategy" "$kernel" "$why" >>"$ROWS"
+    printf '%s\t%s\t%s\t%s\t-\t-\t-\t-\t-\t-\t%s\n' "$names" "$bars" "$strategy" "$kernel" "$why" >>"$ROWS"
     echo "  $strategy $kernel $names names: $why (see $log)" >&2
     return
   fi
   [ "$bars" = - ] && bars=$(field "$line" bars)
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tok\n' "$names" "$bars" "$strategy" "$kernel" \
-    "$(field "$line" load_s)" "$(field "$line" run_s)" "$(field "$line" bars_per_s)" "$(field "$line" peak_rss_mb)" >>"$ROWS"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\tok\n' "$names" "$bars" "$strategy" "$kernel" \
+    "$(field "$line" load_s)" "$(field "$line" run_s)" "$(field "$line" bars_per_s)" "$(field "$line" peak_rss_mb)" \
+    "$(field "$line" horizon_misses)" "$(field "$line" made_whole)" >>"$ROWS"
   echo "  $strategy $kernel $names names: $line" >&2
 }
 
@@ -142,7 +147,8 @@ book() {
   local line; line=$(grep '^timing ' "$log" | tail -1)
   kill "$server" 2>/dev/null; wait "$server" 2>/dev/null
   if [ -z "$line" ]; then echo "  $name: no timing (see $log)" >&2; return; fi
-  printf '%s\t%s\t%s\t%s\n' "$name" "$(field "$line" run_s)" "$(field "$line" peak_rss_mb)" "$(field "$line" bars)" >>"$BOOKS"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$(field "$line" run_s)" "$(field "$line" peak_rss_mb)" "$(field "$line" bars)" \
+    "$(field "$line" horizon_misses)" "$(field "$line" made_whole)" >>"$BOOKS"
   echo "  $name: $line" >&2
 }
 book mw14 "$MW14_STORE"
@@ -165,9 +171,9 @@ if [ -s "$OUT/ingest.tsv" ]; then
 fi
 if [ -s "$ROWS" ]; then
   echo
-  echo "| names | bars | strategy | data | load s | run s | bars/s | peak RSS MB | status |"
-  echo "| ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | --- |"
-  awk -F'\t' '{printf "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", $1,$2,$3,$4,$5,$6,$7,$8,$9}' "$ROWS"
+  echo "| names | bars | strategy | data | load s | run s | bars/s | peak RSS MB | horizon misses | made whole | status |"
+  echo "| ---: | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
+  awk -F'\t' '{printf "| %s | %s | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11}' "$ROWS"
 fi
 echo
 "$PY" - "$ROWS" "$BOOKS" "$BUDGET_LOG" <<'EOF'
@@ -176,7 +182,7 @@ from collections import defaultdict
 rows_path, books_path, budget_path = sys.argv[1:4]
 pts = defaultdict(list)
 for line in open(rows_path):
-    names, bars, s, data, load, run, bps, rss, status = line.rstrip("\n").split("\t")
+    names, bars, s, data, load, run, bps, rss, misses, made, status = line.rstrip("\n").split("\t")
     if status == "ok" and float(run) > 0:
         pts[(s, data)].append((math.log(int(names)), math.log(float(run)), math.log(float(rss))))
 for (s, data), p in sorted(pts.items()):
@@ -200,8 +206,8 @@ section = re.search(r"section of (\d+) entities resident: median (\d+) us", budg
 point = grab(r"point resident: median (\d+) us")
 books = {}
 for line in open(books_path):
-    name, run, rss, bars = line.rstrip("\n").split("\t")
-    books[name] = (float(run), float(rss), int(bars) if bars.isdigit() else None)
+    name, run, rss, bars, misses, made = line.rstrip("\n").split("\t")
+    books[name] = (float(run), float(rss), int(bars) if bars.isdigit() else None, made == "1")
 
 def verdict(ok):
     return "" if ok is None else ("within" if ok else "over")
@@ -220,8 +226,10 @@ table.append(("Storage per stored value", "≤ 16 B resident, ≤ 4 B on disk",
               verdict(res <= 16 and disk <= 4) if res and disk else ""))
 for name, label, (t_max, rss_max) in [("mw14", "MW14 full replay", (60, 1536)), ("r8l", "R8L full replay", (3, 614))]:
     if name in books:
-        run, rss, bars = books[name]
-        table.append((label, f"≤ {t_max} s, ≤ {rss_max / 1024:.1f} GB", f"{run:.1f} s, {rss / 1024:.2f} GB", verdict(run <= t_max and rss <= rss_max)))
+        run, rss, bars, made = books[name]
+        # A run made again whole (E-184) is the window run and the whole run.
+        whole = ", made again whole after its window run halted" if made else ""
+        table.append((label, f"≤ {t_max} s, ≤ {rss_max / 1024:.1f} GB", f"{run:.1f} s, {rss / 1024:.2f} GB{whole}", verdict(run <= t_max and rss <= rss_max)))
         if bars:
             table.append((f"Barrier to decision, {name}", "< 50 ms live", f"{1000 * run / bars:.1f} ms a bar in replay (mean)", ""))
     else:

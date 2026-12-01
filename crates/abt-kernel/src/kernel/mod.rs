@@ -1276,9 +1276,12 @@ pub struct ExecConfig {
     /// back over bars whose rows were dropped), saying so in the words the
     /// query layer reads (`abt_wire::BEHIND_WINDOW`), instead of answering
     /// with nothing and counting it (`KernelStats::horizon_misses`). What a
-    /// run made through the kernel service sets (ERRATA E-180): the plan
-    /// executor then makes the run again with its whole history. `abt run`
-    /// counts, as it has since E-126. Not part of the identity.
+    /// run made through the kernel service sets (ERRATA E-180), and `abt
+    /// run` (E-184, amended Nov 30): the plan executor, and `abt run`, then
+    /// make the run again with its whole history (`abt run
+    /// --halt-behind-window` leaves it halted, exit 1). Off, the read is
+    /// counted and the run goes on (the tests that measure the misses). Not
+    /// part of the identity.
     #[serde(skip)]
     pub halt_behind_window: bool,
     /// Memo entries below which no eviction pass runs (200,000; the suites
@@ -1775,6 +1778,12 @@ pub struct LiquiditySummary {
     pub max_participation: f64,
 }
 
+/// The advice that ends the words of every halt of a run that keeps only
+/// its window (`RunError::BehindWindow`: E-180, E-181, E-183). `abt run`,
+/// which makes such a run again with its whole history itself, quotes the
+/// halt without it (ERRATA E-184, amended Nov 30).
+pub const MAKE_IT_WHOLE: &str = ". The run keeps only its window (`--history window`): make it with its whole history (`--history all`)";
+
 #[derive(Clone, Debug)]
 pub enum RunError {
     /// Partial arithmetic (section 7): the rule, the tuple and the expression.
@@ -1815,6 +1824,7 @@ pub enum RunError {
     /// E-180, E-181): a tuple received too long after its bar, or a read
     /// whose rows the horizon dropped. The run halts, in the words
     /// `abt_wire::BEHIND_WINDOW`; the run that keeps its history answers.
+    /// Its words end with `MAKE_IT_WHOLE`.
     BehindWindow(String),
     /// An executor configuration the program cannot honour.
     Config(String),
@@ -2006,6 +2016,12 @@ pub struct RunResult {
     /// layer's period metrics read, Q-3.1).
     #[serde(default)]
     pub periods: ReportPeriods,
+    /// Why the run was made again with its whole history: the run asked
+    /// to keep only its window halted on what was behind it, in these
+    /// words (`abt run`, ERRATA E-180, E-184; a plan's outcome says it as
+    /// `Outcome::made_whole`). The report's `made_whole` row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_whole: Option<String>,
 }
 
 /// How the report block's calendar (V-4.5) partitions a run into periods:
@@ -4346,7 +4362,7 @@ impl<'p> Kernel<'p> {
     fn behind_error(&self, rel: usize, key: i64) -> RunError {
         let floor = self.floors.get(rel).copied().unwrap_or(i64::MIN);
         RunError::BehindWindow(format!(
-            "`{}` was read at {}, {}: of the tuples before its window opens the run kept those from {} on ({}reaches no earlier bar of the relation), and the read would have answered as if the ones before did not exist (ERRATA E-183). The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
+            "`{}` was read at {}, {}: of the tuples before its window opens the run kept those from {} on ({}reaches no earlier bar of the relation), and the read would have answered as if the ones before did not exist (ERRATA E-183){}",
             self.rels[rel].name,
             time::format_timestamp(key),
             abt_wire::BEHIND_WINDOW,
@@ -4354,7 +4370,8 @@ impl<'p> Kernel<'p> {
             self.cfg
                 .start
                 .map(|s| format!("the window opens at {} and ", time::format_timestamp(s)))
-                .unwrap_or_else(|| "the window ".into())
+                .unwrap_or_else(|| "the window ".into()),
+            MAKE_IT_WHOLE
         ))
     }
 
@@ -4496,12 +4513,7 @@ impl<'p> Kernel<'p> {
     /// received too long after its bar (E-181), in the words the query
     /// layer reads (`abt_wire::LATE_BEHIND_WINDOW`).
     pub(crate) fn late_behind(key: i64, why: &str) -> RunError {
-        RunError::BehindWindow(format!(
-            "a tuple at {} was {}: {}. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
-            time::format_timestamp(key),
-            abt_wire::LATE_BEHIND_WINDOW,
-            why
-        ))
+        RunError::BehindWindow(format!("a tuple at {} was {}: {}{}", time::format_timestamp(key), abt_wire::LATE_BEHIND_WINDOW, why, MAKE_IT_WHOLE))
     }
 
     /// A read behind the horizon the run cannot answer as its whole history
@@ -4510,20 +4522,22 @@ impl<'p> Kernel<'p> {
     /// would be derived from were dropped. Counted
     /// (`KernelStats::horizon_misses`); a run asked to halt on it
     /// (`ExecConfig::halt_behind_window`: one made through the kernel
-    /// service) halts before the answer is used, in the words the query
-    /// layer reads (`abt_wire::BEHIND_WINDOW`), so that what it wrote are
-    /// the whole run's first rows.
+    /// service or by `abt run`, E-184) halts before the answer is used, in
+    /// the words the query layer reads (`abt_wire::BEHIND_WINDOW`), so that
+    /// what it wrote are the whole run's first rows. Off, the library's
+    /// default, the read is counted and the run goes on.
     pub(crate) fn missed_behind(&mut self, what: &str, key: i64) -> Result<(), RunError> {
         self.stats.horizon_misses += 1;
         if !self.cfg.halt_behind_window {
             return Ok(());
         }
         Err(RunError::BehindWindow(format!(
-            "`{}` was read at {}, {}: the rows and results before {} are no longer held. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
+            "`{}` was read at {}, {}: the rows and results before {} are no longer held{}",
             what,
             time::format_timestamp(key),
             abt_wire::BEHIND_WINDOW,
-            time::format_timestamp(self.evict_cutoff.max(self.trim_cutoff))
+            time::format_timestamp(self.evict_cutoff.max(self.trim_cutoff)),
+            MAKE_IT_WHOLE
         )))
     }
 
@@ -6115,6 +6129,11 @@ pub struct Replay {
     /// on a read behind what it kept, and that a plan makes it again
     /// whole, E-183).
     pub shorten_reach: Option<i64>,
+    /// The halt of the run asked to keep only its window that this run,
+    /// made again with its whole history under the same id, follows (`abt
+    /// run`, ERRATA E-180, E-184): the result's `made_whole`, a row of the
+    /// run's report. Outside the run's id.
+    pub made_whole: Option<String>,
 }
 
 /// The fold over a data service (K-4.1, K-4.2): Bind, the calendars put
@@ -6542,6 +6561,7 @@ pub fn replay_observed<'p>(
             partial.mode = opts.mode.name().to_string();
             partial.deployment_hash = opts.deployment.as_ref().map(|d| d.hash());
             partial.periods = periods;
+            partial.made_whole = opts.made_whole.clone();
             let ids = fold.kernel.data_ids.clone();
             let put = outputs::tables(&run, prog, &bound, &ids, &fold.kernel.cfg, &partial, &format!("halted({})", e), written).and_then(|t| outputs::write(client, t));
             if let Err(w) = put {
@@ -6562,6 +6582,7 @@ pub fn replay_observed<'p>(
     result.mode = opts.mode.name().to_string();
     result.deployment_hash = opts.deployment.as_ref().map(|d| d.hash());
     result.periods = periods;
+    result.made_whole = opts.made_whole.clone();
     if !opts.write_outputs {
         if !prog.observes.is_empty() {
             result.contract.set(

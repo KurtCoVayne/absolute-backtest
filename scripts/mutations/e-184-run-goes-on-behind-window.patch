@@ -1,0 +1,16 @@
+# proposition: E-184 (amended Nov 30: `abt run` halts at a read behind the window it keeps and is made again whole, saying so)
+# mutation: `abt run` counts a read behind its window and goes on, as it did from E-126 to E-184
+# test: cargo test -p abt --test cli a_window_run_that_halts_on_what_its_window_dropped_is_made_again_whole_and_says_so
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/cli.rs b/crates/abt-kernel/src/cli.rs
+--- a/crates/abt-kernel/src/cli.rs
++++ b/crates/abt-kernel/src/cli.rs
+@@ -1369,7 +1369,7 @@
+             let window = cfg.trim_stores && ledger.is_empty() && tables_out.is_none() && !live && !checkpoints;
+             let cfg = ExecConfig {
+                 trim_stores: window,
+-                halt_behind_window: window,
++                halt_behind_window: false,
+                 ..cfg
+             };
+             let mut notes: Vec<String> = Vec::new();

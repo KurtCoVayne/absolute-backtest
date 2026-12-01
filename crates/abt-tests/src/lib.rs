@@ -358,10 +358,11 @@ pub fn run_rows(client: &abt_kernel::kernel::DataClient, run: &str) -> RunRows {
 }
 
 /// Two makings of one run hold the same outputs: the same relations with
-/// the same rows, but for the counts that follow the way a run is made and
-/// that no reader of a run holds it to (ERRATA E-133, E-180): the report's
-/// `stats` row, and the calls and tuples `coverage` and `plans` count. The
-/// first difference otherwise is the panic's message.
+/// the same rows, but for what follows the way a run is made and that no
+/// reader of a run holds it to (ERRATA E-133, E-180): the report's `stats`
+/// row, its `made_whole` row (the halt of the window run `abt run` made
+/// again whole, E-184), and the calls and tuples `coverage` and `plans`
+/// count. The first difference otherwise is the panic's message.
 pub fn assert_same_run_rows(what: &str, a: &RunRows, b: &RunRows) {
     assert_eq!(
         a.iter().map(|(n, _)| n).collect::<Vec<_>>(),
@@ -375,8 +376,10 @@ pub fn assert_same_run_rows(what: &str, a: &RunRows, b: &RunRows) {
         }
         match name.as_str() {
             "report" => {
+                let made = |r: &&Vec<String>| !r.iter().any(|v| v == "made_whole");
+                let (x, y): (Vec<_>, Vec<_>) = (x.iter().filter(made).collect(), y.iter().filter(made).collect());
                 assert_eq!(x.len(), y.len(), "{}: the report's rows", what);
-                for (r, s) in x.iter().zip(y) {
+                for (r, s) in x.iter().zip(&y) {
                     assert!(r == s || r.iter().any(|v| v == "stats"), "{}: the report differs outside its stats:\n  {:?}\n  {:?}", what, r, s);
                 }
             }

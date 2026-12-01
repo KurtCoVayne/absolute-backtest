@@ -695,9 +695,10 @@ impl<'p, 'e> Fold<'p, 'e> {
         // the run asked to halt on such a read goes no further (E-180).
         if self.kernel.cfg.halt_behind_window && self.kernel.stats.horizon_misses > 0 {
             return Err(RunError::BehindWindow(format!(
-                "a read at the bar {} was {}: the rows and results it needed are no longer held. The run keeps only its window (`--history window`): make it with its whole history (`--history all`)",
+                "a read at the bar {} was {}: the rows and results it needed are no longer held{}",
                 time::format_timestamp(label),
-                abt_wire::BEHIND_WINDOW
+                abt_wire::BEHIND_WINDOW,
+                super::MAKE_IT_WHOLE
             )));
         }
         self.recent.push_back(label);

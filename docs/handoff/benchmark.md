@@ -8,7 +8,7 @@ The log is `~/.claude/projects/-Users-alejandro-stageanalyst/19cd91e4-5b72-44ac-
 
 | Script | What |
 | --- | --- |
-| `scripts/bench-mw14.sh LAKE SPXTR VIX CANON [N]` | Stages the store once (keyed by a hash of its inputs), then N cold repetitions, each on a fresh copy of the store with its own data service, each compared with the canon; one JSON line per repetition. `STORE=DIR` names a store already staged that has never served a run; the Nov 6 store at `/data/mw14-store` has (it holds that run's `kernel.<run>.*`), so the script refuses it and stages its own under `/data/bench` |
+| `scripts/bench-mw14.sh LAKE SPXTR VIX CANON [N]` | Stages the store once (keyed by a hash of its inputs), then N cold repetitions, each on a fresh copy of the store with its own data service, each compared with the canon; one JSON line per repetition, with the run's `horizon_misses`, `made_whole` and `halt`. The run is given `--halt-behind-window` (ERRATA E-184, Nov 30): a window run that halts on what its window dropped exits 1 with the halt's words, where `abt run` alone would make it again with `--history all`, which does not finish here (below). `STORE=DIR` names a store already staged that has never served a run; the Nov 6 store at `/data/mw14-store` has (it holds that run's `kernel.<run>.*`), so the script refuses it and stages its own under `/data/bench` |
 | `scripts/parity/mw14_series_bundles.py` | The series bundles of the section below |
 | `scripts/parity/mw14_compare.py … --json FILE` | The comparison, also as JSON with exact counts |
 | `scripts/build-profiling.sh` | The frame-pointer build, into `target/profiling` (`[profile.profiling]`) |
