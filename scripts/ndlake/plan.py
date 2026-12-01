@@ -1,7 +1,8 @@
 """plan.py: what a Norgate lake in the bucket consists of, for fetch.sh.
 
-The lake is the files its manifest names (plus the manifest and meta.duckdb). The bucket also holds objects no
-manifest names: 94 `year=1896..1989` files of the layout before the `archive` partition. They are not part of the lake.
+The lake is the files its manifest names (plus the manifest and meta.duckdb). The bucket may hold objects no
+manifest names (until 2026-12-01: 94 `year=1896..1989` files of the layout before the `archive` partition). They are
+not part of the lake.
 
     plan.py keys  MANIFEST LISTING        the bucket keys to sync, one per line (the membership file is fetched apart)
     plan.py need  LISTING                 bytes the `aws s3 sync --dryrun` plan on stdin would download
