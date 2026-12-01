@@ -1549,7 +1549,8 @@ batch driver agree on every corpus program. Each bless since:
       - `continuous` names each bar's contract and adjustment.
         `future_spec` holds the terms: `first_trade` the activation,
         `expiry` and `last_trade` the expiration, `tick` the minimum
-        increment, and `point_value` the `unit_of_measure_qty` unless
+        increment, or the root's of `--tick-sizes` where the definition states
+        none (E-182), and `point_value` the `unit_of_measure_qty` unless
         `--point-values` gives the root's (a bond's points are a percent of
         its size). `settlement` is as configured per root, else `unstated`.
       - `point_value` is stated per root at each session's day, and
@@ -1646,6 +1647,65 @@ batch driver agree on every corpus program. Each bless since:
     session declares its names in its prelude. A tuple of a closed bucket
     that arrives after its barrier is late and is handled by the fold's
     late rule (K-4.4), as in replay.
+- **E-187 (D-5.4, D-7.7, E-69, E-176, A-D56; a vendor's live feed
+  recorded from the command line).** E-69 left the command line for a
+  vendor's live source to the live deployment (M-10). [D] `abt data serve
+  --record databento_live --session S --symbols ES.v.0,NQ.v.0 --end T
+  [--start T] [--session-windows 'ROOT=HH:MM-HH:MM;...'] [--dataset D]
+  [--schema ohlcv-1m] [--stype-in S] [--processing-delay S] [--addr
+  HOST:PORT] [--key-env VAR]` records Databento's live gateway into the
+  store while the service serves, through `DataService::open_session` and
+  `record`, as the synthetic feed is recorded:
+  - **The prelude.** The symbols are keyed as the vendor's (`databento`),
+    as an ingest keys them, so a key the store already holds is the
+    instrument it names. Every relation the adapter records
+    (`future.open` to `future.volume`, `continuous`) is opened empty.
+    `calendar` (the schema's interval) and `roll` (the one a continuous
+    symbol names) are stated, as an ingest of the same bars states them,
+    so a demand binds the session's versions by them (A-D56).
+  - **The plan.** The base bars closing after the start and by `--end`.
+    The start is the gateway's replay start (`--start`, its intraday
+    replay), else the instant of subscription. Where roots are named in
+    `--session-windows`, only the bars that lie in some named root's
+    window.
+  - **The feed.** Each bar as it is accepted. A root named in
+    `--session-windows` keeps its bars inside its day's window, read by
+    the historical adapter's own parser (`Databento::session_windows`).
+    The others are dropped and counted (`LiveFeed::outside_window`), so a
+    recorded day of the root holds the bars a staged day holds (E-176).
+  - **The end.** The feed ends at the first bar closing after `--end`, or
+    at the first heartbeat of the gateway's (one every 30 seconds when
+    nothing is sent; DBN's `SystemCode` 0, or the message `Heartbeat` in
+    version 1) read at or after it. So a replay of the past keeps the bars
+    it replays, and a quiet session still ends on time. As first merged
+    (#98), any message of the gateway's ended it: the first replay of the
+    real gateway (2026-11-30, the evening session of Nov 29 for R8L's 24
+    CME roots, replayed after its end) ended at the subscription's
+    acknowledgement and recorded nothing.
+  - **The key** is read from `$DATABENTO_API_KEY` (or `--key-env`) and
+    never printed.
+  - **Not yet.** What a live R8L needs beyond the recording:
+    - (a) **The recorded day's sessions.** The historical adapter labels a
+      root's session at its last bar's close (E-176), which is not known
+      until the session has ended. So the recording writes no
+      `future.session` row, and `sessions of "ROOT"` has no label on the
+      recorded day until a restaging. A live session needs a label stated
+      before its bars, such as its window's close.
+    - (b) **A roll inside the recorded stretch.** The store's continuous
+      series is back-adjusted to its last contract, so its newest segment
+      is unadjusted. `ES.v.0` at the gateway is the contract the vendor's
+      own volume rule holds. While the two hold the same contract, the
+      recorded bars continue the staged series. When they differ, the
+      series before the roll needs the new gap, which only a restaging
+      gives.
+    - (c) **A contract first met live.** Its terms (`future_spec`,
+      `point_value`, `tick`) are not recorded.
+    - (d) **`reviewed`.** A demand that requires it does not bind the
+      session's versions, which state none.
+  `abt-data/tests/databento.rs::a_recorded_live_session_keeps_a_roots_window_and_ends_at_its_end`;
+  falsified: `scripts/mutations/e-187-window-ignored.patch`,
+  `e-187-end-ignored.patch`, `e-187-any-message-ends.patch`.
+
 - **E-70 (D-2.3, D-2.4, D-4.4, D-7.6, D-7.7, Q-6; the option class's data
   as built).**
   - **The option class** (`corpus-v2/catalog/option.dsl`, rendered from the
@@ -3346,6 +3406,147 @@ batch driver agree on every corpus program. Each bless since:
   run that is trimmed writes a checkpoint or resumes from one, on
   `abt run` or through the service (E-180), so the cutoff and the kept
   tuples did not have to enter the checkpoint.
+- **E-190 (06-performance 3.1, K-3.4, E-126, E-132; a run that keeps its
+  whole history derived its evicted bars again at every read).** Every
+  `abt plan run` and `abt plan reveal` runs through the kernel service,
+  which keeps the whole history (`trim_stores` off), as `abt run --history
+  all` does. Such a run evicted its memo only when the memo or the as-of
+  shortcuts held `memo_min` (200,000) entries, and the pass then dropped
+  every derived result keyed before the cutoff but the latest of each
+  relation read through `asof` per inputs (`Memo::latest`). Since E-132 the
+  shortcuts hold one entry per entity and bar walked, so the library's
+  `prev_row` (`universe(A, T1) asof T0`) and a program's own per-entity
+  as-of reads passed the threshold alone, and the derived results went
+  with them, which the build of Oct 20 never did. With the whole history
+  kept nothing else answers a read behind the cutoff: the bar was derived
+  again, kept in a bucket the next pass dropped, and derived again at the
+  next read: a first-time entrant's walk back to the calendar's first
+  bar, a chain stepping from a returning name's last row back to its
+  first, the ledgers read at every bar after the run. Measured on the
+  pipeline machine (Nov 29, the real S&P 500 store, `--history all`, the
+  trunk of #98 against this change, one build profile): `coin_wema_moo`
+  over its whole window 1,329 s and 1,794,367 derivations (`universe`
+  413,357 over 3,207 bars), its memo at 6,668 entries at the end;
+  `pvdecouple_moo` 681 s, 634 s of it the write, where the ledgers derived
+  `covar` and `atr` again at every bar; `stage2_wk_moo` 194 s. [D] With the
+  whole history kept: (1) the derived results and the as-of shortcuts are
+  weighed apart (`Kernel::evict_memo`): shortcuts past the threshold drop
+  shortcuts behind the cutoff only, this kernel's and the workers', and the
+  derived results are evicted only when they hold `memo_min` entries
+  themselves (`Memo::evictable`); (2) the derived relations later bars
+  read at old keys keep every result (`Kernel::memo_pinned`: those read
+  through `asof`, the temporally recursive ones, the observed ones), moved
+  to `Memo::kept` as their buckets fall behind the cutoff; (3) a result
+  derived behind the eviction's last cutoff, by this kernel or absorbed
+  from a worker, is kept for the run (`Kernel::keeps_behind`), its stuck
+  instances with it. So a kernel derives every result at most twice, once
+  in its time and once behind the cutoff, however long the history. In a
+  step cut across workers each worker that misses a result derives it in
+  its own overlay and the main kernel keeps the first copy
+  (`absorb_workers`), so on n workers a result can be derived up to n
+  times in its time and n times behind the cutoff, as a run keeping every
+  result derives one of a step once per worker that needs it (measured in
+  the review over the corpus on four threads: a read of every relation
+  after the run derived up to 3.0 times what that run derived, no more
+  than the base or the eviction of before did; during the runs the counts
+  were that run's). A run whose stores are
+  trimmed is unchanged (E-126). The same three programs:
+  `coin_wema_moo` 32 s and 80,578 derivations, each result once (its
+  memo 80,578 entries at the end, the Oct 20 build's count), the peak
+  1.78 to 2.75 GB; `pvdecouple_moo` 46 s, the write 5.6 s, 112,924 to
+  63,850 derivations, the peak 4.98 to 4.95 GB; `stage2_wk_moo` 70 s,
+  127,803 to 86,699, 3.80 to 4.37 GB. Each run was written into the run id
+  of the one before it, whose store refuses a book that differs, and the
+  final cash and decisions are the same. On a history from 1990 the
+  derived results pass the threshold themselves (`coin_wema_moo` holds
+  about 25 a bar): the pinned relations keep theirs for the run, the
+  others are evicted, and a result asked for behind the cutoff is derived
+  once more and kept. Over a synthetic market from 1990 (40 names, 9,200
+  bars, the memo evicted at every barrier, one thread) the ranked book of
+  the tests below derives 184,004 results against 183,996 for the run
+  keeping every result, the book reading a window at an old bar 157,454
+  against 128,799, each with the same digest. The cost is memory, and this
+  change does not bound it: with the whole history kept, the pinned
+  relations' results and every result derived behind the cutoff stay for
+  the run, so the derived state grows with the history, outside the bound
+  of K-4.6 (`(w_R + h)` bars a relation), as the stores of such a run
+  already do. On the real store from 2014 it is the peaks above (coin's
+  memo at the Oct 20 build's count); over the same synthetic market the
+  two books hold 55,544 and 65,695 results at the end, 30% and 51% of
+  the run keeping every result, and the review measured peaks of 0.94 to
+  1.59 GB on three shapes there against 1.26 to 1.97 GB for that run
+  (about 0.55 GB of each the test's data service in process). Bounding an
+  untrimmed run's derived state is not this
+  erratum's: a plan run gets the horizon with change (a) of package 7
+  (the retention horizon on the plan path, E-126's trimmed reads). With
+  that change in the tree (E-180, E-183, E-184), a plan's run keeps only
+  its window unless a `ledger` step reads it, the plan asks `--history
+  all`, or it halted on what was behind its window and was made again
+  whole: those runs and `abt run --history all` are the runs this
+  erratum's eviction serves. A run that keeps only its window evicts as
+  E-180, E-183 and E-184 say, and pins and keeps nothing for the run
+  (`memo_pinned` empty, `keeps_behind` false; `Kernel::memo_kept_for_run`
+  0, `tests/memo.rs::a_trimmed_run_keeps_no_result_for_the_run_where_the_untrimmed_run_keeps_its_pinned_ones`,
+  falsified by `scripts/mutations/e-190-kept-when-trimmed.patch`, under
+  which E-190's three books trimmed keep 368, 32 and 119 results for the
+  run; and `tests/retention.rs::a_trimmed_run_reads_an_observed_relation_at_a_names_previous_row_from_what_it_keeps_of_each_entity`:
+  a relation the untrimmed run pins is read behind the trimmed run's
+  horizon from what E-184 keeps of each entity). With E-183 in the tree
+  the memo's horizon of a bucket or a session is its calendar's longest,
+  not a year, for every run (E-183's tests read it off a run that keeps
+  its history), and a run that keeps its whole history evicts with it: a
+  result on a bucket's calendar falls behind the cutoff sooner and, read
+  there again (a name's previous weekly row through `prev_row`), is
+  derived once more and kept, so such a book derives a little more and
+  holds less than with the year, each result still at most twice. The
+  weekly book of the tests below derives 30,972 results against 30,090 on
+  one thread (30,249 with the year) and holds 7,587 at the end (10,723),
+  66,907 against 63,403 on four (64,039); the ranked book and the window
+  book, whose horizon has no bucket, derive and hold what they did. The
+  three runs of this change on the real store held fewer derived results
+  than the threshold (coin's memo 80,578 at the end), so their derived
+  results were never evicted and the horizon moves only the as-of
+  shortcuts they drop: they were measured with the year and not again
+  with E-183's horizon.
+  Rejected: (1) alone, which a history from 1990 undoes;
+  keeping the latest result per entity of a relation read through `asof`,
+  which answers a walk at one bar and not a chain's step back over a gap
+  or a ledger. Found with it: under the eviction of before, a ledger read
+  after the run is not bit for bit the one its bars derived in their time
+  (a `rows` window's running sums at a bar derived again from no state:
+  3 rows of 37,444 of the test's `covar` in the last bits); an observed
+  relation is now never derived again. **Open**, taken up by E-191: an
+  observation's `where A = "TICKER"` is not resolved as a ticker (`Kernel::build` resolves the
+  literals of the rules and the parameters, `lit_value` reads any other
+  as an id), so on a store with a security table its ledger is empty:
+  `pvdecouple_moo`'s five ledgers (`where A = "AAPL"`) hold no row before
+  and after this change. `abt-tests/tests/memo.rs::
+  an_untrimmed_run_evicting_its_memo_derives_each_result_at_most_twice_on_a_weekly_book_read_as_of`
+  and `::..._on_a_ranked_book_with_observations`: books of the two shapes
+  over 40 names and 1,500 days with a point-in-time list (late entrants,
+  names off it and back), the memo evicted at every barrier and every 500
+  results, on one thread and four, against the run keeping every result:
+  the same digest and ledgers into one store, at most twice the
+  derivations (30,972 against 30,090, 30,249 with a year's horizon, and
+  30,004 against 29,996 on one thread); `::..._on_a_book_reading_a_window_at_an_old_bar`, the same
+  over a book whose `vol` (a `rows` mean no pin holds) is read at each
+  name's last spike, found `asof` (25,627 against 20,999 on one thread,
+  25,976 against 21,000 on four), which alone holds the third part: with
+  nothing derived behind the cutoff kept it derives 245,951 times, where
+  the two books above pass (34,803, 30,273 with a year's horizon, and
+  30,004);
+  `::an_untrimmed_run_evicting_its_memo_for_its_as_of_shortcuts_alone_keeps_every_derived_result`,
+  which alone holds the first part: the weekly book over 200 names, whose
+  run keeping every result ends with 225,970 as-of shortcuts
+  (`Kernel::asof_memo_len`) and 30,344 derived results, evicted at a
+  threshold of 30,345, holds and derives exactly those 30,344, the same
+  digest (under the gate of before it held 10,965 and derived 30,728 with
+  a year's horizon, where the other three pass). Under `scripts/mutations/e-190-evict-all.patch`
+  (the eviction of before) all four fail: the weekly book derives 4,445,016
+  times (1,332,358 with a year's horizon), the ranked book's `covar` ledger
+  differs, the window book derives 5,189,758 times, and the 200 names hold
+  498 results and derive 3,186,012 times (5,462 and 2,421,782). `kernel/mod.rs` `memo_tests::
+  a_pinned_relations_results_are_kept_as_the_cutoff_passes_them`.
 - **E-136 (ST-8.3, E-90; the replay keeps the earliest row of a label
   where the append kept the latest) -- open, found by reading (Nov 25),
   not reproduced.** One appended batch holding two rows of an
@@ -4917,7 +5118,9 @@ batch driver agree on every corpus program. Each bless since:
   (W's Wednesday `(36 + 0.5) 2 / 71 − 1` and V's Friday `(47 + 1) 2 / 93
   − 1`, the book's to the bit) and the weekly test of E-163. Mutation:
   `scripts/mutations/e-164-store-amount.patch` (the store's amount: W's
-  day 0.0211 against the book's 0.0282).
+  day 0.0211 against the book's 0.0282). The owner overruled this reading
+  on Nov 29 for the store's amount on the day's close, the real return
+  (E-189).
 
 - **E-165 (06-performance 3.2, E-133, E-162, E-171; the calendar window
   read for the whole frame, and the window cache's counters out of the
@@ -5352,6 +5555,54 @@ batch driver agree on every corpus program. Each bless since:
   twelve days, and a clock on it decides at ES's closes); falsified:
   `scripts/mutations/e-178-calendar-by-name.patch`,
   `e-178-report-by-name.patch`.
+- **E-179 (Q-2.2, Q-9, P-3.5, ST-9.2; a plan asks for as many runs at once
+  as it has kernels).** Q-2.2 runs a grid's points "in parallel across
+  kernels sharing one data process", and Q-9 and P-3.5 give `plan run` a
+  `threads` without saying what it is when absent. The executor
+  (`plan/exec.rs::run_all`) asks kernel `i mod pool` for the i-th run of a
+  step, on `threads` workers, and the command line took `threads` from the
+  machine: its cores up to four, whatever the pool. A kernel holds a run,
+  with the history the run reads, for as long as the run lasts, so `abt plan
+  run --kernels 1` held four histories in one kernel. The pipeline starts
+  its plans that way: an agent's NQ plan of Nov 26, 2026, a base run and a
+  grid, was killed at its slot's 14 GB and peaks at 15.3 GB run by hand,
+  where the same plan with `--threads 1` peaks at 4.1 GB
+  (`docs/assessment.md`, "The agents again, and a plan's threads"). The
+  memory a deployment plans for is counted in kernels (ST-9.2), and the
+  number of kernels did not bound it. [D] Without `--threads`, `abt plan
+  run` and `abt plan reveal` ask for as many runs at once as the plan has
+  kernels (`cli::plan_on`): one with `--kernels 1`, which is also the
+  front's default, N with `--kernels N` or N `--kernel SOCKET`, and the
+  query service's own pool when the command is asked of it. `--threads N`
+  keeps its meaning: N runs at once whatever the pool. [D] The cost is time
+  and no result: a run does not depend on what runs beside it (A-D11, G3).
+  The plan above takes 2:44 on one kernel where it took about 1:45; a plan
+  that wants its grid in parallel names more kernels, or says `--threads`.
+  [D] `exec::Options::default()`, a library caller's, asks for one run at a
+  time where it asked for the cores up to four: it knows no pool, and one
+  history is what any pool can hold. No caller relied on four: the suites
+  that take the default threads run one reveal, and the briefs harness,
+  whose plans are one run each, now names its pool as the command line does.
+  [D] The bound is the pool's and not each kernel's: the i-th run still goes
+  to kernel `i mod pool` whichever worker takes it, so on several kernels
+  two runs can meet in one while another is idle. On one kernel, the
+  pipeline's case, it is exact. A worker bound to a kernel would make it
+  exact on any pool, and is open. [D] It bounds the runs asked for, not
+  every run a kernel holds: a run a `ledger` step reads is not released
+  when it ends (`exec::execute`, `held`), and its kernel holds it, with its
+  history, until the plan ends, as before. A plan of a `run` step, a grid
+  and a `ledger` of the run holds two runs at once on one kernel: the run
+  the ledger reads, and one run of the grid at a time.
+  `abt-tests/tests/plan_exec.rs::{a_plan_run_holds_as_many_runs_at_once_as_it_has_kernels,
+  threads_on_a_plan_run_says_how_many_runs_are_held_at_once_whatever_the_kernels,
+  the_executors_default_asks_for_one_run_at_a_time_on_any_pool,
+  a_run_a_ledger_step_reads_stays_held_beside_the_runs_asked_for}` (the
+  command's words through `cli::plan_served`, over kernel services that
+  count the runs they hold from a run's request to its release; the first
+  three on a grid no `ledger` step reads; no duration is asserted, and the
+  one wait, of the first runs for each other, ends by itself only in a
+  failing case); falsified: `scripts/mutations/e-179-threads.patch`.
+
 - **E-180 (P-3.4, P-7, 06-performance 3.1, E-126, E-133, E-134, E-135;
   protocol 1.4, and the retention horizon on the plan path).** E-126
   bounded what a run's kernel holds for `abt run` alone: the kernel
@@ -5671,6 +5922,82 @@ batch driver agree on every corpus program. Each bless since:
   passed over, the bars derived again read behind the horizon and
   `Fold::settle_late` halts the run in the same words, so no test holds
   the refusal at receipt apart from that halt (open).
+- **E-182 (D-2.3, D-2.4, D-7.7, E-102; a root's tick where its contracts'
+  definitions state none).** The Databento adapter states a root's
+  minimum price increment from the definition of the contract its series
+  holds (`min_price_increment`): at each session's day in `future.tick`
+  (E-102), and per contract in `future_spec` (D-2.4). Where the
+  definition has none, no tick is stated for that day, and a program
+  that reads `tick(A, T, Tk)` derives nothing there, silently. The
+  vendor's definitions lack it for most of the history of 18 of the
+  pipeline's 50 roots. Counted on the pulls on Nov 29, 2026, the outright
+  definitions with a tick of all: MES 7 of 35, MNQ 7 of 35, UB 5 of 65,
+  TN 5 of 49, QM 79 of 184, NIY 24 of 140, QG 79 of 184, 6B 43 of 141,
+  MGC 15 of 95, 6N 8 of 65, 6Z 24 of 106, CNH 6 of 155, RP 18 of 96, RY 0
+  of 8, DC 31 of 195, CSC 31 of 194, CB 31 of 191, DY 31 of 193. Every
+  definition of the other 32 roots has one. A store staged on Nov 27
+  states MES's tick from 2026-03-17 only, and a strategy sized with a
+  tick floor traded nothing on MES before that day. [D] The adapter
+  takes a root's tick (`tick_sizes`, `--tick-sizes 'ROOT=V;...'`) and reads it
+  where a contract's definition states none, that is no value or one
+  that is not a positive finite number. The day of a session whose held
+  contract's definition has none states the root's in `future.tick`, and
+  a contract of the root without one carries it in `future_spec`, held
+  or not. [D] It is a fallback and not an override: a definition's own
+  tick is kept wherever it has one. A root's tick has changed over the
+  years (ZT, 6E) and the definitions carry that history, which one value
+  per root would flatten. `--point-values` goes the other way and
+  replaces the definitions' `unit_of_measure_qty` for the whole root,
+  since that field is not the currency per point where the two differ
+  (E-68). [D] A value that is not a positive finite number is refused at
+  the option; `--point-values` refuses only what is not a number. A root
+  the option names that the read does not hold is passed over without a
+  note, as one named in `--point-values` is. [D] The stated tick is not
+  read for the root's grid (A-D53). That grid is the adapter's own, for
+  the back-adjustment: nothing stores it, `future.tick` and
+  `future_spec` are rows of the log, and the hot store takes a bar
+  relation's exponents from the prices it holds. Read there, a stated
+  tick would change no bar's price while the prices are on a decimal
+  grid (the same integers summed and divided once at a finer exponent
+  give the same `f64`), and a value on no grid up to 1e-9 would cost the
+  root its own. Left out, `--tick-sizes` changes `future.tick` and the `tick`
+  of `future_spec` and nothing else. A settlement price finer than the
+  root's grid is shifted in `f64` with the option as without it. [D] A
+  day states one tick. Two sessions of a root can close on one day (a
+  day session, then an evening that prints for minutes after the break
+  and not again until a later day), and each states its tick at that
+  day. Where the series rolls between them from a contract without a
+  definition tick to one with it, or the other way, the stated tick
+  beside the definition's would be two rows of one key that differ,
+  which a store refuses, ending the whole ingest. The day states the
+  definition's: a stated tick adds no row to a day that has one, and a
+  definition's takes the place of a stated one on its day. (Two
+  definitions' ticks that differ on such a day are refused as before.)
+  [D] The read's report counts, per root, the sessions whose day states
+  a definition's tick and those whose day states the root's
+  (`roots.ROOT.ticks_from_definition`, `ticks_stated`, in `--report
+  FILE`), and the ingest prints the two for each root the option names
+  and the read holds. An ingest without `--tick-sizes` writes the versions it
+  wrote before, and so does one that names a root whose definitions all
+  state a tick. [D] The option is `--tick-sizes` and not `--ticks`,
+  which is a flag of `abt data query` with another meaning (E-88): one
+  name could not be both a flag and an option with a value. Open, and
+  not changed here: `cli.rs::FLAGS` does not name `ticks`, so the
+  commands' one parser takes `query --ticks` for an option with a value
+  and `query` never sees the flag. For the same reason an ingest given
+  `--ticks 'ROOT=V'` would take it and read it nowhere: the Databento
+  ingest refuses it and names `--tick-sizes`.
+  `abt-data/tests/databento.rs::a_stated_tick_fills_the_days_whose_held_contract_states_none_and_replaces_no_definitions`,
+  `::a_stated_tick_changes_nothing_where_every_definition_states_one`,
+  `::a_tick_that_is_not_a_positive_finite_number_is_refused`,
+  `::a_day_of_two_sessions_states_the_definitions_tick_and_never_the_stated_one_beside_it`,
+  `::a_definitions_tick_that_is_no_increment_is_no_tick`,
+  `::the_tick_sizes_option_of_an_ingest_is_noted_counted_and_stored` (the
+  data layer's own program, `abt-data ingest`, which `abt data ingest`
+  runs too); falsified: `scripts/mutations/e-182-ticks.patch` (the stated
+  tick in the definition's place) and `e-182-one-tick-a-day.patch` (a
+  definition's tick a second row beside the stated one of its day).
+
 - **E-183 (K-4.2, K-4.4, K-4.7, 06-performance 3.1, E-126, E-133,
   E-146, E-180, E-181; a run is bounded by its window).** A run with a
   window read the whole stream: every tuple from the binding's first row, kept
@@ -5787,7 +6114,12 @@ batch driver agree on every corpus program. Each bless since:
     behind the eviction's cutoff such a read was answered as absent.
     With the stores trimmed, the memo of a run whose price relation is
     derived is evicted no further back than the executor's own floor
-    (`Fold::barrier`, `Kernel::price_is_derived`).
+    (`Fold::barrier`, `Kernel::price_is_derived`). The memo's horizon is
+    the program's, whatever the history kept: a run that keeps its whole
+    history evicts with it too (E-190, which that run's eviction follows
+    since the trunk's merge of Nov 30), and on a book on a bucket's
+    calendar derives a little more and holds less than with the year, each
+    result at most twice (E-190 gives the counts).
   - **The horizon test** is E-181's `Kernel::behind_horizon`: the
     stores are trimmed, a row was dropped, and the key is behind the
     eviction's last cutoff. This change reached it for a run that opens
@@ -6265,6 +6597,154 @@ batch driver agree on every corpus program. Each bless since:
   `e-184-resume-warms-the-history.patch`,
   `e-184-run-goes-on-behind-window.patch` (the amendment: `abt run` counts
   and goes on).
+- **E-188 (Definition D-2.3, Proposition D-2.4, K-4.1, E-34; an
+  instrument is its registry id, so two sources' instruments that share a
+  key are two).** The Bind stage named each instrument of the registry by
+  its key, the first `vendor_id` row's, and interned that name
+  (`bind.rs`, `symbols.intern(&key)`), so two instruments whose keys are
+  one string were one symbol. The registry attributes a key to an id by
+  (vendor, key) (Proposition D-2.4), and two vendors' keys can be one
+  string. Found on Nov 29 on the pipeline machine's production store, read
+  only: the equity store `/srv/absolute/store` holds 3,521 Databento
+  futures contracts beside Norgate's equities, and one of its 4,277 keys,
+  `127575`, names two instruments: id 65, EXC (Norgate asset 127575), and
+  id 1856, CNHZ8 (Databento instrument 127575, `future_spec` last trade
+  2018-12-31, point value NaN). The one symbol took CNHZ8's terms, which
+  `future_spec` applies through the id-to-symbol map (a futures contract
+  of point value 1), and `sim/future.rs::contract_expiries` closed any
+  EXC position on every bar from 2018-12-31 on as the contract's expiry:
+  seven of the pipeline's stored equity answers hold EXC positions after
+  2018 closed at once. The symbol kept one of the two ids (`Bound::ids`,
+  the one the catalog lists last, in listing-time order): where it kept
+  the equity's, as those answers show it did there, the run read EXC's
+  rows under it; where it kept the contract's, EXC's rows named an id the
+  binding did not hold and the run stopped (`instrument N is not in the
+  binding`), and a program naming EXC by its ticker was scoped to the
+  contract (E-99). An equity store of Norgate's instruments alone does not
+  show it. [D] An instrument is its registry id (Definition D-2.3): each
+  id of the catalog is a symbol of its own, named by its key as before
+  (`bind.rs::instrument_names`), so where no key is shared every name and
+  symbol, every figure and every run id is unchanged. A key several
+  instruments share names the one registered first, the lowest id, so an
+  instrument keeps its name when another source is added to the store;
+  each other one is named `KEY@VENDOR` (`127575@databento`), or `KEY#ID`
+  when it has no vendor or that name is another instrument's key or name,
+  with a `#` more until it is neither, so no two ids are one symbol
+  whatever the keys hold. The names of the instruments that own their
+  key borrow it, and a vendor is held once, not once per id: the Bind
+  stage keeps no more copies of a registry's keys than before. The data
+  layer's text queries agree: `abt data query`'s `for KEY` and `where A =
+  KEY` take a shared key as the lowest id's, as before, and the names a
+  run gives the others, `KEY@VENDOR` (that vendor's key) and `KEY#ID`
+  (`abt-data/src/cli.rs::key_id`). A contract's terms
+  (`instrument`'s multiplier, `future_spec`, `option_spec`), its ticker
+  spans, chains and rolls are its id's, and so are the stream's rows, a
+  run's stored tables (by registry id, `outputs.rs::instrument_ids`) and
+  what the query layer prints (an id's ticker, `report.rs`'s
+  `contribution`). What a reader sees differently: on the pipeline's
+  store EXC is still `127575` and CNHZ8, which no equity program reads,
+  is `127575@databento`; a stored run made before shows EXC's positions
+  closed by `contract_expiry` events from 2018-12-31 on, and returns that
+  differ from that day on from a run's now, which holds EXC; its rows name
+  EXC by the id the one symbol kept (65 there), as a run's now do. **What a
+  stored run meets:** a run's id, `H(H(P), β, π, mode)` (A-4.1), holds no
+  build, and this entry changes neither β nor a program's hash, so a run
+  made before on a store that shares a key has the id it had (the review
+  measured it on the test's store across the two builds: the same run and
+  binding ids, another result digest). Where its answer moved (a run that
+  held EXC, or could have, after 2018-12-31 on the pipeline's store), its
+  run made again into a store that still keeps its outputs
+  (`kernel.<run>.*`, the last 256 runs, `abt-data/src/store.rs`) is
+  refused at its write, `two rows of one identity at one time and receipt
+  time differ`, since the outputs that grow are added to
+  (`outputs.rs::write`, E-133's open item); a run whose answer did not
+  move writes the rows it wrote. And a checkpoint an earlier build took
+  on such a store is refused on resume, `its symbols differ` (`fold.rs`),
+  the binding holding one symbol more. So before the seven answers are
+  made again on the pipeline's store, the deployment drops the kept runs'
+  outputs there (`Store::set_derived_kept` to none and `prune_derived`;
+  `abt data gc` keeps current versions, and no command drops them), or
+  makes them into a store that holds no `kernel.*`, as
+  `scripts/bench-mw14.sh` requires. Rejected: (vendor, key) as the
+  identity, since a vendor's key can name another id over a later span
+  (D-2.4), and the plain key for the instrument of the program's class
+  (the Norgate adapter registers its equities with no class, so a class
+  does not tell them from a contract, and a name would depend on the
+  program). Test:
+  `abt-tests/tests/identity.rs::an_equity_and_a_futures_contract_of_two_sources_sharing_a_key_are_two_instruments`
+  (an equity source's EXC and a Databento contract CNHZ8, both keyed
+  127575, the contract listed first and its last trade on the window's
+  third day: a program buying every name holds EXC through it, two fills
+  and no `contract_expiry`; the binding's symbols are `127575`,
+  `127575@databento` and `E1`, the shared key's two of two registry ids,
+  EXC's the lower, EXC with no terms and the contract with its own),
+  `::a_name_made_for_an_instrument_whose_key_another_has_is_no_other_instruments_key`
+  (sources keying instruments `127575@databento` and `127575#ID`, ID
+  CNHZ8's: CNHZ8 is `127575#ID#`, five instruments five symbols of five
+  ids, found by the review, where `KEY#ID` was not checked and two ids
+  were one symbol), and `abt-data/src/cli.rs::tests` (a shared key and a
+  run's names of the other instrument in a text query). Falsified:
+  `scripts/mutations/e-188-key-alone.patch` (every instrument named by
+  its key alone: EXC closed as the contract's expiry on every bar from its
+  last trade).
+- **E-189 (E-164's open question, the owner's decision of Nov 29; a
+  dividend going ex on a split's day is what a holder of a share before
+  the split has).** E-164 left to the owner which reading of Norgate's
+  amount on a split's day is right, and made the library follow the
+  Python book: `(P + D F) F / P0 − 1` with D the store's amount, that is
+  `(P + c) F / P0 − 1` with the lake's amount c. Real data settles it.
+  DowDuPont, 2019-06-03: a 1-for-3 reverse split (factor 0.333333) and
+  one Corteva share for each new DD share. Norgate's lake amount is 8.99,
+  a third of a Corteva share at 26.97, per share before the split; the
+  store holds 26.970026, the adapter's `amount = c / factor`
+  (`norgate.rs`), per share after it. DD's close went from 30.52 to
+  76.099998. A holder of 3 old shares ($91.56) ended with 1 DD share
+  ($76.10) and 1 Corteva share ($26.97): +12.6%. The base library gave
+  −7.1% (the book's reading) and the build of Oct 20 +71.5% (`(P F + D) /
+  P0`, one period on the closes). [D] The owner chose the real return,
+  which is the adapter's reading: the day's total return is
+  `(P + D) F / P0 − 1` with D the store's amount (equivalently
+  `(P F + c) / P0 − 1`), at the bucket's last bar (`dividend_reinvested`'s
+  X is `D − S`, no longer times L's split factor), and the earlier-bar
+  form of E-163 agrees with it: a dividend going ex at an earlier bar of
+  the bucket compounds as `1 + D / C` at its ex-date's close C (E-163's
+  `1 + D F / C`), the day's `(C + D) F / C0` over its price move
+  `C F / C0`. The library no longer reads `split@base`. On a day with no
+  split the factor is 1 and every result is the bits it was: no golden
+  run of the corpus moves (`tv_golden`: the synthetic markets pay no
+  dividend on a split's day), nor `mw14_parity` or `eval_set`, and
+  `tests/golden/program_hashes.tsv` changes for the five programs linking
+  `dividend_reinvested` (`low_volatility`, `momentum_12_1`,
+  `short_term_reversal`, `total_return_momentum`, `mw14`), with their run
+  ids. **The book has the same error:** `data.py`'s
+  `(close + div_cash) * split / previous close` adds the lake's amount,
+  per share before the split, to a close after it. So MW14 against the
+  canon now differs on the weeks that hold a split-day dividend of a held
+  name, where E-161 to E-164 had every week equal: E-164 counts the lake's
+  42 split days with a dividend and 3 weeks of the Nov 25 residual moved
+  by them (between 8e-15 and 1e-4, its switch 2); this entry's run on the
+  parity store is not measured here. A second case from the same replay,
+  HON on 2026-06-29: factor 0.5, store amount 221.0, close 232.21 to
+  227.80, under this reading −3.4% (the book's −27.2%). The record looks
+  wrong at the vendor (a factor of one half the close does not show, and
+  $110.50 an old share): a vendor record to look at, and no case in the
+  code. Tests (the ones E-163 and E-164 named, now asserting this
+  reading):
+  `abt-tests/tests/dividend_week.rs::a_dividend_going_ex_on_a_splits_day_is_what_a_holder_of_a_share_before_it_has`
+  (DD's four numbers: `(76.099998 + 26.970026) 0.333333 / 30.52 − 1` to
+  the bit, +12.57%, the holder's to 1e-5),
+  `::a_daily_return_is_the_days_factor_to_the_bit` (renamed from
+  `a_daily_return_is_the_books_daily_factor_to_the_bit`: W's Wednesday
+  `(36 + 0.25) 2 / 71 − 1`, 2.113%, and V's Friday `(47 + 0.5) 2 / 93 −
+  1`, 2.151%, where the book's reading gave 2.817% and 3.226%),
+  `::a_weekly_return_compounds_each_dividend_at_the_close_of_its_ex_date`
+  (W's week 7.991% against the book's 8.736%, V's 6.742% against 7.865%;
+  W's dividend compounded at its Wednesday's close, `1 + 0.25 / 36`, and
+  V's reinvested at the label, 0.5 where it was 1). Mutation:
+  `scripts/mutations/e-189-book-reading.patch` (the book's reading: the
+  three tests fail). `e-164-store-amount.patch` is removed, its mutation
+  being this entry's decision, and `e-163-one-period.patch` is written
+  again on the new rules (it fails the weekly test as before).
 - **E-98 (D-2.3, D-7.7; the GICS levels below the sector).** The Norgate
   adapter emitted only level 1 of `classification/classification_full`
   (the sector), while the lake holds the four GICS levels of its snapshot.
@@ -6340,11 +6820,13 @@ batch driver agree on every corpus program. Each bless since:
   fills a run's mask keeps, and in `abt metrics` over the whole run),
   and `METRIC_NAMES` and `objective_value` know their names, so a
   `report` block, a `compare` step and an `objective` take them:
-  - `return`: the mean bar P&L over the fixed base (the report block's
-    capital, else the first NAV kept), times the periods a year, which is
-    the guideline's "average return % a year on the fixed base";
-    `mar`: `return` over the deepest fall of the cumulative P&L from its
-    peak as a share of the base (NaN without a drawdown);
+  - `return`: the mean bar P&L (since E-185 the mean P&L of a report
+    period, a day on a report by day) over the fixed base (the report
+    block's capital, else the first NAV kept), times the periods a year,
+    which is the guideline's "average return % a year on the fixed base";
+    `mar`: `return` over the deepest fall of the cumulative P&L (since
+    E-185 the report periods') from its peak as a share of the base (NaN
+    without a drawdown);
     `drawdown_duration`: `max_drawdown_duration` under the name the
     guideline uses.
   - The round trips (`convention_metrics`'s: a security's position from
@@ -6387,6 +6869,198 @@ batch driver agree on every corpus program. Each bless since:
     `report_tables.rs` (the three tables of a grid plan). Falsified by
     `scripts/mutations/q-3.1-hit-rate.patch` (a flat trade counted as a
     win).
+- **E-185 (Q-3.1, Q-3.2, Q-5.1, K-7.1, E-58, E-95; a plan's returns are
+  its run's report periods).** E-58 gave the query layer a run's report
+  periods (`period_by_day`, `period_days`), and only `abt run`'s print read
+  them (`convention_metrics_on`). A plan read every series per decision
+  bar and annualised it with the report block's `periods N per year`: an
+  outcome's `returns` and curve (`masked_curve` of the metric curve), and
+  through them the grid's PBO and sub-period Sharpe ratios, a
+  walk-forward's stitched out of sample, the deflated Sharpe ratio's `n`,
+  skewness and kurtosis and the short-sample warnings; the claims' and
+  tests' `returns of RUN` and `grid NAME` (`plan::inputs`); and `return`
+  (`trade_metrics`: the net profit over the count of bars), with `mar`. On
+  an intraday book reported by day these were the bars' figures scaled as
+  days. Measured on Nov 28, 2026 with ES on `minutes(3)` from 2010-06-07 to
+  2026-11-25, reported on `sessions of "ES"` at 252 a year: a grid
+  outcome's `returns.n` 1,541,534, its Sharpe ratio -0.1194 (the
+  three-minute bar's mean over its deviation times √252), its volatility
+  0.000265; `return` and `mar` small by the bars in a day; and the client
+  computing alone for 107 minutes after its 16 runs, PBO walking 1.2
+  million rows for each of its 12,870 splits, once for the grid and once
+  for the `pbo on grid` claim. [D] One definition of a run's periods under
+  a mask, in the metrics library: `periods_kept` (the rows a claim reads,
+  and what `return` is a mean over) and `period_curve` (the curve an
+  outcome reads). The bars a mask keeps, each on its own time, are grouped
+  into the periods the run's report states. Per decision bar, when the
+  report calendar is the decision calendar (or another calendar, with its
+  `period_note`), a row is a kept bar's own return (`Run::bar_returns`)
+  and the curve `masked_curve` of the metric curve, as before. Per day, on
+  `days` or a sessions calendar, a row is a day at its first instant, its
+  kept bars' returns summed on a fixed base and compounded otherwise, as
+  `period_returns_on` makes them for `abt run`, which is the definition
+  with every bar kept; on a sessions calendar every day of it from the
+  first kept bar's to the last kept bar's is a row, a day without a bar
+  counting zero when its first instant is kept, and a day whose bars are
+  all masked out none. The curve is built as `masked_curve` builds it from
+  bars: the first kept bar's equity, then a point per day compounding the
+  return of its kept bars after that one, at the time of its last kept
+  bar. A hold-out's or a fold's boundary inside a day leaves that day once
+  on each side with the bars that side keeps. [D] Every plan path reads
+  it: `exec::run_one` (the outcome's `returns`, `n` the periods, its curve
+  and so PBO, the sub-periods, the walk-forward, the deflated Sharpe ratio
+  and the warnings; its `window` stays the first and last kept bar's
+  time), `inputs::returns` and `inputs::grid` (a claim's or a test's
+  `returns`, a row a day, the grid's runs on the days they share), and so
+  `abt test` and `abt claim` outside a plan. A row's stamp is its day's
+  first instant, before the day's own bars and after those of a day
+  before it the calendar lacks (E-186), so a claim's `window` (its rows'
+  first and last stamps, which its trial id hashes) can begin before its
+  mask's first bar or end after its last, and an in-sample row of a
+  `blocks` hold-out can carry an embargoed day's instant; every bar a row
+  holds is one its mask keeps. Rejected: a masked side's row at its first
+  kept bar (a day's stamp would then depend on the mask, and the grid's
+  runs and the two sides of a reveal would not share it). `trade_metrics`'
+  `return` is the kept bars' net profit over the count of the periods
+  kept (per bar the same count as before, the bars' own, no row built),
+  and its drawdown on the base is the deepest fall of the periods'
+  cumulative P&L, `abt run`'s additive drawdown (per bar the same fall as
+  before): the outcome's compounded drawdown is the day curve's, and a
+  MAR is a return over the drawdown of the same series; a fall inside a
+  day is not seen, as in the day curve. `mar` is the one over the other.
+  Where a plan and `abt run` state one quantity they agree: the periods,
+  the Sharpe ratio, the volatility (the plan's sample deviation, `abt
+  run`'s population one, √(n/(n−1)) apart), the CAGR and drawdown of the
+  compounded periods, and on a fixed base `return` and `annual_return`,
+  the drawdown on the base and `abt run`'s additive drawdown, `mar` and
+  the one over the other. [D] Reported on its
+  decision calendar nothing changes, to the bit: every plan figure, the
+  stored `query.<plan>.*` and `query.trials` rows, the plan's hash, the
+  runs and their `kernel.<run>.*` rows. Of the corpus, 23 strategies (on
+  `base`, `resampled_momentum` daily on `daily`) and MW14 (weekly on
+  `weekly`) are so reported. `opening_gap` (minutes reported on `days`)
+  and R8L (minutes on `sessions of "ES"`) are reported by day: their
+  plans' outcomes, verdicts and warnings change, `returns.n` from the bars
+  to the days, the Sharpe ratio, volatility, CAGR, Sortino, `return`, the
+  drawdown on the base and `mar` to their scale, PBO and the deflated
+  Sharpe ratio to the days, the short-sample warning in years of days.
+  `abt run`'s figures of a run do not change with this entry (E-186 is
+  the one that moves R8L's); `abt metrics` prints `return`, the drawdown
+  on the base and `mar` per day as a plan does, and its other groups as
+  before. [D] What is stored
+  for a program reported by day: a plan made before and after has the
+  same hash and the same runs (the run id, `kernel.<run>.*`) and other
+  figures in
+  `query.<plan>.outcomes` (every metric column, `n` the days), in the
+  `sharpe` of its `query.trials` rows (the per-period ratio, now a day's),
+  and in its claims' and tests' rows (the input a row a day at the day's
+  first instant, so a claim's `window`, its trial id and its verdict).
+  A lineage whose trials were stored before mixes per-bar ratios with
+  per-day ones in `var_trials`, which the deflated Sharpe ratio reads.
+  Open, left as they were: `trading_metrics` annualises turnover, the
+  cost and impact drags and so the capacity over the book's rows (`years`,
+  the rows over `periods_per_year`), in `abt metrics` and a plan alike,
+  small by the bars in a day on such a book (03-query 3.1 and `abt plan`'s
+  help say so); `abt metrics`' return group
+  and sub-period Sharpe ratios stay the metric curve's per bar beside its
+  period line, as `golden/study/metrics.json` freezes them (E-58, E-66).
+  `pbo_cscv`'s cost per row is unchanged: on 4,243 days and 15 trials a
+  split reads every row once per trial and side, about 3.3·10⁹ reads over
+  the 12,870 splits, seconds where 1.2 million bars took most of the 107
+  minutes.
+  `abt-tests/tests/plan_periods.rs::an_intraday_plan_reported_by_day_states_the_days_abt_run_states`
+  (ES on six minute bars a session, a grid of four points reported on
+  `days` and on `sessions of "ES"`: every outcome's periods, Sharpe ratio,
+  volatility, CAGR, drawdown, `return`, drawdown on the base and `mar`
+  are `abt run`'s, a claim's input has a row a day, the bootstrap and PBO
+  claims read the days, the short-sample warning counts half a year of
+  days),
+  `::reported_on_its_decision_calendar_the_book_is_its_bars_as_before`,
+  `::a_hold_out_inside_a_day_reports_that_day_once_on_each_side`,
+  `::a_walk_forwards_folds_count_the_days_of_their_windows` (each fold's
+  days, and the P&L of the bars it keeps in them),
+  `::a_plan_run_halted_behind_its_window_and_made_again_whole_reports_the_days_of_the_whole_run`
+  (with E-180 in the tree: a window run that halts behind its window and
+  is made again whole says so in `made_whole` and reports the days, the
+  figures, the curve and the stored rows of the plan executed with
+  `--history all`, to the bit);
+  `abt-tests/tests/metrics_store.rs::on_its_decision_calendar_a_corpus_programs_plan_reads_its_bars_to_the_bit`
+  (every corpus program and both books: the curve, a claim's returns,
+  `return` and the drawdown on the base of the bar path to the bit under
+  four masks on the 24 reported on their decision calendar, and the two
+  reported by day named);
+  `abt-query/tests/periods.rs` (by hand: the bars of the decision calendar
+  to the bit, a boundary inside a day on `days` and on a sessions
+  calendar, a block,
+  `::on_a_fixed_base_the_drawdown_and_mar_are_abt_runs_additive_figures`).
+  Falsified: `scripts/mutations/e-185-plan-bars.patch` (the outcome's
+  curve the bars' again).
+- **E-186 (K-7.1, V-4.5, E-58, E-104, E-178; a bar on a day the report
+  calendar lacks belongs to the next day it has).** `period_returns_on`
+  kept the days of a sessions calendar from the run's first day to its
+  last, each with its own UTC day's bars, so a bar on a day the calendar
+  lacks was in no period and its P&L in no figure: Sunday evening's bars
+  of CME's electronic session (Monday's, E-104), and a day the root's
+  session row is missing while the program trades (a pull that cut the
+  day, the finding of E-178). On ES `minutes(3)` (Nov 28, 2026) the day
+  figures' `total_pnl` was 8 % away from the trades' net profit. [D] A bar
+  belongs to the first day of the calendar on or after its own day, and
+  after the calendar's last day to that day. The calendar is the report's
+  whole `period_days` (the binding's sessions), not the days of the run's
+  span: a bar's day is neither the run's nor a mask's, so a run cut short
+  (a trailing or `after` hold-out's in-sample run, a fold's train or test
+  run, a store that ends on a Sunday evening) has the periods of the
+  longer run over its bars, its last perhaps a part of a day stamped
+  after its last bar, and a longer run only adds to that day. Rejected:
+  the calendar's days within the run's span (a run's last bars on a day
+  the calendar lacks fell back to the day before, which the longer run
+  then gave up: the same bar in another period by where the run ended).
+  A calendar without a day (`sessions of` a root the binding holds no
+  session of; R8L's of Nov 26, E-178) is the UTC days, as on `days`, and
+  `abt run` prints a note and a plan warns (bias `report`,
+  `metrics::period_fallback`), where its periods were none and a plan's
+  `n` 0. `abt run`'s figures and `--returns` and a plan's (E-185) read
+  the one grouping (`metrics::grouped`), and the periods' P&L is the NAV's
+  change. [D] A bar's day is its UTC day, as the kernel's `period_days`
+  are the UTC days of the sessions' closes (`report_periods`): a session
+  that crosses midnight UTC keeps the bars before midnight on the day
+  before when the calendar has that day (Monday evening's in Monday's
+  period, not Tuesday's), as before, and only a day the calendar lacks
+  moves. Assigning a bar to its session's `(open, close]` needs the
+  sessions' windows in the report, which it does not carry: open. R8L's
+  primary sessions (E-176) lie inside their UTC day. [D] What changes:
+  `abt run`'s period figures and `--returns` of a run reported on a
+  sessions calendar with a bar on a day it lacks, and its plans' (a
+  fold's or an in-sample run cut on such a day has one period more, the
+  next session with those bars), and of a run on a sessions calendar
+  without a day. R8L
+  reports on `es_days = sessions of "ES"` and decides at each root's own
+  session + 30 min, so a decision bar falls on a day without an ES
+  session when another root has a session that day or ES's row of the
+  day is missing: on those days its printed figures and its `--returns`
+  rows change (that day's P&L in the next ES day's, where it was lost),
+  and with them `scripts/panel.sh`'s `returns_sha`, which hashes the
+  `--returns` file of report periods, not the bars; its book, fills and
+  decisions do not. On the synthetic fixture every root trades every day
+  and `golden/study/metrics.json` is unchanged. `opening_gap` reports on
+  `days`, where every bar's day is a period: unchanged. No other corpus
+  program reports by day.
+  `abt-query/tests/periods.rs::a_bar_on_a_day_off_the_report_calendar_counts_in_the_next_day_on_it`
+  (a Sunday evening bar in Monday's period, one after the calendar's last
+  day in the last one, the periods' P&L the NAV's change),
+  `::a_boundary_between_a_session_and_the_evening_before_it_splits_its_bars_and_counts_the_session_once_a_side`,
+  `::a_run_cut_short_has_the_periods_the_longer_run_has_over_its_bars`
+  (a run ending on Sunday evening: its last period Monday's),
+  `::a_sessions_calendar_without_a_day_is_the_utc_days_and_says_so`;
+  `abt-tests/tests/plan_periods.rs::an_intraday_plan_reported_by_day_states_the_days_abt_run_states`
+  (six month ends with ES's bars and no ES session: `abt run`'s days hold
+  every bar's P&L, and the plan's are those days),
+  `::a_walk_forwards_folds_count_the_days_of_their_windows` (a fold cut on
+  such a month end holds the next session with those bars),
+  `::a_report_on_a_sessions_calendar_without_a_day_is_by_utc_day_and_says_so`
+  (`sessions of "NQ"` on a market without NQ). Shown on the tree as it
+  was by its mutation, which restores the drop: falsified by
+  `scripts/mutations/e-186-off-calendar-dropped.patch`.
 
 ## Layout
 

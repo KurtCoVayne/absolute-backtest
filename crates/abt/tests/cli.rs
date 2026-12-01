@@ -962,3 +962,22 @@ fn a_window_run_that_halts_on_what_its_window_dropped_is_made_again_whole_and_sa
     drop((kept, alone));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `abt --version` and `-V` print one line and nothing else, `abt VERSION
+/// (BUILD)`: the crate's version and the identity the build script gave the
+/// build (`scripts/build_id.rs`), which is never empty.
+#[test]
+fn version_prints_the_crates_version_and_the_builds_identity() {
+    for flag in ["--version", "-V"] {
+        let out = abt(&[flag]);
+        let (stdout, stderr) = text(&out);
+        assert_eq!(out.status.code(), Some(0), "{}: {}", flag, stderr);
+        assert_eq!(stderr, "", "{}", flag);
+        let id = stdout
+            .strip_prefix(concat!("abt ", env!("CARGO_PKG_VERSION"), " ("))
+            .and_then(|rest| rest.strip_suffix(")\n"))
+            .unwrap_or_else(|| panic!("{}: {:?}", flag, stdout));
+        assert!(!id.is_empty() && id.trim() == id && !id.contains('\n'), "{}: {:?}", flag, stdout);
+        assert_eq!(id, env!("ABT_BUILD"), "{}: the identity printed is the build's", flag);
+    }
+}

@@ -38,26 +38,23 @@ library catalog {
     # the bucket's last price. `Ex < L` bounds the ex-date before T, so its
     # close is read causally (WF-6, E-163). A dividend going ex on a split's
     # day is held per share after the split, the vendor's amount over the
-    # factor (the Norgate adapter's rescaling); times the day's factor it is
-    # the vendor's amount, which the book adds to the day's close before
-    # the split, (close + D) split (E-164). On the base calendar L is the
-    # bar and G is 1.
+    # factor (the Norgate adapter's rescaling), in the shares the day's close
+    # is in: added to that close before the day's factor, (close + D) split,
+    # it is what a holder of a share before the split has (E-189). On the
+    # base calendar L is the bar and G is 1.
     rel dividend_reinvested(A: Equity, @T, X: Price<USD>, G: Scalar)
     dividend_reinvested(A, T, X, 1.0) :- dividend_at(A, T, D), prev(T, T1), close@base(A, L, _) asof T,
-        FL = case { split@base(A, L, F0) -> F0 ; else -> 1 },
-        N = count(Ex) over (dividend(A, T, Ex, _, _), Ex > T1, Ex < L, close@base(A, Ex, _)), N = 0, X = D * FL.
+        N = count(Ex) over (dividend(A, T, Ex, _, _), Ex > T1, Ex < L, close@base(A, Ex, _)), N = 0, X = D.
     dividend_reinvested(A, T, X, G) :- dividend_at(A, T, D), prev(T, T1), close@base(A, L, _) asof T,
-        FL = case { split@base(A, L, F0) -> F0 ; else -> 1 },
         S = sum(Amt) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, _)),
-        G = prod(1 + Amt * F / C) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, C),
-            F = case { split@base(A, Ex, F0) -> F0 ; else -> 1 }),
-        X = (D - S) * FL.
+        G = prod(1 + Amt / C) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, C)),
+        X = D - S.
 
     # Total return from the entity's previous row with each dividend
-    # reinvested at the close of its ex-date, as the book compounds the
-    # daily (close + D) split / previous close over the bucket (E-163):
+    # reinvested at the close of its ex-date, as a daily
+    # (close + D) split / previous close compounds over the bucket (E-163):
     #   1 + R = (P + X) F / P0 x G.
-    # On the base calendar it is the day's (P + D F) F / P0.
+    # On the base calendar it is the day's (P + D) F / P0 (E-189).
     rel total_return(A: Equity, @T, R: Scalar)
     total_return(A, T, R) :- close(A, T, P), not dividend_at(A, T, _), prev_row(A, T, T0), close(A, T0, P0),
         split_factor(A, T, F), R = P * F / P0 - 1.

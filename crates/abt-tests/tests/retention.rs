@@ -1902,7 +1902,8 @@ fn a_trimmed_run_that_goes_on_over_a_tuple_received_late_writes_what_the_whole_r
 /// read, `halt_behind_window`).
 /// Each completes, writes the whole run's digest, answers no read behind
 /// its horizon with nothing, answers at least `least_reads` there from what
-/// it kept of the entities, and holds fewer rows (ERRATA E-184). What each
+/// it kept of the entities, holds fewer rows (ERRATA E-184), and keeps no
+/// result for the run (`Kernel::memo_kept_for_run`, E-190). What each
 /// made, printed, and every way one of them falls short in the panic.
 fn kept_equals_whole(p: &Program, ds: &Dataset, what: &str, runs: &[(usize, bool)], least_reads: usize) {
     let (whole, k0) = run_kernel(p, ds, ExecConfig::from_program(p)).unwrap_or_else(|e| panic!("{}: the whole run: {}", what, e));
@@ -1954,6 +1955,9 @@ fn kept_equals_whole(p: &Program, ds: &Dataset, what: &str, runs: &[(usize, bool
                 }
                 if s.trimmed_rows == 0 || k.store_rows() >= k0.store_rows() {
                     failed.push(format!("{}: nothing trimmed ({} rows held of {})", label, k.store_rows(), k0.store_rows()));
+                }
+                if k.memo_kept_for_run() > 0 {
+                    failed.push(format!("{}: {} results kept for the run (E-190's keep is the untrimmed run's)", label, k.memo_kept_for_run()));
                 }
             }
             Err(e) => failed.push(format!("{}: halted: {}", label, e)),
@@ -2019,6 +2023,44 @@ fn a_trimmed_weekly_run_reads_the_previous_row_of_a_name_absent_for_months() {
         (300..480).contains(&i)
     });
     kept_equals_whole(&p, &ds, "weekly_open_before with BBB absent for 180 days", &[(1, false), (4, false), (1, true), (4, true)], 1);
+}
+
+/// The case above with `week_open` observed: one relation the two histories
+/// keep each its own way. A run that keeps its whole history pins it
+/// (ERRATA E-190, `Kernel::memo_pinned`) and keeps its results for the run
+/// as the cutoff passes them, its memo evicted at every barrier, writing the
+/// whole run's digest; a run whose stores are trimmed pins nothing and keeps
+/// nothing for the run, and reads BBB's week before its absence behind its
+/// horizon from the tuples it keeps of each entity (E-184), as the whole
+/// run, alone and on four workers, under the set and the block evaluators.
+#[test]
+fn a_trimmed_run_reads_an_observed_relation_at_a_names_previous_row_from_what_it_keeps_of_each_entity() {
+    let src = abt_tests::StrategyParts {
+        name: "weekly_open_observed".into(),
+        needs: "need bars @1d   need listing".into(),
+        uses: "calendar, book".into(),
+        calendars: Some("weekly = weeks(1)".into()),
+        clock: "decide on weekly".into(),
+        universe: "universe(A, T) :- listed@weekly(A, T).".into(),
+        params: "    qty : Quantity<Shares> = 10 shares".into(),
+        rules: "    rel week_open(A: Equity, @T, O: Price<USD>)\n    week_open(A, T, O) :- universe(A, T), O = first(X) over (T1 in bucket(weekly, T), open(A, T1, X)).\n    rel since(A: Equity, @T, R: Scalar)\n    since(A, T, R) :- universe(A, T), prev_row(A, T, T0), week_open(A, T0, O0), close@weekly(A, T, P), R = P / O0 - 1.\n    observe week_open".into(),
+        decides: "    decide(T, trade(A, qty)) :- since(A, T, R), R > 0, flat(A, T).\n    decide(T, trade(A, Q)) :- held(A, T, Q0), since(A, T, R), R < 0, Q = -Q0.".into(),
+        report: "calendar weekly   periods 52 per year".into(),
+        ..Default::default()
+    }
+    .render();
+    let p = abt_tests::program(&src, "weekly_open_observed");
+    let days = abt_kernel::data::business_days((2020, 1, 2), 700);
+    let ds = without(abt_kernel::data::synthetic_daily(&["AAA", "XYZ", "BBB", "SPY", "DDD"], (2020, 1, 2), 700, 11), "BBB", &days, |i| {
+        (300..480).contains(&i)
+    });
+    let (whole, _) = run_kernel(&p, &ds, ExecConfig::from_program(&p)).unwrap();
+    let mut cfg = ExecConfig::from_program(&p);
+    cfg.memo_min = 0;
+    let (evicted, k) = run_kernel(&p, &ds, cfg).unwrap();
+    assert_eq!(tv::digest(&evicted), tv::digest(&whole), "the untrimmed run, its memo evicted at every barrier");
+    assert!(k.memo_kept_for_run() > 0, "the untrimmed run, its memo evicted at every barrier, keeps nothing for the run");
+    kept_equals_whole(&p, &ds, "weekly_open_observed with BBB absent for 180 days", &[(1, false), (4, false), (1, true), (4, true)], 1);
 }
 
 /// The second of the review's cases: on a session clock a `rows` window's

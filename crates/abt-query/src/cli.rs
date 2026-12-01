@@ -133,6 +133,9 @@ pub fn run_lines(conn: Connection, run: &str, calendar: &str) -> Result<RunLines
     if let Some(note) = r.report.get("period_note").and_then(|n| n.as_str()) {
         lines.push(format!("note: {}", note));
     }
+    if let Some(note) = metrics::period_fallback(&r) {
+        lines.push(format!("note: {}", note));
+    }
     let cm = metrics::convention_metrics_on(&r, ppy, by_day, days.as_ref());
     lines.push(match r.base_capital() {
         Some(b) => format!(
@@ -462,7 +465,7 @@ fn short(h: &str) -> &str {
 
 fn plan_usage(io: &mut dyn Io) -> i32 {
     complain!(io,
-        "usage:\n  abt plan check  PLAN [SOURCES...] [--study NAME] [--history window|all] [--json]   (the plan's normal form, its hash H(Π), its steps in order and the trials it will count; with --history, whether the plan runs with it)\n  abt plan run    PLAN [SOURCES...] [--study NAME] [--threads N] [--history window|all] [--dry-run] [--json]   (every step but the reveals; the runs, trials and outcomes written to the data layer)\n  abt plan reveal PLAN STEP [SOURCES...] [--study NAME] [--history window|all] [--json]   (one reveal step: the committed point over the whole sample, the embargoed bars reported)\n  abt plan report PLAN [SOURCES...] [--study NAME] [--json]   (the latest execution's outcomes, from the data layer)\n  abt plan drop   PLAN [SOURCES...] [--study NAME]   (the plan leaves query.plans; its bindings are unpinned; its trials stay)\n  (--store DIR | --data SOCKET) [--kernel SOCKET | --kernels N]: the data layer, and the kernels the runs are spread over; or --query SOCKET, the query service (abt query serve) that runs the command\n  --history window|all: the history every run keeps while it runs. By default a run keeps only its window (the rows behind its retention horizon are dropped at every decision bar, E-126, E-180), and all of it when a `ledger` step reads it; a run that kept only its window and halts on what is behind it (a read whose rows its horizon dropped, E-180; a tuple received too long after its bar, E-181) is made again with all of it, which the horizon does not bound, and the execution says so. `all` keeps every run's history; `window` keeps none: a plan with a `ledger` step is then refused before any run is made (by `check` and `--dry-run` too), and a run that halts stays halted. No other command takes it"
+        "usage:\n  abt plan check  PLAN [SOURCES...] [--study NAME] [--history window|all] [--json]   (the plan's normal form, its hash H(Π), its steps in order and the trials it will count; with --history, whether the plan runs with it)\n  abt plan run    PLAN [SOURCES...] [--study NAME] [--threads N] [--history window|all] [--dry-run] [--json]   (every step but the reveals; the runs, trials and outcomes written to the data layer; an outcome's metrics, a claim's returns and PBO over the run's report periods: its decision bars, or its days when the report calendar is `days` or a sessions calendar; the trading group's turnover and cost drags annualised over the book's rows)\n  abt plan reveal PLAN STEP [SOURCES...] [--study NAME] [--history window|all] [--json]   (one reveal step: the committed point over the whole sample, the embargoed bars reported)\n  abt plan report PLAN [SOURCES...] [--study NAME] [--json]   (the latest execution's outcomes, from the data layer)\n  abt plan drop   PLAN [SOURCES...] [--study NAME]   (the plan leaves query.plans; its bindings are unpinned; its trials stay)\n  (--store DIR | --data SOCKET) [--kernel SOCKET | --kernels N]: the data layer, and the kernels the runs are spread over; or --query SOCKET, the query service (abt query serve) that runs the command\n  --threads N: the runs asked for at once, each held with its history while it runs (default: as many as the kernels, one with --kernels 1)\n  --history window|all: the history every run keeps while it runs. By default a run keeps only its window (the rows behind its retention horizon are dropped at every decision bar, E-126, E-180), and all of it when a `ledger` step reads it; a run that kept only its window and halts on what is behind it (a read whose rows its horizon dropped, E-180; a tuple received too long after its bar, E-181) is made again with all of it, which the horizon does not bound, and the execution says so. `all` keeps every run's history; `window` keeps none: a plan with a `ledger` step is then refused before any run is made (by `check` and `--dry-run` too), and a run that halts stays halted. No other command takes it"
     );
     2
 }
@@ -651,13 +654,16 @@ fn plan_on(cmd: &str, a: &Args, reveal: Option<String>, p: Plan, prog: Program, 
                 );
                 return Ok(0);
             }
+            // As many runs at once as the plan has kernels, unless
+            // `--threads` says otherwise (E-179): a run is held with its
+            // history while it runs, so a plan on one kernel holds one.
             let opts = exec::Options {
                 threads: a
                     .opts
                     .get("threads")
                     .map(|n| n.parse().map_err(|_| format!("--threads: `{}` is not a count", n)))
                     .transpose()?
-                    .unwrap_or_else(|| exec::Options::default().threads),
+                    .unwrap_or(kernels.len()),
                 reveal,
                 history,
                 ..exec::Options::default()

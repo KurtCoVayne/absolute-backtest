@@ -29,6 +29,7 @@ use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+use super::databento::{window_at, Window};
 use super::dbn::{self, Decoded, Record};
 use super::{Adapter, Feed, FetchRequest, Fetched, Keys};
 use crate::error::DataError;
@@ -103,6 +104,33 @@ pub struct Accepted {
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as i64).unwrap_or(0)
+}
+
+/// The interval of an OHLCV record's type, in nanoseconds (0 for another).
+fn bar_step(rtype: u8) -> i64 {
+    match rtype {
+        dbn::rtype::OHLCV_1S => 1_000_000_000,
+        dbn::rtype::OHLCV_1M => 60_000_000_000,
+        dbn::rtype::OHLCV_1H => 3_600_000_000_000,
+        dbn::rtype::OHLCV_1D => 86_400_000_000_000,
+        _ => 0,
+    }
+}
+
+/// Whether a gateway message is its heartbeat: DBN's `SystemCode` 0, or in
+/// version 1, which carries no code, the message `Heartbeat`. The gateway's
+/// other messages (the subscription's acknowledgement, a replay completed, a
+/// slow reader warned) say nothing of the clock.
+pub fn is_heartbeat(msg: &str, code: Option<u8>) -> bool {
+    match code {
+        Some(c) => c == 0,
+        None => msg == "Heartbeat",
+    }
+}
+
+/// The root of a continuous symbol (`ES.v.0` → `ES`), or the symbol.
+pub fn root_of(symbol: &str) -> &str {
+    symbol.split('.').next().unwrap_or(symbol)
 }
 
 fn line(r: &mut BufReader<TcpStream>) -> Result<String, DataError> {
@@ -213,13 +241,7 @@ impl Session {
         let mut px: [Vec<f64>; 5] = Default::default();
         for a in accepted {
             let Record::Ohlcv { hd, open, high, low, close, volume } = &a.decoded.record else { continue };
-            let step = match hd.rtype {
-                dbn::rtype::OHLCV_1S => 1_000_000_000,
-                dbn::rtype::OHLCV_1M => 60_000_000_000,
-                dbn::rtype::OHLCV_1H => 3_600_000_000_000,
-                dbn::rtype::OHLCV_1D => 86_400_000_000_000,
-                _ => 0,
-            };
+            let step = bar_step(hd.rtype);
             let symbol = self
                 .symbol(hd.instrument_id)
                 .ok_or_else(|| DataError::Identity(format!("a bar of instrument {} came before its symbol mapping", hd.instrument_id)))?;
@@ -369,19 +391,29 @@ impl Adapter for DatabentoLive {
 
     fn subscribe(&self, _req: &FetchRequest) -> Result<Box<dyn Feed>, DataError> {
         let session = self.gateway.connect()?;
-        Ok(Box::new(LiveFeed {
-            session,
-            class: self.class.clone(),
-            delay: self.delay,
-        }))
+        Ok(Box::new(LiveFeed::new(session, &self.class, self.delay)))
     }
 }
 
 /// A session as a feed: one bar's rows at a time.
+///
+/// With `until`, the feed ends at the first bar closing after that instant,
+/// or at the first heartbeat of the gateway's (one every 30 seconds when
+/// nothing is sent) read at or after it, so a quiet session ends on time and
+/// a replay of the past keeps every bar it replays: the acknowledgement the
+/// gateway sends before a replay's first bar is no heartbeat. With
+/// a root's session windows (E-176), a bar of the root that does not lie
+/// inside its day's window is dropped and counted, as an ingest of the same
+/// bars drops it, so a recorded day holds what a staged day holds (E-187).
 pub struct LiveFeed {
     session: Session,
     class: String,
     delay: i64,
+    until: Option<i64>,
+    windows: BTreeMap<String, Vec<Window>>,
+    stated: BTreeMap<String, String>,
+    /// The bars left out for lying outside their root's window.
+    pub outside_window: u64,
 }
 
 impl LiveFeed {
@@ -390,6 +422,39 @@ impl LiveFeed {
             session,
             class: class.to_string(),
             delay,
+            until: None,
+            windows: BTreeMap::new(),
+            stated: BTreeMap::new(),
+            outside_window: 0,
+        }
+    }
+
+    /// Attributes stated on every batch, beside the session's own
+    /// (`calendar`, `roll`: what a demand binds the session's versions by,
+    /// as it binds an ingest's).
+    pub fn stated(mut self, attributes: BTreeMap<String, String>) -> LiveFeed {
+        self.stated = attributes;
+        self
+    }
+
+    /// Ends the feed at `t` (nanoseconds).
+    pub fn until(mut self, t: i64) -> LiveFeed {
+        self.until = Some(t);
+        self
+    }
+
+    /// Keeps each named root's bars inside its windows.
+    pub fn windows(mut self, windows: BTreeMap<String, Vec<Window>>) -> LiveFeed {
+        self.windows = windows;
+        self
+    }
+
+    /// Whether a bar of `symbol` starting at `start` and closing at `close`
+    /// is kept: always for a root with no windows.
+    fn inside(&self, symbol: &str, start: i64, close: i64) -> bool {
+        match self.windows.get(root_of(symbol)) {
+            None => true,
+            Some(w) => window_at(w, start).is_some_and(|(open, shut)| open <= start && close <= shut),
         }
     }
 }
@@ -397,9 +462,24 @@ impl LiveFeed {
 impl Feed for LiveFeed {
     fn next(&mut self) -> Result<Option<Fetched>, DataError> {
         while let Some(a) = self.session.next()? {
-            if matches!(a.decoded.record, Record::Ohlcv { .. }) {
-                return self.session.rows(&self.class, &[a], self.delay).map(Some);
+            let hd = match &a.decoded.record {
+                Record::Ohlcv { hd, .. } => *hd,
+                Record::System { msg, code, .. } if is_heartbeat(msg, *code) && self.until.is_some_and(|u| a.at >= u) => return Ok(None),
+                _ => continue,
+            };
+            let start = hd.ts_event as i64;
+            let close = start + bar_step(hd.rtype);
+            if self.until.is_some_and(|u| close > u) {
+                return Ok(None);
             }
+            let symbol = self.session.symbol(hd.instrument_id).unwrap_or("").to_string();
+            if !self.inside(&symbol, start, close) {
+                self.outside_window += 1;
+                continue;
+            }
+            let mut f = self.session.rows(&self.class, &[a], self.delay)?;
+            f.attributes.extend(self.stated.clone());
+            return Ok(Some(f));
         }
         Ok(None)
     }

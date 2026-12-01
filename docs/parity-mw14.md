@@ -205,6 +205,12 @@ Nov 26: correlation 0.9999999999999999, 258 s): the weekly total return
 compounds each dividend at its ex-date's close as the book's daily
 `(close + dividend) x split / previous close` does, a split day's dividend
 is the vendor's amount, every dividend of a week counts, and a delisted
-name leaves the book the week after its last row. SPY and QQQ are not index members
+name leaves the book the week after its last row. Since ERRATA E-189 (the
+owner's decision of Nov 29) a split day's dividend is the store's amount,
+per share after the split, added to the day's close: the holder's real
+return (DowDuPont on 2019-06-03: +12.6%, where the book's reading gives
+−7.1%). The book adds the vendor's amount, per share before the split, so
+the weeks that hold a split-day dividend of a held name differ from the
+canon by the book's error. SPY and QQQ are not index members
 and are not ingested, as the v1 universe had no ETF either.
 

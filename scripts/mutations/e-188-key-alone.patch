@@ -1,0 +1,16 @@
+# proposition: E-188 (an instrument is its registry id: two sources' instruments sharing a key are two symbols)
+# mutation: every instrument is named by its key alone, so a shared key is one symbol again
+# test: cargo test -p abt-tests --test identity an_equity_and_a_futures_contract_of_two_sources_sharing_a_key_are_two_instruments
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/bind.rs b/crates/abt-kernel/src/kernel/bind.rs
+--- a/crates/abt-kernel/src/kernel/bind.rs
++++ b/crates/abt-kernel/src/kernel/bind.rs
+@@ -912,7 +912,7 @@ fn instrument_names<'k>(instruments: &[u64], keys: &'k BTreeMap<u64, (String, u3
+     let mut names = Vec::with_capacity(instruments.len());
+     for &id in instruments {
+         let key = key_of(id);
+-        if owner[key.as_ref()] == id {
++        if owner.contains_key(key.as_ref()) {
+             names.push(key);
+             continue;
+         }

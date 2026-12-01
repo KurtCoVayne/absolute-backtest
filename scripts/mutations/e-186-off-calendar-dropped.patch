@@ -1,0 +1,17 @@
+# proposition: E-186 (a bar on a day the report calendar lacks belongs to the next day it has)
+# mutation: such a bar is in no period, as the base tree had it
+# test: cargo test -p abt-query --test periods a_bar_on_a_day_off_the_report_calendar_counts_in_the_next_day_on_it
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-query/src/metrics/mod.rs b/crates/abt-query/src/metrics/mod.rs
+--- a/crates/abt-query/src/metrics/mod.rs
++++ b/crates/abt-query/src/metrics/mod.rs
+@@ -856,6 +856,9 @@
+     let mut span: Option<(usize, usize)> = None;
+     for (i, b) in book.iter().enumerate() {
+         let k = of(b.t);
++        if days[k] != day(b.t) {
++            continue;
++        }
+         at[k].bar = true;
+         if !keep(b.t) {
+             continue;

@@ -45,11 +45,14 @@
 //!     bar of the series is of and the amount added to its prices;
 //!   - `future_spec` holds each contract's terms: `first_trade` its
 //!     activation, `expiry` and `last_trade` its expiration, `tick` its
-//!     minimum increment, `point_value` its `unit_of_measure_qty` unless the
-//!     configuration gives the root's (a bond's points are a percent of its
-//!     size), `settlement` as configured per root, else `unstated`;
-//!   - `point_value` is stated per root at each session's day, and
-//!     `commission` when the configuration gives one.
+//!     minimum increment (the configuration's for the root where the
+//!     definition states none, E-182), `point_value` its
+//!     `unit_of_measure_qty` unless the configuration gives the root's (a
+//!     bond's points are a percent of its size), `settlement` as configured
+//!     per root, else `unstated`;
+//!   - `point_value` is stated per root at each session's day, `tick`
+//!     beside it (the held contract's, E-102, E-182), and `commission` when
+//!     the configuration gives one.
 //! - **Equities** (`class = equity`) are named by `raw_symbol` (the
 //!   metadata's symbol mappings, or the Parquet's `symbol`) and joined to
 //!   the instruments whose tickers carry the symbol at the bar's date (a
@@ -136,6 +139,12 @@ pub struct Options {
     /// when the window does, whenever its first bar prints, and closes at
     /// its last bar. A root not named has its sessions from the gaps.
     pub session_windows: BTreeMap<String, Vec<Window>>,
+    /// A root's minimum price increment where a contract's definition
+    /// states none (ERRATA E-182). A fallback: the definition's own value
+    /// is kept where it has one, since a root's tick has changed over the
+    /// years and the definitions carry that history. `point_values`
+    /// replaces the definitions' size; this does not replace their tick.
+    pub tick_sizes: BTreeMap<String, f64>,
 }
 
 /// A session window of a root (ERRATA E-176): in force from the civil day
@@ -158,7 +167,7 @@ const WINDOW_SPAN: (i64, i64) = (3 * 60 * MINUTE, 19 * 60 * MINUTE);
 /// opens and closes: the last of `windows` in force on the bar's day. A bar
 /// that starts outside 03:00 to 19:00 New York is given the window of its
 /// UTC day, which it cannot lie inside.
-fn window_at(windows: &[Window], start: i64) -> Option<(i64, i64)> {
+pub fn window_at(windows: &[Window], start: i64) -> Option<(i64, i64)> {
     let day = start.div_euclid(DAY);
     let w = windows.iter().rev().find(|w| w.from <= day)?;
     let midnight = day * DAY + new_york_offset(day);
@@ -199,6 +208,7 @@ impl Default for Options {
             undefined: Undefined::Refuse,
             level: Level::Bars,
             session_windows: BTreeMap::new(),
+            tick_sizes: BTreeMap::new(),
         }
     }
 }
@@ -214,7 +224,8 @@ pub struct Report {
     pub last: Option<String>,
     /// Rows left out, by why.
     pub dropped: BTreeMap<String, usize>,
-    /// Per root: its contracts, sessions and rolls (`2024-03-08 ESH4 -> ESM4, gap 12.25`).
+    /// Per root: its contracts, sessions and rolls (`2024-03-08 ESH4 -> ESM4, gap 12.25`),
+    /// and how many of its sessions' days state a tick, by where it came from.
     pub roots: BTreeMap<String, RootReport>,
     /// The symbols of an equity read.
     pub symbols: usize,
@@ -225,6 +236,12 @@ pub struct RootReport {
     pub contracts: usize,
     pub sessions: usize,
     pub rolls: Vec<String>,
+    /// The sessions whose day states a definition's tick, and those whose
+    /// day states the root's of `tick_sizes` (E-182). A session in neither
+    /// count states no tick. A day two sessions close on states one tick,
+    /// the definition's where either session's contract has one.
+    pub ticks_from_definition: usize,
+    pub ticks_stated: usize,
 }
 
 /// A statistic the venue published: a settlement price (`StatType` 3) or
@@ -1069,6 +1086,17 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
         let root_key = format!("{}.{}.0", root, roll.code());
         let contracts: BTreeSet<u32> = rbars.iter().map(|b| b.id).collect();
         let point_of = |id: u32| -> Option<f64> { opts.point_values.get(root).copied().or(raw.defs[&id].size) };
+        // A contract's tick is its definition's, and the root's of `tick_sizes`
+        // where the definition states none, never in its place (E-182).
+        // The stated one is not read for the root's grid above (A-D53):
+        // that grid is for the back-adjustment, and `tick_sizes` moves no price.
+        let is_tick = |x: &f64| x.is_finite() && *x > 0.0;
+        let stated_tick = opts.tick_sizes.get(root).copied().filter(is_tick);
+        let defined_tick = |id: u32| -> Option<f64> { raw.defs[&id].tick.filter(is_tick) };
+        let (mut ticks_from_definition, mut ticks_stated) = (0usize, 0usize);
+        // The day of the root's last tick row, whether that row is the
+        // stated tick, and the sessions counted on it.
+        let mut tick_day: Option<(i64, bool, usize)> = None;
         let first = rbars.first().map(|b| b.t).unwrap_or(0);
         securities.push(Security {
             key: root_key.clone(),
@@ -1103,7 +1131,10 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
             spec.r.push(d.activation.unwrap_or(first));
             spec.labels.push(d.root.clone());
             spec.times.push(d.expiration.unwrap_or(i64::MAX));
-            spec.nums.push(vec![point_of(c).unwrap_or(f64::NAN), d.tick.unwrap_or(f64::NAN)]);
+            // Without a tick of either kind, what the definition holds, as
+            // before E-182 (a zero stays a zero).
+            let tick = defined_tick(c).or(stated_tick).or(d.tick);
+            spec.nums.push(vec![point_of(c).unwrap_or(f64::NAN), tick.unwrap_or(f64::NAN)]);
             spec.others.push(opts.settlement.get(root).cloned().unwrap_or_else(|| "unstated".into()));
             let _ = &d.currency;
         }
@@ -1168,12 +1199,41 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                 point_rows.nums.push(vec![pv]);
             }
             // The held contract's minimum price increment (E-102), stated
-            // like the point value at the session's day.
-            if let Some(tk) = raw.defs[&c].tick.filter(|x| x.is_finite() && *x > 0.0) {
-                tick_rows.keys.push(root_key.clone());
-                tick_rows.t.push(day);
-                tick_rows.r.push(day);
-                tick_rows.nums.push(vec![tk]);
+            // like the point value at the session's day: its definition's,
+            // else the root's stated one (E-182).
+            let defined = defined_tick(c);
+            // Two sessions of a root can close on one day. A stated tick
+            // never stands beside a definition's there (two rows of one key
+            // that differ, which a store refuses): the day states one tick,
+            // the definition's where either session's contract has one.
+            let same_day = tick_day.filter(|l| l.0 == day);
+            match (same_day, defined) {
+                (Some((_, true, n)), Some(tk)) => {
+                    *tick_rows.nums.last_mut().expect("the day's tick row") = vec![tk];
+                    ticks_stated -= n;
+                    ticks_from_definition += n + 1;
+                    tick_day = Some((day, false, n + 1));
+                }
+                (Some((_, stated, n)), None) if stated_tick.is_some() => {
+                    match stated {
+                        true => ticks_stated += 1,
+                        false => ticks_from_definition += 1,
+                    }
+                    tick_day = Some((day, stated, n + 1));
+                }
+                _ => {
+                    if let Some(tk) = defined.or(stated_tick) {
+                        tick_rows.keys.push(root_key.clone());
+                        tick_rows.t.push(day);
+                        tick_rows.r.push(day);
+                        tick_rows.nums.push(vec![tk]);
+                        match defined {
+                            Some(_) => ticks_from_definition += 1,
+                            None => ticks_stated += 1,
+                        }
+                        tick_day = Some((day, defined.is_none(), same_day.map_or(0, |l| l.2) + 1));
+                    }
+                }
             }
             if let Some(cm) = opts.commission {
                 commission_rows.keys.push(root_key.clone());
@@ -1188,6 +1248,8 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                 contracts: contracts.len(),
                 sessions: held.len(),
                 rolls,
+                ticks_from_definition,
+                ticks_stated,
             },
         );
     }
@@ -1366,7 +1428,9 @@ impl Databento {
     /// `expiry`), `session_gap` (minutes), `session_break` and
     /// `session_windows` (`ES=09:30-16:00;ZC=10:30-14:15,09:30-14:20@2012-04-09`,
     /// New York time, E-176), `point_values` and `settlement`
-    /// (`ZN=1000;ES=cash`), `commission`, `from` and `to` (dates).
+    /// (`ZN=1000;ES=cash`), `tick_sizes` (`MES=0.25`: a root's minimum price
+    /// increment where a definition states none, each a positive finite
+    /// number, E-182), `commission`, `from` and `to` (dates).
     pub fn from_settings(settings: &BTreeMap<String, String>) -> Result<Databento, DataError> {
         let bad = |k: &str, v: &str, want: &str| DataError::Malformed(format!("the databento setting `{}` is {}, not `{}`", k, want, v));
         let mut opts = Options::default();
@@ -1451,6 +1515,12 @@ impl Databento {
                     }
                 }
                 "settlement" => opts.settlement = pairs(k, v)?.into_iter().collect(),
+                "tick_sizes" => {
+                    for (r, x) in pairs(k, v)? {
+                        let tick = x.parse::<f64>().ok().filter(|t| t.is_finite() && *t > 0.0);
+                        opts.tick_sizes.insert(r, tick.ok_or_else(|| bad(k, &x, "a positive finite number"))?);
+                    }
+                }
                 "commission" => opts.commission = Some(v.parse().map_err(|_| bad(k, v, "a number"))?),
                 "from" => opts.from = Some(date(k, v)?),
                 "to" => opts.to = Some(date(k, v)?.saturating_add(DAY - 1)),
@@ -1463,6 +1533,14 @@ impl Databento {
             _ => return Err(DataError::Malformed("a databento source names `files` or `api`, one of them".into())),
         };
         Ok(Databento::new(locator, opts))
+    }
+
+    /// A `session_windows` setting (`ES=09:30-16:00;ZC=10:30-14:15,09:30-14:20@2012-04-09`)
+    /// read as a source's is, for a reader of the same bars that is not
+    /// this adapter (the live gateway's recording, E-187).
+    pub fn session_windows(setting: &str) -> Result<BTreeMap<String, Vec<Window>>, DataError> {
+        let settings: BTreeMap<String, String> = [("files".to_string(), String::new()), ("session_windows".to_string(), setting.to_string())].into_iter().collect();
+        Ok(Databento::from_settings(&settings)?.opts.session_windows)
     }
 
     /// What the locator holds over the options' window, read and made the

@@ -5,18 +5,17 @@
 diff --git a/corpus-v2/lib/catalog.dsl b/corpus-v2/lib/catalog.dsl
 --- a/corpus-v2/lib/catalog.dsl
 +++ b/corpus-v2/lib/catalog.dsl
-@@ -45,11 +45,11 @@
+@@ -44,10 +44,10 @@ library catalog {
+     # base calendar L is the bar and G is 1.
      rel dividend_reinvested(A: Equity, @T, X: Price<USD>, G: Scalar)
      dividend_reinvested(A, T, X, 1.0) :- dividend_at(A, T, D), prev(T, T1), close@base(A, L, _) asof T,
-         FL = case { split@base(A, L, F0) -> F0 ; else -> 1 },
--        N = count(Ex) over (dividend(A, T, Ex, _, _), Ex > T1, Ex < L, close@base(A, Ex, _)), N = 0, X = D * FL.
-+        N = count(Ex) over (dividend(A, T, Ex, _, _), Ex > T1, Ex < T1, close@base(A, Ex, _)), N = 0, X = D * FL.
+-        N = count(Ex) over (dividend(A, T, Ex, _, _), Ex > T1, Ex < L, close@base(A, Ex, _)), N = 0, X = D.
++        N = count(Ex) over (dividend(A, T, Ex, _, _), Ex > T1, Ex < T1, close@base(A, Ex, _)), N = 0, X = D.
      dividend_reinvested(A, T, X, G) :- dividend_at(A, T, D), prev(T, T1), close@base(A, L, _) asof T,
-         FL = case { split@base(A, L, F0) -> F0 ; else -> 1 },
 -        S = sum(Amt) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, _)),
--        G = prod(1 + Amt * F / C) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, C),
+-        G = prod(1 + Amt / C) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < L, close@base(A, Ex, C)),
 +        S = sum(Amt) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < T1, close@base(A, Ex, _)),
-+        G = prod(1 + Amt * F / C) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < T1, close@base(A, Ex, C),
-             F = case { split@base(A, Ex, F0) -> F0 ; else -> 1 }),
-         X = (D - S) * FL.
++        G = prod(1 + Amt / C) over (dividend(A, T, Ex, _, Amt), Ex > T1, Ex < T1, close@base(A, Ex, C)),
+         X = D - S.
  
+     # Total return from the entity's previous row with each dividend

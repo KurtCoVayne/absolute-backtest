@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
 --- a/crates/abt-kernel/src/kernel/mod.rs
 +++ b/crates/abt-kernel/src/kernel/mod.rs
-@@ -4696,7 +4696,7 @@
-         // behind the horizon (ERRATA E-184).
-         let mut chained: FxHashSet<usize> = self.recursive_rels.iter().copied().collect();
-         if self.cfg.trim_stores {
--            chained.extend((0..self.entity_kept.len()).filter(|&r| self.entity_kept[r]));
-+            chained.extend((0..self.entity_kept.len()).filter(|&r| self.entity_kept[r] && false));
-             self.keep_before_eviction(cutoff);
-         }
-         self.memo.evict_before(cutoff, &self.asof_read, &entity_pos, &chained);
+@@ -4851,7 +4851,7 @@
+             // behind the horizon (ERRATA E-184).
+             let mut chained: FxHashSet<usize> = self.recursive_rels.iter().copied().collect();
+             if self.cfg.trim_stores {
+-                chained.extend((0..self.entity_kept.len()).filter(|&r| self.entity_kept[r]));
++                chained.extend((0..self.entity_kept.len()).filter(|&r| self.entity_kept[r] && false));
+                 self.keep_before_eviction(cutoff);
+             }
+             self.memo.evict_before(cutoff, &self.asof_read, &entity_pos, &chained, &self.memo_pinned);
