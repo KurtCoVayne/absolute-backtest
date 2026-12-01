@@ -30,7 +30,20 @@ struct Args {
     flags: HashSet<String>,
 }
 
-const FLAGS: [&str; 11] = ["synthetic", "verify-causality", "quiet", "all", "fills", "timing", "json", "observed", "no-pushdown", "show", "paced"];
+const FLAGS: [&str; 12] = [
+    "synthetic",
+    "verify-causality",
+    "quiet",
+    "all",
+    "fills",
+    "timing",
+    "json",
+    "observed",
+    "no-pushdown",
+    "show",
+    "paced",
+    "halt-behind-window",
+];
 /// Options that may repeat.
 const MULTI: [&str; 2] = ["text", "param"];
 /// Every option. The executor's fields are not among them: a run is
@@ -153,7 +166,9 @@ fn data_client(prog: &crate::check::Program, dataset: &crate::kernel::Dataset) -
 
 /// Run and keep the kernel afterwards for what reads the model after the
 /// run: the explanations of the coverage report's root causes, the ledger
-/// and the state tables.
+/// and the state tables. `made_whole` is the halt of the run that kept only
+/// its window, when this one is that run made again whole (ERRATA E-184).
+#[allow(clippy::too_many_arguments)]
 fn run_keeping(
     prog: &crate::check::Program,
     lowered: Option<&crate::lower::Lowered>,
@@ -162,6 +177,7 @@ fn run_keeping(
     ledger: &[String],
     ledger_out: Option<&Path>,
     tables: Option<(&Path, &crate::plan::Plan)>,
+    made_whole: Option<&str>,
 ) -> Result<(RunResult, Vec<String>), RunError> {
     // A run writes its outputs to the data service it reads (K-7.1), what
     // its metrics are computed from (E-66). The ledger reads its relations
@@ -172,6 +188,7 @@ fn run_keeping(
         write_outputs: true,
         read_after: ledger.to_vec(),
         read_after_any: tables.is_some(),
+        made_whole: made_whole.map(str::to_string),
         ..Default::default()
     };
     crate::kernel::run_keeping(prog, lowered, client, cfg, &opts, |result, k| {
@@ -520,7 +537,7 @@ pub fn install_reporter(r: Box<Reporter>) -> bool {
 
 fn usage(code: i32) -> ! {
     eprintln!(
-        "usage:\n  abt check <files...>\n  abt run --strategy NAME (--data STORE|SOCKET | --synthetic [--days N] [--symbols A,B,C] [--seed N])\n          [--start DATE] [--end DATE] [--as-of DATE] [--param NAME=VALUE]... [--plan written|optimised]\n          [--mode replay-sim|live-sim|live-broker [--session S] [--deployment FILE]] [--replay-of RUN [--paced]] [--deadline SECONDS|none]\n          [--verify-causality] [--no-pushdown] [--evaluator set|tuple|block] [--memory-budget BYTES] [--all] [--fills] [--nav FILE] [--returns FILE] [--tables DIR] [--ledger R1,R2,... --ledger-out DIR] [--quiet] [--timing] <files...>\n          (the executor is the program's `execution` block and the reporting its `report` block: no option sets a cost, a policy, a price relation or the periods)\n  abt show --strategy NAME <files...>   (the program graph: every relation decide reaches, from decide upward, with its signature, kind, calendar, completeness, stratum, loop, depth, reads and rules)\n  abt ir --strategy NAME [--stage parsed|checked|normalised|analysed|rewritten|planned] [--json] <files...>   (a compiler stage's result; the normalised stage carries the program hash and the name map)\n  abt hash --strategy NAME [--json | --show] <files...>   (H(P): BLAKE3 over the program's normal form without its report block, the program's identity; --json adds the normal form as source, --show prints the bytes hashed: the RFC 8785 form of the normal form's hash view)\n  abt rewrite-log --strategy NAME [--json] <files...>   (every rewrite applied: rule, span, before, after, the law, the measure; JSON lines with --json)\n  abt show plan --strategy NAME [--observed] [--json] [--plan written|optimised] [(--data STORE|SOCKET | --synthetic ...)] <files...>   (the compiler's plan: literal order and cost per rule, aggregate implementations, stores, strata; --observed runs it and adds the counts)\n  abt contract --strategy NAME [--json] [(--data STORE|SOCKET | --synthetic ...)] <files...>   (the contract derived from the program, K-3: preconditions, invariants, postconditions and limits with their source, discharge and policy; with data, the run's status of each)\n  abt verify --strategy NAME [--tier N] [--solver z3|cvc5] [--replay-dir DIR] [--json] [(--data STORE|SOCKET | --synthetic ...)] <files...>   (the verification report, tiers 0 to N: every obligation with its verdict, budget use and replay file; tiers 5 and 6 need a binding; exit 1 on a refuted obligation)\n  abt graph --strategy NAME <files...>   (the program graph of `show` with the compiler's facts: keyedness label, open or closed loop, demanded or elided, the abstract value of every column)\n  abt table --strategy NAME --table coverage|plan|book|binding|summary|extension|carried|derivation|failure [--rel R] [--at T] [--symbol SYM] [--out FILE] [--json] (--data STORE|SOCKET | --synthetic ...) <files...>   (a state table after the run, as text, JSON, or written to FILE as Arrow IPC, or Parquet for a .parquet name)\n  abt query --strategy NAME --text QUERY [--text QUERY]... [--json] [--out FILE] (--data STORE|SOCKET | --synthetic ...) <files...>\n          (the query language over the run, V-8: `? BODY at T = DATE | at T | over D1 .. D2 [for A = KEY]` (a rule body checked with the program, its solutions at the bars), `why R(...)` (the derivation down to supplied tuples), `why not R(A, T) [in written order]`, `trace R at DATE` (every instance attempted, fired or the literal that excluded it), `coverage [over D1 .. D2]`, `show program|plan [R]|schedule|calendars|contract`, `ledger R into NAME` (written through --data STORE|SOCKET as kernel.<run>.NAME))\n  abt data ...   (the data layer's commands: serve, ingest (a synthetic market, an imported bundle, a vendor's files), catalog, resolve, query, stats, pin, gc; each prints its usage)\n  abt plan|metrics|test|claim|feed|activation|lineage|dispute|briefs ...   (the query layer's commands: plans and their trials, a run's metrics, statistical tests and claims, feed and activation statistics, lineages, the briefs harness; each prints its usage)\n  abt query serve [--socket PATH] (--data SOCKET | --store DIR) [--kernel SOCKET... | --kernels N]   (the query layer's service, P-3.5: a query-layer command given --query SOCKET is asked of it, the files it names sent with it)\n  abt --version | -V   (the build: `abt VERSION (COMMIT)`, the crate's version and the commit the binary was built from; `abt-data --version` prints the data layer's program's)\n\n  --param NAME=VALUE    override a parameter's default (repeatable; a library's as unit::name)\n  --memory-budget B     the memory the derived state may take (K-4.6; default half the machine's): a program whose state bound exceeds it is refused before its first barrier\n  --no-pushdown         evaluate every aggregate in the kernel rather than having the data layer answer the eligible ones (K-4.5); a test switch: both give the same bits\n  --evaluator E         set (the default: a rule's body solved over blocks of bindings), tuple (one environment at a time, M-8) or block (set, and a relation with a plan over columns derived a whole bar at a time, E-150); a test switch: all three give the same bits\n  --start DATE, --end DATE  the run's window: the executor runs and the strategy decides only at bars within it; earlier bars stay data (warm-up)\n  --as-of DATE          the bundle date a ticker literal or a command-line name resolves at (default: the data's last bar)\n  --plan KIND           written (the written literal order, no rewrite) or optimised (default): the plan every run and report uses; the program's `numerics` field selects the aggregate implementation\n  --mode MODE           replay-sim (the default: the data layer's replay of what it holds), live-sim (--session S: a live session the data service at --data SOCKET records, its barriers emitted as its clock passes them, K-6.2) or live-broker (--deployment FILE: the orders go to the broker the deployment names, over the session --session or its recording stream names, or with neither a rehearsal over the data's replay; this build's one broker is `mock`, K-6.4)\n  --deployment FILE     a live run's deployment document (K-6.5): account, broker, session, routing, kill switch, reconciliation, deadlines, recording; hashed and logged with the run\n  --replay-of RUN       replay a live-sim run's recorded stream (its session's rows and the barriers its stream emitted, D-5.5); --paced at the data layer's clock's pace\n  --deadline S          how long after its barrier a live decision bar may be evaluated before its decisions are late (K-6.3; default one bar of the decision calendar; `none` measures nothing): the execution block's `late send|reject` decides what they become\n  --checkpoint-every P  write the fold's state at the end of every month (`month`) or every N bars: over --data STORE|SOCKET as a cache object of the data layer, its key printed; over --synthetic into --checkpoint-dir DIR as <bar>.json\n  --resume KEY|FILE     continue from a checkpoint (a cache key over --data STORE|SOCKET, else a file) of the same program, binding and window (the stream resumes at its cursor)\n  --data STORE|SOCKET   the data: a store directory, served in this process (the run's outputs written to it), or a data service's socket (abt data serve); a bundle or a directory of Parquet files is imported first (abt data ingest --adapter bundle_v2)\n  --nav FILE            write the book at every bar to FILE as Parquet: t,equity,cash,gross,net,leverage\n  --returns FILE        write the returns per reporting period (the report block's calendar) to FILE as Parquet: t,ret,pnl\n  --tables DIR          with `run`: write every state table of the run under DIR as Arrow IPC\n  --ledger R1,R2,...    with --ledger-out DIR: write the named relations' tuples at every bar of the run as Parquet\n  --stage STAGE         the stage `ir` prints (default normalised); --json prints a stage, a plan, a log or a report as JSON\n  --tier N              the last verification tier `verify` runs (0 checker, 1 abstract interpretation, 2 linear feasibility, 3 SMT, 4 CHC, 5 translation validation, 6 runtime; default 6)\n  --solver NAME         the SMT solver (z3, cvc5; a program on the PATH) tiers 3 and 4 drive as a subprocess; absent, they are undecided\n  --replay-dir DIR      keep every solver script as DIR/<strategy>-<obligation>.smt2 (and a CHC certificate as .model), so a verdict replays from the file alone\n  --table NAME          the state table `table` prints; --out FILE writes it (Arrow IPC, or Parquet for a .parquet name)\n  --rel RELATION        the relation `table` reads; --symbol SYM keeps one instrument's tuples\n  --text QUERY          a query of `abt query` (repeatable: one run answers them all)\n  --timing              print one stderr line: load_s (data), build_s (parse and check), run_s (kernel build and evaluation), total_s, bars, symbols, tuples, decisions, bars_per_s, peak_rss_mb, the resident memory at the stream's first barrier and the kernel's statistics (pushed_answers: the aggregates the data layer answered)"
+        "usage:\n  abt check <files...>\n  abt run --strategy NAME (--data STORE|SOCKET | --synthetic [--days N] [--symbols A,B,C] [--seed N])\n          [--start DATE] [--end DATE] [--as-of DATE] [--param NAME=VALUE]... [--plan written|optimised]\n          [--mode replay-sim|live-sim|live-broker [--session S] [--deployment FILE]] [--replay-of RUN [--paced]] [--deadline SECONDS|none]\n          [--verify-causality] [--no-pushdown] [--evaluator set|tuple|block] [--threads N] [--history window|all] [--halt-behind-window] [--memory-budget BYTES] [--all] [--fills] [--nav FILE] [--returns FILE] [--tables DIR] [--ledger R1,R2,... --ledger-out DIR] [--quiet] [--timing] <files...>\n          (the executor is the program's `execution` block and the reporting its `report` block: no option sets a cost, a policy, a price relation or the periods)\n  abt show --strategy NAME <files...>   (the program graph: every relation decide reaches, from decide upward, with its signature, kind, calendar, completeness, stratum, loop, depth, reads and rules)\n  abt ir --strategy NAME [--stage parsed|checked|normalised|analysed|rewritten|planned] [--json] <files...>   (a compiler stage's result; the normalised stage carries the program hash and the name map)\n  abt hash --strategy NAME [--json | --show] <files...>   (H(P): BLAKE3 over the program's normal form without its report block, the program's identity; --json adds the normal form as source, --show prints the bytes hashed: the RFC 8785 form of the normal form's hash view)\n  abt rewrite-log --strategy NAME [--json] <files...>   (every rewrite applied: rule, span, before, after, the law, the measure; JSON lines with --json)\n  abt show plan --strategy NAME [--observed] [--json] [--plan written|optimised] [(--data STORE|SOCKET | --synthetic ...)] <files...>   (the compiler's plan: literal order and cost per rule, aggregate implementations, stores, strata; --observed runs it and adds the counts)\n  abt contract --strategy NAME [--json] [(--data STORE|SOCKET | --synthetic ...)] <files...>   (the contract derived from the program, K-3: preconditions, invariants, postconditions and limits with their source, discharge and policy; with data, the run's status of each)\n  abt verify --strategy NAME [--tier N] [--solver z3|cvc5] [--replay-dir DIR] [--json] [(--data STORE|SOCKET | --synthetic ...)] <files...>   (the verification report, tiers 0 to N: every obligation with its verdict, budget use and replay file; tiers 5 and 6 need a binding; exit 1 on a refuted obligation)\n  abt graph --strategy NAME <files...>   (the program graph of `show` with the compiler's facts: keyedness label, open or closed loop, demanded or elided, the abstract value of every column)\n  abt table --strategy NAME --table coverage|plan|book|binding|summary|extension|carried|derivation|failure [--rel R] [--at T] [--symbol SYM] [--out FILE] [--json] (--data STORE|SOCKET | --synthetic ...) <files...>   (a state table after the run, as text, JSON, or written to FILE as Arrow IPC, or Parquet for a .parquet name)\n  abt query --strategy NAME --text QUERY [--text QUERY]... [--json] [--out FILE] (--data STORE|SOCKET | --synthetic ...) <files...>\n          (the query language over the run, V-8: `? BODY at T = DATE | at T | over D1 .. D2 [for A = KEY]` (a rule body checked with the program, its solutions at the bars), `why R(...)` (the derivation down to supplied tuples), `why not R(A, T) [in written order]`, `trace R at DATE` (every instance attempted, fired or the literal that excluded it), `coverage [over D1 .. D2]`, `show program|plan [R]|schedule|calendars|contract`, `ledger R into NAME` (written through --data STORE|SOCKET as kernel.<run>.NAME))\n  abt data ...   (the data layer's commands: serve, ingest (a synthetic market, an imported bundle, a vendor's files), catalog, resolve, query, stats, pin, gc; each prints its usage)\n  abt plan|metrics|test|claim|feed|activation|lineage|dispute|briefs ...   (the query layer's commands: plans and their trials, a run's metrics, statistical tests and claims, feed and activation statistics, lineages, the briefs harness; each prints its usage)\n  abt query serve [--socket PATH] (--data SOCKET | --store DIR) [--kernel SOCKET... | --kernels N]   (the query layer's service, P-3.5: a query-layer command given --query SOCKET is asked of it, the files it names sent with it)\n  abt --version | -V   (the build: `abt VERSION (COMMIT)`, the crate's version and the commit the binary was built from; `abt-data --version` prints the data layer's program's)\n\n  --param NAME=VALUE    override a parameter's default (repeatable; a library's as unit::name)\n  --memory-budget B     the memory the derived state may take (K-4.6; default half the machine's): a program whose state bound exceeds it is refused before its first barrier\n  --no-pushdown         evaluate every aggregate in the kernel rather than having the data layer answer the eligible ones (K-4.5); a test switch: both give the same bits\n  --evaluator E         set (the default: a rule's body solved over blocks of bindings), tuple (one environment at a time, M-8) or block (set, and a relation with a plan over columns derived a whole bar at a time, E-150); a test switch: all three give the same bits\n  --history H           window (the default: the stored rows behind the run's lookback are dropped at every decision bar, so the run holds its retention horizon and not its history, E-126, and of the tuples before --start it keeps those the window's first bar can read, E-183) or all (the run receives and keeps every tuple up to its window's last decision bar); the history stays whole whatever H says for --ledger, --tables, a live run, --checkpoint-every and --resume (a checkpoint carries no horizon, E-135), and for every command above but run (query, table, verify, contract and show read or compare what a run derived over its whole history, E-180; abt kernel run and abt plan run take --history too, through the kernel service: a run of theirs asked for the window that halts stays halted, abt kernel run exiting 1 and the plan's outcome saying so, and only a plan given no --history makes it again whole). Both give the same bits: a window run that meets what it no longer holds (a read behind its horizon it cannot answer as its whole history would, E-180, E-184; a tuple before --start it did not keep, E-183; a tuple received too long after its bar to be derived again, E-181) halts there and is made again with its whole history under the same id, saying so on stderr and in the run's report (made_whole)\n  --halt-behind-window  a window run that halts so is not made again with its whole history: it exits 1 with the halt's words (for a benchmark of the window run, which must not turn into the whole run, E-184)\n  --threads N           the worker kernels a rule's body is cut across (default 1; 0 is the machine's cores, up to four); a test switch: every count gives the same bits\n  --start DATE, --end DATE  the run's window: the executor runs and the strategy decides only at bars within it; earlier bars stay data (warm-up), kept under --history window only as far back as the window's first bar can read, and nothing after the window's last decision bar is read whatever the history (ERRATA E-183)\n  --as-of DATE          the bundle date a ticker literal or a command-line name resolves at (default: the data's last bar)\n  --plan KIND           written (the written literal order, no rewrite) or optimised (default): the plan every run and report uses; the program's `numerics` field selects the aggregate implementation\n  --mode MODE           replay-sim (the default: the data layer's replay of what it holds), live-sim (--session S: a live session the data service at --data SOCKET records, its barriers emitted as its clock passes them, K-6.2) or live-broker (--deployment FILE: the orders go to the broker the deployment names, over the session --session or its recording stream names, or with neither a rehearsal over the data's replay; this build's one broker is `mock`, K-6.4)\n  --deployment FILE     a live run's deployment document (K-6.5): account, broker, session, routing, kill switch, reconciliation, deadlines, recording; hashed and logged with the run\n  --replay-of RUN       replay a live-sim run's recorded stream (its session's rows and the barriers its stream emitted, D-5.5); --paced at the data layer's clock's pace\n  --deadline S          how long after its barrier a live decision bar may be evaluated before its decisions are late (K-6.3; default one bar of the decision calendar; `none` measures nothing): the execution block's `late send|reject` decides what they become\n  --checkpoint-every P  write the fold's state at the end of every month (`month`) or every N bars: over --data STORE|SOCKET as a cache object of the data layer, its key printed; over --synthetic into --checkpoint-dir DIR as <bar>.json\n  --resume KEY|FILE     continue from a checkpoint (a cache key over --data STORE|SOCKET, else a file) of the same program, binding and window (the stream resumes at its cursor)\n  --data STORE|SOCKET   the data: a store directory, served in this process (the run's outputs written to it), or a data service's socket (abt data serve); a bundle or a directory of Parquet files is imported first (abt data ingest --adapter bundle_v2)\n  --nav FILE            write the book at every bar to FILE as Parquet: t,equity,cash,gross,net,leverage\n  --returns FILE        write the returns per reporting period (the report block's calendar) to FILE as Parquet: t,ret,pnl\n  --tables DIR          with `run`: write every state table of the run under DIR as Arrow IPC\n  --ledger R1,R2,...    with --ledger-out DIR: write the named relations' tuples at every bar of the run as Parquet\n  --stage STAGE         the stage `ir` prints (default normalised); --json prints a stage, a plan, a log or a report as JSON\n  --tier N              the last verification tier `verify` runs (0 checker, 1 abstract interpretation, 2 linear feasibility, 3 SMT, 4 CHC, 5 translation validation, 6 runtime; default 6)\n  --solver NAME         the SMT solver (z3, cvc5; a program on the PATH) tiers 3 and 4 drive as a subprocess; absent, they are undecided\n  --replay-dir DIR      keep every solver script as DIR/<strategy>-<obligation>.smt2 (and a CHC certificate as .model), so a verdict replays from the file alone\n  --table NAME          the state table `table` prints; --out FILE writes it (Arrow IPC, or Parquet for a .parquet name)\n  --rel RELATION        the relation `table` reads; --symbol SYM keeps one instrument's tuples\n  --text QUERY          a query of `abt query` (repeatable: one run answers them all)\n  --timing              print one stderr line: load_s (data), build_s (parse and check), run_s (kernel build and evaluation), total_s, bars, symbols, tuples, decisions, bars_per_s, peak_rss_mb, the resident memory at the stream's first barrier and the kernel's statistics (pushed_answers: the aggregates the data layer answered; horizon_reads and horizon_misses: under --history window, the reads of an entity's row behind the horizon, and those answered with nothing, E-134, a window run halting on the first of them; kept_entity_rows and kept_anchor_rows: the derived tuples and the stored rows kept of each entity behind the horizon, so that a name back after an absence reads what the whole run reads, E-184; made_whole: 1 when the window run halted and the run was made again with its whole history, whose counts these are)"
     );
     exit(code)
 }
@@ -654,7 +671,13 @@ fn exec_config(args: &Args, prog: &crate::check::Program) -> ExecConfig {
             exit(2)
         }),
     };
-    cfg.trim_stores = match args.opts.get("history").map(|s| s.as_str()) {
+    // The window is `abt run`'s (E-126): every other command that runs the
+    // program reads the kernel after the run (`query`, `table`, `show plan
+    // --observed`, `contract`) or holds runs against each other (`verify`),
+    // over the whole history, as the kernel service refuses to answer a run
+    // that kept only its window (ERRATA E-180). The run halts at a read
+    // behind its window and is made again whole (`main_with`, E-184).
+    let window = match args.opts.get("history").map(|s| s.as_str()) {
         None | Some("window") => true,
         Some("all") => false,
         Some(other) => {
@@ -662,6 +685,7 @@ fn exec_config(args: &Args, prog: &crate::check::Program) -> ExecConfig {
             exit(2)
         }
     };
+    cfg.trim_stores = window && args.cmd == "run";
     cfg.memory_budget = args.opts.get("memory-budget").map(|s| {
         s.parse::<u64>().unwrap_or_else(|_| {
             eprintln!("--memory-budget: `{}` is not a number of bytes", s);
@@ -1346,9 +1370,19 @@ pub fn main_with(raw: Vec<String>) {
             let live = ["mode", "session", "replay-of", "deadline", "deployment"].iter().any(|o| args.opts.contains_key(*o)) || args.flags.contains("paced");
             let keeps = !live && (!ledger.is_empty() || tables_out.is_some() || !args.opts.contains_key("checkpoint-every") && !args.opts.contains_key("resume"));
             // A ledger or the state tables read every bar after the run: the
-            // history stays whole for them whatever --history says.
+            // history stays whole for them whatever --history says. So it
+            // does for a run that writes checkpoints or resumes from one: a
+            // checkpoint carries neither the horizon nor what the eviction
+            // kept behind it (ERRATA E-135, E-180).
+            let checkpoints = args.opts.contains_key("checkpoint-every") || args.opts.contains_key("resume");
+            // A run that keeps only its window halts at the first read behind
+            // it that it cannot answer as its whole history would, before the
+            // answer is used (ERRATA E-180, E-184), as a run made through the
+            // kernel service does: it never answers otherwise in silence.
+            let window = cfg.trim_stores && ledger.is_empty() && tables_out.is_none() && !live && !checkpoints;
             let cfg = ExecConfig {
-                trim_stores: cfg.trim_stores && ledger.is_empty() && tables_out.is_none() && !live,
+                trim_stores: window,
+                halt_behind_window: window,
                 ..cfg
             };
             let mut notes: Vec<String> = Vec::new();
@@ -1363,22 +1397,55 @@ pub fn main_with(raw: Vec<String>) {
             });
             // The data service holds the data now.
             drop(dataset);
-            let outcome = if keeps {
+            let keeping = |cfg: ExecConfig, made_whole: Option<&str>| {
                 run_keeping(
                     &prog,
                     Some(&lowered),
                     &client,
-                    cfg.clone(),
+                    cfg,
                     &ledger,
                     ledger_out.as_deref(),
                     tables_out.as_deref().map(|d| (d, &compiled.plan)),
+                    made_whole,
                 )
-                .map(|(r, n)| {
+            };
+            let outcome = if keeps {
+                keeping(cfg.clone(), None).map(|(r, n)| {
                     notes = n;
                     r
                 })
             } else {
                 runner(&prog, &client, cfg.clone(), None)
+            };
+            // The window run halted on what is behind its window: a read
+            // behind its horizon (E-180, E-184), a tuple before its window it
+            // left out (E-183), a tuple received too long after its bar
+            // (E-181). It is made again with its whole history, as the plan
+            // executor makes it (`abt_query::plan::exec`), under the same id
+            // and into the same store: the rows the halted run wrote are the
+            // whole run's first rows. Said on stderr, and recorded in the
+            // run's report (`made_whole`), in the halt's words without their
+            // advice to make the run whole, which is followed here. That run
+            // bounds nothing. (A run that keeps only its window is one whose
+            // kernel is kept.) `--halt-behind-window` leaves it halted: the
+            // halt's words, advice included, and exit 1.
+            let remake = !args.flags.contains("halt-behind-window");
+            let (outcome, cfg, made_whole) = match outcome {
+                Err(RunError::BehindWindow(halt)) if cfg.trim_stores && keeps && remake => {
+                    let why = halt.strip_suffix(crate::kernel::MAKE_IT_WHOLE).unwrap_or(&halt);
+                    eprintln!("run made again with its whole history (--history all): keeping only its window, it halted ({})", why);
+                    let whole = ExecConfig {
+                        trim_stores: false,
+                        halt_behind_window: false,
+                        ..cfg
+                    };
+                    let again = keeping(whole.clone(), Some(why)).map(|(r, n)| {
+                        notes = n;
+                        r
+                    });
+                    (again, whole, true)
+                }
+                other => (other, cfg, false),
             };
             let result = outcome.unwrap_or_else(|e| {
                 match e {
@@ -1401,7 +1468,7 @@ pub fn main_with(raw: Vec<String>) {
                 let s = &result.stats;
                 let mb = |m: Option<f64>| m.map(|m| format!("{:.1}", m)).unwrap_or_else(|| "unavailable".into());
                 eprintln!(
-                    "timing load_s={:.3} build_s={:.3} run_s={:.3} total_s={:.3} bars={} symbols={} tuples={} decisions={} bars_per_s={:.1} peak_rss_mb={} window_calls={} window_bars_solved={} window_groups={} window_rows_cached={} late_tuples={} memo_entries={} pushed_answers={} parallel_steps={} parallel_rows={} parallel_secs={:.3} rows_state_groups={} trimmed_rows={} warm_secs={:.3} trim_secs={:.3} evict_secs={:.3} rss_at_first_barrier_mb={} peak_rss_at_first_barrier_mb={} prefetch_skipped={} rows_walks={} rows_walked_bars={}",
+                    "timing load_s={:.3} build_s={:.3} run_s={:.3} total_s={:.3} bars={} symbols={} tuples={} decisions={} bars_per_s={:.1} peak_rss_mb={} window_calls={} window_bars_solved={} window_groups={} window_rows_cached={} late_tuples={} memo_entries={} pushed_answers={} parallel_steps={} parallel_rows={} parallel_secs={:.3} rows_state_groups={} trimmed_rows={} warm_secs={:.3} trim_secs={:.3} evict_secs={:.3} rss_at_first_barrier_mb={} peak_rss_at_first_barrier_mb={} prefetch_skipped={} rows_walks={} rows_walked_bars={} horizon_reads={} horizon_misses={} kept_entity_rows={} kept_anchor_rows={} made_whole={}",
                     loaded_at - checked_at,
                     checked_at,
                     run_s,
@@ -1433,7 +1500,15 @@ pub fn main_with(raw: Vec<String>) {
                     mb(s.peak_rss_at_first_barrier_mb),
                     s.prefetch_skipped,
                     s.rows_walks,
-                    s.rows_walked_bars
+                    s.rows_walked_bars,
+                    s.horizon_reads,
+                    s.horizon_misses,
+                    s.kept_entity_rows,
+                    s.kept_anchor_rows,
+                    // The run was made again whole after its window run
+                    // halted: the counts above are the whole run's, and
+                    // the seconds both runs'.
+                    u8::from(made_whole)
                 );
                 // What the kernel adds between a bar's barrier and its
                 // decisions (A-7.3): over every barrier of the run, and over
@@ -1622,7 +1697,12 @@ pub fn main_with(raw: Vec<String>) {
                 let n = result.bars.len();
                 let samples: Vec<i64> = (1..=5).map(|i| result.bars[(n * i / 6).min(n - 1)]).collect();
                 // Over the run's own data service: the stream truncated at
-                // each sampled bar (G5).
+                // each sampled bar (G5), under the history the run was
+                // finally made with, the whole one when it was made again
+                // whole (E-184). The check's full run is that run and its
+                // truncated runs are prefixes of it, so none halts behind a
+                // window the run did not halt behind; one that did would
+                // exit 1 below with the halt's words.
                 match crate::kernel::verify_causality_on(&prog, &client, cfg, &samples) {
                     Ok(m) if m.is_empty() => println!("causality verified at {} sampled bars", samples.len()),
                     Ok(m) => {

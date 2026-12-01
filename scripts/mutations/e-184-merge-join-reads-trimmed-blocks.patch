@@ -1,0 +1,16 @@
+# proposition: E-184 (behind the trim the merge join leaves a stored relation to the reads of each row, each answered from what was kept of its entity)
+# mutation: the merge join reads the trimmed block, empty
+# test: cargo test -p abt-tests --test retention every_name_back_at_once_after_the_universe_was_empty_for_months_is_read_from_what_was_kept_of_each
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -1623,7 +1623,7 @@
+         // relation's block, a derived one's memoised result. Behind the
+         // trim each row's entity is read alone (E-184).
+         if stored {
+-            if self.behind_trim(rel, key) {
++            if self.behind_trim(rel, key) && false {
+                 return Ok(false);
+             }
+             let rows = self.store_lookup(rel, key, None);

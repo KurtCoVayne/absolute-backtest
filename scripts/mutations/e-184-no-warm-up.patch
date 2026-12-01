@@ -1,0 +1,16 @@
+# proposition: E-184 (the relations kept per entity are derived at every label of their calendar as the fold passes it)
+# mutation: the relations kept per entity are derived only where some read asks for them
+# test: cargo test -p abt-tests --test retention a_futures_book_of_the_acceptance_shape_keeps_its_window_over_roots_absent_listed_late_and_back_after_a_long_gap
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4020,7 +4020,7 @@
+     /// starts after the checkpoint's bar (`Fold::restore`). A halt met here
+     /// is memoised and raised where a decision demands it.
+     pub fn keep_entities(&mut self, t: i64) {
+-        if !self.cfg.trim_stores || self.warm_kept.is_empty() {
++        if !self.cfg.trim_stores || self.warm_kept.is_empty() || t > i64::MIN {
+             return;
+         }
+         let started = std::time::Instant::now();

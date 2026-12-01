@@ -24,6 +24,158 @@ fn scratch(tag: &str) -> PathBuf {
 
 const LIBRARY: [&str; 2] = ["corpus-v2/catalog", "corpus-v2/lib"];
 
+/// The stored rows each run of an execution dropped behind its horizon,
+/// from the `stats` row of the report it wrote to the store.
+fn rows_dropped(store: &str, outcomes: &serde_json::Value) -> Vec<u64> {
+    outcomes
+        .as_array()
+        .expect("the execution's outcomes")
+        .iter()
+        .map(|o| {
+            let run = o["run_id"].as_str().expect("an outcome's run");
+            let q = abt(&["data", "query", "--store", store, &format!("kernel.{}.report", run)]);
+            let out = text(&q).0;
+            let at = out.find("trimmed_rows").unwrap_or_else(|| panic!("run {}: no stats row in its report: {}", run, out));
+            out[at..]
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .unwrap_or_else(|_| panic!("run {}: the stats row's trimmed_rows: {}", run, &out[at..]))
+        })
+        .collect()
+}
+
+/// `abt plan run --history window|all` (ERRATA E-180): the history every run
+/// of the plan keeps while it runs, read from each run's stored report over
+/// a market longer than the program's horizon: a run drops rows behind its
+/// horizon when the plan chooses and under `window`, and none under `all`.
+/// The outcomes are the same whichever it is (a run made again another way
+/// is the same run, into the same store). A word that is neither is
+/// refused, naming it, before anything runs: by a dry run and a check too.
+/// A command that makes no run refuses the option, naming itself.
+#[test]
+fn plan_run_takes_the_history_its_runs_keep() {
+    let dir = scratch("history");
+    let store = dir.join("store").to_string_lossy().to_string();
+    let mut args = vec!["data", "ingest", "--store", &store, "--adapter", "synthetic", "--class", "equity", "--days", "400"];
+    args.extend(LIBRARY);
+    assert_eq!(abt(&args).status.code(), Some(0));
+    let program = abt_tests::repo_root().join("corpus-v2/strategies/sma_crossover.dsl");
+    let plan = dir.join("one.plan");
+    std::fs::write(&plan, format!("study one {{\n  program {}\n  grid {{ fast = 10d, 20d }}\n}}\n", program.display())).unwrap();
+    let plan = plan.to_string_lossy().to_string();
+    let with = |cmd: &[&str], history: Option<&str>| {
+        let mut a: Vec<&str> = cmd.to_vec();
+        if let Some(h) = history {
+            a.extend(["--history", h]);
+        }
+        a.push(&plan);
+        a.extend(LIBRARY);
+        a.extend(["--store", store.as_str()]);
+        abt(&a)
+    };
+    let outcomes = |history: Option<&str>| {
+        let o = with(&["plan", "run", "--json"], history);
+        let (out, err) = text(&o);
+        assert_eq!(o.status.code(), Some(0), "{:?}: {}\n{}", history, out, err);
+        let ex: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(ex["outcomes"].as_array().map(|a| a.len()), Some(2), "{:?}", history);
+        ex["outcomes"].clone()
+    };
+    let chosen = outcomes(None);
+    let dropped = rows_dropped(&store, &chosen);
+    assert!(dropped.iter().all(|n| *n > 0), "the plan's own choice, a grid's runs: {:?} rows dropped", dropped);
+    let all = outcomes(Some("all"));
+    assert_eq!(all, chosen, "--history all");
+    assert_eq!(rows_dropped(&store, &all), vec![0, 0], "--history all");
+    let window = outcomes(Some("window"));
+    assert_eq!(window, chosen, "--history window");
+    let dropped = rows_dropped(&store, &window);
+    assert!(dropped.iter().all(|n| *n > 0), "--history window: {:?} rows dropped", dropped);
+    for cmd in [&["plan", "run"][..], &["plan", "run", "--dry-run"][..], &["plan", "check"][..]] {
+        let o = with(cmd, Some("recent"));
+        let (out, err) = text(&o);
+        assert_ne!(o.status.code(), Some(0), "{:?}: {}\n{}", cmd, out, err);
+        assert!(err.contains("`recent` is not `window` or `all`"), "{:?}: {}", cmd, err);
+        assert!(!out.contains("would run"), "{:?}: {}", cmd, out);
+    }
+    let o = with(&["plan", "check"], Some("window"));
+    assert_eq!(o.status.code(), Some(0), "{:?}", text(&o));
+    let o = with(&["plan", "report"], Some("all"));
+    let (out, err) = text(&o);
+    assert_ne!(o.status.code(), Some(0), "{}\n{}", out, err);
+    assert!(err.contains("--history is an option of") && err.contains("`abt plan report`"), "{}", err);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A plan with a `ledger` step under `--history window` (ERRATA E-180) is
+/// refused before any run is made, naming the step, by `abt plan run`, its
+/// dry run and `abt plan check`: the step queries the run its kernel holds,
+/// which a run that keeps only its window does not answer. Left to the
+/// plan, the run the step reads keeps its history. `abt plan reveal` runs
+/// its reveal step alone and takes the option: its run drops rows behind
+/// its horizon under `window` and none under `all`.
+#[test]
+fn a_plan_with_a_ledger_step_refuses_history_window_before_any_run_and_a_reveal_takes_the_option() {
+    let dir = scratch("ledger-history");
+    let store = dir.join("store").to_string_lossy().to_string();
+    let mut args = vec!["data", "ingest", "--store", &store, "--adapter", "synthetic", "--class", "equity", "--days", "600"];
+    args.extend(LIBRARY);
+    assert_eq!(abt(&args).status.code(), Some(0));
+    let program = abt_tests::repo_root().join("corpus-v2/strategies/sma_crossover.dsl");
+    let plan = dir.join("led.plan");
+    std::fs::write(
+        &plan,
+        format!(
+            "study led {{\n  program {}\n  holdout trailing:6mo\n  steps {{ run main\n ledger rows: above of main into above_rows\n reveal later of main }}\n}}\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+    let plan = plan.to_string_lossy().to_string();
+    let with = |cmd: &[&str], rest: &[&str]| {
+        let mut a: Vec<&str> = cmd.to_vec();
+        a.push(&plan);
+        a.extend(rest);
+        a.extend(LIBRARY);
+        a.extend(["--store", store.as_str()]);
+        abt(&a)
+    };
+    for cmd in [
+        &["plan", "run", "--history", "window"][..],
+        &["plan", "run", "--dry-run", "--history", "window"][..],
+        &["plan", "check", "--history", "window"][..],
+    ] {
+        let o = with(cmd, &[]);
+        let (out, err) = text(&o);
+        assert_ne!(o.status.code(), Some(0), "{:?}: {}\n{}", cmd, out, err);
+        assert!(
+            err.contains("step `rows`") && err.contains("keeps only its window") && err.contains("--history all"),
+            "{:?}: {}",
+            cmd,
+            err
+        );
+    }
+    let o = with(&["plan", "run", "--json"], &[]);
+    let (out, err) = text(&o);
+    assert_eq!(o.status.code(), Some(0), "{}\n{}", out, err);
+    let ex: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(ex["ledgers"].as_array().map(|a| a.len()), Some(1), "{}", out);
+    assert_eq!(rows_dropped(&store, &ex["outcomes"]), vec![0], "the run the ledger step reads keeps its history");
+    for (history, drops) in [("window", true), ("all", false)] {
+        let o = with(&["plan", "reveal", "--json", "--history", history], &["later"]);
+        let (out, err) = text(&o);
+        assert_eq!(o.status.code(), Some(0), "{}: {}\n{}", history, out, err);
+        let ex: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let dropped = rows_dropped(&store, &ex["outcomes"]);
+        assert_eq!(dropped.len(), 1, "{}: {}", history, out);
+        assert_eq!(dropped[0] > 0, drops, "--history {}: the reveal's run dropped {} rows", history, dropped[0]);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn a_plan_is_checked_run_reported_and_dropped() {
     let dir = scratch("plan");

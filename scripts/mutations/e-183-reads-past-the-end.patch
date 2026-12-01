@@ -1,0 +1,16 @@
+# proposition: E-183 (a run with an `end` reads nothing after its window's last decision barrier)
+# mutation: the run reads its stream to the data's end
+# test: cargo test -p abt-tests --test run_start a_run_stops_at_its_windows_last_decision_bar_and_equals_the_run_that_read_to_the_datas_end
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -6023,7 +6023,7 @@
+     // fold has closed it the run reads nothing more: no later bar is
+     // decided, filled or marked, and the executor settles what is left
+     // from what that bar's barrier had delivered.
+-    let stop_at: Option<i64> = fold.kernel.cfg.end.filter(|_| bounded).and_then(|end| {
++    let stop_at: Option<i64> = fold.kernel.cfg.end.filter(|_| bounded && false).and_then(|end| {
+         let k = &fold.kernel;
+         k.schedule
+             .get(&prog.decision_cal)

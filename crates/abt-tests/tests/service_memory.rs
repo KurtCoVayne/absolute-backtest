@@ -44,6 +44,9 @@ fn request(op: KernelOp) -> KernelRequest {
         mode: None,
         session: None,
         deployment: None,
+        history: None,
+        threads: None,
+        evaluator: None,
     }
 }
 

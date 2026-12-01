@@ -1,0 +1,16 @@
+# proposition: E-180 (a run a ledger step reads keeps its whole history)
+# mutation: every run of a plan keeps only its window, the run a ledger step queries among them
+# test: cargo test -p abt-tests --test plan_exec a_run_a_ledger_step_reads_keeps_its_history_and_every_other_run_only_its_window
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-query/src/plan/exec.rs b/crates/abt-query/src/plan/exec.rs
+--- a/crates/abt-query/src/plan/exec.rs
++++ b/crates/abt-query/src/plan/exec.rs
+@@ -335,7 +335,7 @@
+         // The history the run keeps (E-180): what `--history` says, else
+         // all of it for a run a `ledger` step will query and only the
+         // window for any other.
+-        let history = self.opts.history.unwrap_or(if a.hold { History::All } else { History::Window });
++        let history = self.opts.history.unwrap_or(History::Window);
+         let mut req = RunRequest {
+             point: a.point.clone(),
+             start: a.start,

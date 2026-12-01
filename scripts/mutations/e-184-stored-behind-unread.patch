@@ -1,0 +1,16 @@
+# proposition: E-184 (a read of a stored relation behind the trim at a key no chain of reads keeps is answered from what was kept, or counted)
+# mutation: such a read finds the trimmed block empty, without a word
+# test: cargo test -p abt-tests --test retention a_rows_window_of_lagged_rows_asked_for_at_month_starts_is_held_or_made_again_whole
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4157,7 +4157,7 @@
+     /// trim of a relation `stored_behind` answers (ERRATA E-184).
+     #[inline]
+     pub(crate) fn behind_trim(&self, rel: usize, key: i64) -> bool {
+-        self.cfg.trim_stores && self.trim_cutoff != i64::MIN && key < self.trim_cutoff && self.stored_kept.get(rel).copied().unwrap_or(false)
++        self.cfg.trim_stores && self.trim_cutoff != i64::MIN && key < self.trim_cutoff && self.stored_kept.get(rel).copied().unwrap_or(false) && false
+     }
+ 
+     /// The bar `n` rows of the calendar `res` back from `t`, as the rows of a

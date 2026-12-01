@@ -80,6 +80,11 @@ impl<'p> Kernel<'p> {
     /// A stored relation's block at a key: the main kernel's lookup sorts a
     /// dirty block first; a worker reads blocks the main kernel sealed.
     pub(crate) fn store_lookup(&mut self, rel: usize, key: i64, entity: Option<&Value>) -> super::rows::RowSlice<'_> {
+        // A block before what the run's window kept (ERRATA E-183) is read
+        // as empty here: noted, and the fold halts on it at the bar's end.
+        if self.before_reach(rel, key) {
+            let _ = self.note_behind(rel, key);
+        }
         if self.worker.is_some() {
             self.store(rel).lookup_sealed(key, entity)
         } else {
@@ -301,8 +306,33 @@ impl<'p> Kernel<'p> {
     fn sync_worker(&self, w: &mut Kernel<'p>) {
         w.now = self.now;
         w.received_r = self.received_r;
+        // The window's reach (ERRATA E-183): what the run kept of the
+        // stream before its window opens, and the note of a read behind it.
+        if w.floors != self.floors {
+            w.floors = self.floors.clone();
+        }
+        if !Arc::ptr_eq(&w.behind, &self.behind) {
+            w.behind = self.behind.clone();
+        }
         w.pushed_read_r = self.pushed_read_r;
         w.as_of = self.as_of;
+        // Where the run's history ends (`Kernel::behind_horizon`): a worker
+        // answers a read behind it as this kernel does, and tells a
+        // derivation that would read dropped rows by the same chains of
+        // reads (`Kernel::reads_dropped`).
+        w.evict_cutoff = self.evict_cutoff;
+        w.trim_cutoff = self.trim_cutoff;
+        w.horizon_floor = self.horizon_floor;
+        if w.chain_from != self.chain_from {
+            w.chain_from = self.chain_from.clone();
+        }
+        // What is known of the entities behind the horizon (ERRATA E-184).
+        if w.known_from != self.known_from {
+            w.known_from = self.known_from.clone();
+        }
+        if !Arc::ptr_eq(&w.anchors, &self.anchors) {
+            w.anchors = self.anchors.clone();
+        }
         if w.domains != self.domains {
             w.domains = self.domains.clone();
             w.domain_vecs.clear();
@@ -385,6 +415,8 @@ impl super::KernelStats {
         self.window_backward += o.window_backward;
         self.pushed_answers += o.pushed_answers;
         self.prefetch_skipped += o.prefetch_skipped;
+        self.horizon_reads += o.horizon_reads;
+        self.horizon_misses += o.horizon_misses;
         self.parallel_secs += o.parallel_secs;
     }
 }

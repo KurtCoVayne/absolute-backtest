@@ -1,0 +1,16 @@
+# proposition: E-181 (after a late tuple a window group keeps, with the bars it solved before the tuple's, which of them its anchor holds at)
+# mutation: a late tuple forgets every bar a window group's anchor holds at, and keeps the bars it solved
+# test: cargo test -p abt-tests --test retention a_trimmed_run_that_receives_tuples_late_writes_what_the_whole_run_receiving_them_writes
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -3847,7 +3847,7 @@
+             }
+             self.rows_floor.clear();
+             for anchored in self.rows_anchor.values_mut() {
+-                anchored.retain(|t| *t < key);
++                anchored.clear();
+             }
+             self.clear_rows_states();
+             // The worker kernels hold the same caches for the rows they are cut

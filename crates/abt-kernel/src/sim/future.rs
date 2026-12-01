@@ -28,6 +28,7 @@ impl Kernel<'_> {
         let price = if self.rels[id].cal == self.prog.decision_cal {
             self.stores[id].lookup(t, Some(&key)).iter().find(|tu| tu[entity_pos] == key).and_then(|tu| tu[col].as_f64())
         } else {
+            self.reads_from(id, lo);
             self.stores[id]
                 .by_time
                 .range(lo..=hi)

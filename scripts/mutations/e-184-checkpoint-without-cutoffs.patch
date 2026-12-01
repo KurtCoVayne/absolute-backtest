@@ -1,0 +1,16 @@
+# proposition: E-184 (a run resumed from a checkpoint of trimmed stores reads behind the unbroken run's cutoffs from its first bar)
+# mutation: the checkpoint holds no cutoffs: until its first barrier the resumed run derives behind them from the trimmed stores
+# test: cargo test -p abt-tests --test checkpoint a_trimmed_run_resumed_from_a_checkpoint_taken_while_a_name_is_away_reads_behind_its_window_as_the_unbroken_run_or_halts
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -346,7 +346,7 @@
+             executor: self.exec.checkpoint().map_err(RunError::Internal)?,
+             delivered: delivered_objects(k),
+             bound: k.floors.clone(),
+-            cutoffs: k.cfg.trim_stores.then_some((k.evict_cutoff, k.trim_cutoff)),
++            cutoffs: None,
+         })
+     }
+ 

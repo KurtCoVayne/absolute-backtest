@@ -6,11 +6,18 @@
 //! abt kernel contract [--kernel SOCKET] --strategy NAME <files...>
 //! abt kernel show     [--kernel SOCKET] (--run RUN | --strategy NAME <files...>) [--what program|plan R|schedule|calendars|contract]
 //! abt kernel run      [--kernel SOCKET] --strategy NAME [--param NAME=VALUE]... [--start DATE] [--end DATE] [--progress N] [--checkpoint-every month|N] [--resume KEY]
-//!                     [--mode replay-sim|live-sim|live-broker] [--session S] [--deployment FILE] <files...>
+//!                     [--history window|all] [--mode replay-sim|live-sim|live-broker] [--session S] [--deployment FILE] <files...>
 //! abt kernel query    [--kernel SOCKET] --run RUN --text QUERY [--json]
 //! abt kernel status   [--kernel SOCKET] [--run RUN]
 //! abt kernel control  [--kernel SOCKET] --run RUN halt|checkpoint|flatten|release
 //! ```
+//!
+//! `run --history window` keeps only what the run still reads (the rows
+//! behind its retention horizon are dropped at each decision barrier): such
+//! a run answers no `query` that reads its history. The default, `all`,
+//! keeps the whole history for the queries after the run. A run that
+//! checkpoints or resumes, and a live run, keep it whole whatever is asked
+//! (ERRATA E-180).
 //!
 //! The kernel's socket defaults to the layer's (`$XDG_RUNTIME_DIR/abt/kernel.sock`
 //! or the temporary directory's); `serve` reaches the data service at `--data`.
@@ -42,7 +49,7 @@ fn fail(m: &str) -> ! {
 
 fn usage() -> ! {
     eprintln!(
-        "usage:\n  abt kernel serve    [--socket PATH] --data SOCKET\n  abt kernel check    [--kernel SOCKET] --strategy NAME <files...>\n  abt kernel contract [--kernel SOCKET] --strategy NAME <files...>\n  abt kernel show     [--kernel SOCKET] (--run RUN | --strategy NAME <files...>) [--what program|plan R|schedule|calendars|contract]\n  abt kernel run      [--kernel SOCKET] --strategy NAME [--param NAME=VALUE]... [--start DATE] [--end DATE] [--progress N] [--checkpoint-every month|N] [--resume KEY]\n                      [--mode replay-sim|live-sim|live-broker] [--session S] [--deployment FILE] <files...>\n  abt kernel query    [--kernel SOCKET] --run RUN --text QUERY [--json]\n  abt kernel status   [--kernel SOCKET] [--run RUN]\n  abt kernel control  [--kernel SOCKET] --run RUN halt|checkpoint|flatten|release"
+        "usage:\n  abt kernel serve    [--socket PATH] --data SOCKET\n  abt kernel check    [--kernel SOCKET] --strategy NAME <files...>\n  abt kernel contract [--kernel SOCKET] --strategy NAME <files...>\n  abt kernel show     [--kernel SOCKET] (--run RUN | --strategy NAME <files...>) [--what program|plan R|schedule|calendars|contract]\n  abt kernel run      [--kernel SOCKET] --strategy NAME [--param NAME=VALUE]... [--start DATE] [--end DATE] [--progress N] [--checkpoint-every month|N] [--resume KEY]\n                      [--history window|all] [--mode replay-sim|live-sim|live-broker] [--session S] [--deployment FILE] <files...>\n  abt kernel query    [--kernel SOCKET] --run RUN --text QUERY [--json]\n  abt kernel status   [--kernel SOCKET] [--run RUN]\n  abt kernel control  [--kernel SOCKET] --run RUN halt|checkpoint|flatten|release"
     );
     exit(2)
 }
@@ -128,6 +135,9 @@ fn request(op: KernelOp) -> KernelRequest {
         mode: None,
         session: None,
         deployment: None,
+        history: None,
+        threads: None,
+        evaluator: None,
     }
 }
 
@@ -234,6 +244,11 @@ pub fn main(args: &[String]) {
             r.progress_every = a.opts.get("progress").map(|n| n.parse().unwrap_or_else(|_| fail("--progress takes a number of barriers")));
             r.checkpoint_every = a.opts.get("checkpoint-every").cloned();
             r.from_checkpoint = a.opts.get("resume").cloned();
+            // The history the run keeps (E-180): `all` unless asked.
+            r.history = a.opts.get("history").map(|h| match h.as_str() {
+                "window" | "all" => h.clone(),
+                other => fail(&format!("--history takes `window` or `all`, not `{}`", other)),
+            });
             // A live run (K-6.2, K-6.4): its mode, session and deployment
             // document, sent as its text.
             r.mode = a.opts.get("mode").cloned();

@@ -449,6 +449,7 @@ impl<'p> Kernel<'p> {
         if floor == i64::MIN || self.worker.is_some() || st.entity_pos != Some(epos) || st.dirty.range(floor..=t).next().is_some() {
             return None;
         }
+        self.reads_from(rel, floor);
         if st.by_time.range(floor..=t).map(|(_, b)| b.len()).sum::<usize>() > limit {
             return None;
         }
@@ -512,9 +513,14 @@ impl<'p> Kernel<'p> {
                     lo
                 }
             };
+            // Behind the trim the row path reads it, and counts it where it
+            // finds nothing it can answer with (ERRATA E-184).
+            if lo == i64::MIN && self.asof_behind_trim(t0) {
+                return None;
+            }
             pat[epos] = Some(Value::Equity(ids[r as usize]));
             found.clear();
-            self.asof_stored_into(rel, lo, t0, &pat, &mut found);
+            self.asof_stored_into(rel, lo, t0, &pat, &mut found).ok()?;
             match found.as_mut_slice() {
                 [] => {}
                 [(tu, _)] => out.push((r, std::mem::take(tu))),
@@ -765,6 +771,7 @@ impl<'p> Kernel<'p> {
             if floor == i64::MIN || floor < self.horizon_floor {
                 return None;
             }
+            self.reads_from(op.rel, floor);
             keys.clear();
             keys.extend(self.store(op.rel).by_time.range(floor..=t1).map(|(k, _)| *k));
             bar.clear();
@@ -900,9 +907,13 @@ impl<'p> Kernel<'p> {
                 found.extend(each[lo..].iter().take_while(|(x, _)| *x == e).map(|(_, tu)| (tu.clone(), usize::MAX)));
             }
             None => {
-                pat[op.epos] = Some(Value::Equity(e));
                 let floor = labels[at].floor;
-                self.asof_stored_into(op.rel, floor, t1, pat, found);
+                // Behind the trim the row path reads it (ERRATA E-184).
+                if floor == i64::MIN && self.asof_behind_trim(t1) {
+                    return None;
+                }
+                pat[op.epos] = Some(Value::Equity(e));
+                self.asof_stored_into(op.rel, floor, t1, pat, found).ok()?;
             }
         }
         let mut rows: eval::WindowRows = Vec::with_capacity(found.len());

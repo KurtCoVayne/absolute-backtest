@@ -31,7 +31,11 @@
 #    system has them), serves the copy, and runs the book under
 #    `/usr/bin/time -v` with --timing and ABT_TIMING_RELS=1. A repetition
 #    starts its own data service, so each is cold and the service's CPU time
-#    and peak memory are the run's alone.
+#    and peak memory are the run's alone. The run keeps only its window and is
+#    never made again whole (--halt-behind-window, ERRATA E-184): one that
+#    halts on what its window dropped exits 1 with the halt's words, where
+#    `abt run` alone would make it again with its whole history, which on the
+#    full MW14 does not finish on 16 GB (docs/handoff/benchmark.md).
 # 3. Compares each run with the canon (scripts/parity/mw14_compare.py); the
 #    comparison carries a fingerprint of the run's own returns
 #    (`compare.abt_sha256`): the same in two runs that decided the same.
@@ -51,7 +55,11 @@
 #    (`stuck_bars`) and those of at most 16 tuples (`small_bars`); `front`
 #    carries the resident memory when the stream met its first barrier and
 #    the peak until then; `prefetch_skipped` counts the rows-window block
-#    solves left out because no row would read them.
+#    solves left out because no row would read them; `horizon_misses` the
+#    reads behind the horizon answered with nothing and `made_whole` whether
+#    the run was made again whole (both of `--timing`, E-184; 0 for a run
+#    that completed here); `halt` the line that says why a run halted or was
+#    made again whole, else null.
 #
 # Env: BENCH=/data/bench (stores and logs), OUT=$BENCH/run-<time> (this call's
 # logs), ABT=target/release/abt, PY=python3, THREADS (--threads, default the
@@ -202,7 +210,7 @@ for i in $(seq 1 "$N"); do
   if [ "$UP" = 1 ]; then
     say "rep $i: serving after ${READY}s"
     # shellcheck disable=SC2086
-    ABT_TIMING_RELS=1 "$TIME" -v $WRAP "$ABT" run --strategy mw14 --data "$SOCK" --timing --history window --start "$START" --end "$END" ${THREADS:+--threads $THREADS} $EXTRA $CORPUS >"$D/run.log" 2>&1 || RC=$?
+    ABT_TIMING_RELS=1 "$TIME" -v $WRAP "$ABT" run --strategy mw14 --data "$SOCK" --timing --history window --halt-behind-window --start "$START" --end "$END" ${THREADS:+--threads $THREADS} $EXTRA $CORPUS >"$D/run.log" 2>&1 || RC=$?
   else
     say "rep $i: the data service did not start; see $D/serve.log"
     RC=-1
@@ -263,6 +271,9 @@ for name, s, c, stuck, small in re.findall(r"^derive (\S+)\s+([0-9.]+) s\s+([0-9
     if stuck:
         derive[name].update(stuck_bars=int(stuck), small_bars=int(small))
 rows = {name: {"received": int(r), "held": int(h)} for name, r, h in re.findall(r"^rows (\S+)\s+received=([0-9]+) held=([0-9]+)", log, re.M)}
+# Why the run halted, or was made again with its whole history (E-184).
+m = re.search(r"^(?:run halted: |run made again with its whole history).*$", log, re.M)
+halt = m.group(0) if m else None
 try:
     compare = json.load(open(f"{d}/compare.json"))
 except (OSError, ValueError):
@@ -275,7 +286,7 @@ line = {
               "rss_at_first_barrier_mb": timing.get("rss_at_first_barrier_mb"), "peak_rss_at_first_barrier_mb": timing.get("peak_rss_at_first_barrier_mb")},
     "service": {"cpu_s": None if "user_s" not in serve else round(serve["user_s"] + serve.get("sys_s", 0.0), 2), "user_s": serve.get("user_s"), "sys_s": serve.get("sys_s"), "rss_gb": gb(serve.get("rss_kb"))},
     "tuples": timing.get("tuples"), "trimmed_rows": timing.get("trimmed_rows"), "bars": timing.get("bars"), "symbols": timing.get("symbols"), "decisions": timing.get("decisions"),
-    "prefetch_skipped": timing.get("prefetch_skipped"),
+    "prefetch_skipped": timing.get("prefetch_skipped"), "horizon_misses": timing.get("horizon_misses"), "made_whole": timing.get("made_whole"), "halt": halt,
     "phases_s": phases, "unclocked_s": unclocked, "derive": derive, "rows": rows, "compare": compare,
 }
 print(json.dumps(line, separators=(",", ":")))

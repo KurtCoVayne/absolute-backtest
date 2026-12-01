@@ -1,0 +1,16 @@
+# proposition: E-184 (behind the horizon the merge join leaves a derived relation to the reads of each row, each answered from what was kept of its entity)
+# mutation: the merge join demands the whole cross-section there, derived from the trimmed stores
+# test: cargo test -p abt-tests --test retention every_name_back_at_once_after_the_universe_was_empty_for_months_is_read_from_what_was_kept_of_each
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -1633,7 +1633,7 @@
+         // each from what was kept of it (`Kernel::call`, E-184): demanded
+         // whole there, its cross-section would be derived from the trimmed
+         // stores.
+-        if self.behind_horizon(key) {
++        if self.behind_horizon(key) && false {
+             return Ok(false);
+         }
+         let mkey: super::MemoKey = (rel, vec![Value::Time(key)]);

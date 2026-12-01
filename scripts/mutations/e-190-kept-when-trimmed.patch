@@ -1,0 +1,16 @@
+# proposition: E-190 (only a run that keeps its whole history keeps results for the run; a run whose stores are trimmed keeps none)
+# mutation: a result derived behind the eviction's last cutoff is kept for the run whatever the history
+# test: cargo test -p abt-tests --test memo a_trimmed_run_keeps_no_result_for_the_run
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/parallel.rs b/crates/abt-kernel/src/kernel/parallel.rs
+--- a/crates/abt-kernel/src/kernel/parallel.rs
++++ b/crates/abt-kernel/src/kernel/parallel.rs
+@@ -74,7 +74,7 @@
+     /// nothing so: it reads behind its horizon from the latest tuples kept
+     /// (E-126).
+     pub(crate) fn keeps_behind(&self, key: &MemoKey) -> bool {
+-        !self.cfg.trim_stores && Memo::time_of(key) < self.evict_cutoff
++        Memo::time_of(key) < self.evict_cutoff
+     }
+
+     /// A stored relation's block at a key: the main kernel's lookup sorts a

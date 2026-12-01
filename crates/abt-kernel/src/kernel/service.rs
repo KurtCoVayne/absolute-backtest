@@ -28,6 +28,8 @@ pub type Connect = dyn Fn() -> Result<DataClient, RunError> + Send + Sync;
 pub struct KernelService {
     connect: Arc<Connect>,
     runs: Mutex<HashMap<String, RunEntry>>,
+    /// `Replay::shorten_reach` of every run it makes: none, but in a test.
+    shorten_reach: Option<i64>,
 }
 
 struct RunEntry {
@@ -97,6 +99,19 @@ impl KernelService {
         Arc::new(KernelService {
             connect,
             runs: Mutex::new(HashMap::new()),
+            shorten_reach: None,
+        })
+    }
+
+    /// `new`, for a test: every run it makes that keeps only its window
+    /// takes the reach of its window `nanos` short (`Replay::shorten_reach`),
+    /// so that it reads behind what it kept and halts (ERRATA E-183). A run
+    /// that keeps its history leaves no tuple out and is the same run.
+    pub fn with_short_reach(connect: Arc<Connect>, nanos: i64) -> Arc<KernelService> {
+        Arc::new(KernelService {
+            connect,
+            runs: Mutex::new(HashMap::new()),
+            shorten_reach: Some(nanos),
         })
     }
 
@@ -118,11 +133,33 @@ impl KernelService {
     }
 
     /// A run's configuration: the program's blocks, with the request's
-    /// point, window, budget and pushdown.
+    /// point, window, budget, pushdown and history. The run keeps only its
+    /// window (`ExecConfig::trim_stores`, E-126) when the request asks for
+    /// it (`history`, protocol 1.4, ERRATA E-180) and the run is a replay
+    /// that neither writes checkpoints at an interval nor resumes from
+    /// one: a checkpoint carries neither the horizon nor what the eviction
+    /// kept behind it (E-135), and a live run is read while it runs. Any
+    /// other run keeps its whole history, as every run did: it drops no
+    /// row behind its lookback and, before its window opens, leaves no
+    /// tuple of the stream out (ERRATA E-183). A run that keeps only its
+    /// window halts at a read behind it that it cannot answer as its whole
+    /// history would (`ExecConfig::halt_behind_window`, and the read of a
+    /// tuple it left out, which halts any run).
     fn config(prog: &Program, r: &KernelRequest) -> Result<ExecConfig, ErrorMessage> {
         let mut cfg = ExecConfig::from_program(prog);
         cfg.pushdown = r.pushdown;
         cfg.memory_budget = r.memory_budget;
+        let window = match r.history.as_deref() {
+            None | Some("all") => false,
+            Some("window") => true,
+            Some(other) => return Err(refused(format!("history is `window` or `all`, not `{}`", other))),
+        };
+        let replay = matches!(r.mode.as_deref(), None | Some("replay-sim"));
+        cfg.trim_stores = window && replay && r.checkpoint_every.is_none() && r.from_checkpoint.is_none();
+        // A read behind the window that the run cannot answer as its whole
+        // history would halts it, in the words the query layer reads: the
+        // plan executor makes the run again with its whole history.
+        cfg.halt_behind_window = cfg.trim_stores;
         // The request's window, when it has one, over the report block's.
         if r.start.is_some() {
             cfg.start = r.start;
@@ -203,6 +240,7 @@ impl KernelService {
             },
             // The run's queries come after it begins, naming any relation.
             read_after_any: true,
+            shorten_reach: self.shorten_reach,
             ..Default::default()
         };
         // The executor the mode takes: a broker this build has no adapter
@@ -498,17 +536,36 @@ impl Service for KernelService {
     }
 }
 
-/// The run's report rows as JSON: the outputs' `report` (K-7.1).
-fn report(r: &RunResult, status: &str) -> String {
+/// The run's report rows as JSON: the outputs' `report` (K-7.1), with the
+/// history the run kept (`window` or `all`), the stored rows it held at its
+/// end and those it dropped behind its horizon, and, of a run that kept
+/// only its window, the reads behind its horizon and those answered with
+/// nothing (`KernelStats::horizon_reads`, ERRATA E-134, E-180).
+fn report(r: &RunResult, status: &str, window: bool, held: usize) -> String {
     serde_json::json!({
         "status": status,
         "bars": r.bars.len(),
         "decisions": r.decisions.len(),
         "fills": r.fills.len(),
         "final_cash": r.final_cash,
+        "history": if window { "window" } else { "all" },
+        "rows_held": held,
+        "rows_dropped": r.stats.trimmed_rows,
+        "late_tuples": r.stats.late_tuples,
+        "horizon_reads": r.stats.horizon_reads,
+        "horizon_misses": r.stats.horizon_misses,
         "warnings": r.warnings.iter().map(|w| serde_json::json!({"bias": w.bias, "message": w.message})).collect::<Vec<_>>(),
     })
     .to_string()
+}
+
+/// Why a run that keeps only its window answers no query or request that
+/// reads its history (ERRATA E-180).
+fn window_only(what: &str) -> RunError {
+    RunError::Request(format!(
+        "the run keeps only its window (history `window`): the rows and results behind its retention horizon are dropped as it goes, so it {}. Make the run with history `all`",
+        what
+    ))
 }
 
 /// A run held by its thread: runs it, then answers queries until the
@@ -591,6 +648,11 @@ fn hold_run(
                         Ask::Query(text, reply) => {
                             let _ = reply.send(answer_live(k, &prog, result, &compiled.plan, &text));
                         }
+                        // A checkpoint of trimmed stores carries neither
+                        // the horizon nor what the eviction kept (E-135).
+                        Ask::Checkpoint(reply) if cfg.trim_stores => {
+                            let _ = reply.send(Err(window_only("writes no checkpoint a run could resume from")));
+                        }
                         Ask::Checkpoint(reply) => {
                             waiting.borrow_mut().push(reply);
                             next = Next::Checkpoint;
@@ -611,7 +673,7 @@ fn hold_run(
             let _ = ptx.send(Frame::Done {
                 run_id: result.run_id.clone(),
                 status: "completed".into(),
-                report: report(&result, "completed"),
+                report: report(&result, "completed", cfg.trim_stores, kernel.store_rows()),
             });
             drop(ptx);
             for ask in rx {
@@ -650,11 +712,23 @@ fn hold_run(
     }
 }
 
+/// A run that keeps only its window refuses every query but `show`, which
+/// reads the program and not the run: a `?`, `why`, `why not`, `trace`,
+/// `coverage` or `ledger` derives at bars whose rows the horizon dropped
+/// (ERRATA E-180).
+fn reads_history(cfg: &ExecConfig, q: &Query, text: &str) -> Result<(), RunError> {
+    if cfg.trim_stores && !matches!(q, Query::Show(_)) {
+        return Err(window_only(&format!("does not answer `{}`, which reads its history", text.trim())));
+    }
+    Ok(())
+}
+
 /// A query between barriers: every form but a `?` over more than one atom
 /// (which the run would have to hold as a rule from its start) and `ledger`
 /// (written once the run ends).
 fn answer_live(k: &mut super::Kernel, prog: &Program, result: &RunResult, plan: &crate::plan::Plan, text: &str) -> Result<Answer, RunError> {
     let q = query::parse(text).map_err(RunError::Request)?;
+    reads_history(&k.cfg, &q, text)?;
     if matches!(q, Query::Ledger { .. }) {
         return Err(RunError::Request("`ledger ... into` is asked of a run that ended".into()));
     }
@@ -687,6 +761,7 @@ fn answer_held(
     text: &str,
 ) -> Result<Answer, RunError> {
     let q = query::parse(text).map_err(RunError::Request)?;
+    reads_history(cfg, &q, text)?;
     if let Ok(prepared) = query::Prepared::direct(prog, std::slice::from_ref(&q)) {
         let cx = query::Context {
             prog,

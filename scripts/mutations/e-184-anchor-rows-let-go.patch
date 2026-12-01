@@ -1,0 +1,16 @@
+# proposition: E-184 (the trim of a relation read at an entity's previous row keeps the entity's rows at its anchors)
+# mutation: the trim keeps no row at an entity's anchors
+# test: cargo test -p abt-tests --test retention a_name_that_leaves_the_universe_and_comes_back_sixteen_months_later_reads_its_previous_row_and_its_total_return_index_as_the_whole_run
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4785,7 +4785,7 @@
+         let mut dropped = 0;
+         for (rel, st) in self.stores.iter_mut().enumerate() {
+             dropped += match (stored_kept.get(rel).copied().unwrap_or(false), rels[rel].entity_positions.first()) {
+-                (true, Some(&e)) => st.trim_keeping(cutoff, &rels[rel].identity, e, &anchors),
++                (true, Some(&e)) => st.trim_keeping(cutoff, &rels[rel].identity, e, &FxHashMap::default()),
+                 _ => st.trim_before(cutoff, &rels[rel].identity, asof_read.contains(&rel)),
+             };
+         }

@@ -521,6 +521,16 @@ table KernelRequest {
   mode: string;
   session: string;
   deployment: string;
+  // `run` (protocol 1.4, ERRATA E-180): the history the run keeps while it
+  // runs, `window` (the rows behind its retention horizon are dropped at
+  // each decision barrier, and the run answers no query that reads its
+  // history) or `all`; absent means `all`.
+  history: string;
+  // `run` (protocol 1.4): the worker threads and the evaluator (`set`,
+  // `block`) the caller asks for. Carried; the kernel service does not read
+  // them yet (ERRATA E-180).
+  threads: ulong = null;
+  evaluator: string;
 }
 
 // A span of times, `[from, to)`.

@@ -1,0 +1,19 @@
+# proposition: E-191 (an observation's `where A = "TICKER"` names the security carrying the ticker at the bundle date; an id still names its instrument)
+# mutation: the literal read as an id again (the build resolves an observation's literal by the binding's ids alone; the warning kept)
+# test: cargo test -p abt-tests --test outputs an_observations_ticker_names_the_instrument_its_id_names
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -2986,10 +2986,7 @@
+                 if literal_equities.contains_key(s) {
+                     continue;
+                 }
+-                let sym = dataset
+-                    .symbols
+-                    .get(s)
+-                    .or_else(|| if dataset.securities.is_empty() { None } else { dataset.resolve_ticker(s, as_of).ok() });
++                let sym = dataset.symbols.get(s);
+                 match sym {
+                     Some(sym) => {
+                         literal_equities.insert(s.clone(), sym);

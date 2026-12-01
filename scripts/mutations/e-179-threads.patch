@@ -5,12 +5,12 @@
 diff --git a/crates/abt-query/src/cli.rs b/crates/abt-query/src/cli.rs
 --- a/crates/abt-query/src/cli.rs
 +++ b/crates/abt-query/src/cli.rs
-@@ -633,7 +633,7 @@
+@@ -663,7 +663,7 @@
                      .get("threads")
                      .map(|n| n.parse().map_err(|_| format!("--threads: `{}` is not a count", n)))
                      .transpose()?
 -                    .unwrap_or(kernels.len()),
 +                    .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(4)),
                  reveal,
+                 history,
                  ..exec::Options::default()
-             };

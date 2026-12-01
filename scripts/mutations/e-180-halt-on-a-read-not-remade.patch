@@ -1,0 +1,16 @@
+# proposition: E-180 (a plan makes a run halted by a read behind its window again with its whole history)
+# mutation: the plan executor makes again only a run a late tuple halted
+# test: cargo test -p abt-tests --test retention a_plan_makes_a_run_that_halts_on_a_read_behind_its_window_again_with_its_whole_history
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-query/src/plan/exec.rs b/crates/abt-query/src/plan/exec.rs
+--- a/crates/abt-query/src/plan/exec.rs
++++ b/crates/abt-query/src/plan/exec.rs
+@@ -358,7 +358,7 @@
+         // That run bounds nothing: it drops no row and leaves no tuple of
+         // the stream out, and holds what every run held before E-180.
+         let mut again = None;
+-        if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::BEHIND_WINDOW) {
++        if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::LATE_BEHIND_WINDOW) {
+             again = Some(ran.status.clone());
+             req.history = Some(History::All);
+             ran = kernel.run(self.prog, &req)?;

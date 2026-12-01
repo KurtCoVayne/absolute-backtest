@@ -681,6 +681,12 @@ fn summaries(run: &str, prog: &Program, bound: &Bound, cfg: &ExecConfig, result:
         if let Some(note) = &result.periods.note {
             rows.push(("period_note".into(), serde_json::json!(note).to_string(), None));
         }
+        // A run made again with its whole history after the run asked to
+        // keep only its window halted on what was behind it (`abt run`,
+        // ERRATA E-184): the halt's words.
+        if let Some(why) = &result.made_whole {
+            rows.push(("made_whole".into(), serde_json::json!(why).to_string(), None));
+        }
         for (i, w) in result.warnings.iter().enumerate() {
             rows.push((format!("warning.{}", i), serde_json::json!(w.message).to_string(), Some(w.bias.clone())));
         }
@@ -762,6 +768,29 @@ impl LedgerAcc {
 /// the first barrier at or after it. The first barrier reads its own bar
 /// alone: a ledger begins at the run's first bar.
 pub fn observe_bar(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, acc: &mut LedgerAcc) -> Result<(), RunError> {
+    observe_from(prog, k, prev, t, i64::MIN, acc)
+}
+
+/// The rows observed at the bars from `from` on, read again: a tuple was
+/// received late at `from` by a run whose stores are trimmed, which has
+/// derived again what the tuple contradicts (ERRATA E-181). `decided` are
+/// the run's decision bars, each the barrier `observe_bar` read at; the run
+/// that keeps its history reads every bar's rows once it has ended, with
+/// the tuple.
+pub fn observe_again(prog: &Program, k: &mut Kernel, decided: &[i64], from: i64, acc: &mut LedgerAcc) -> Result<(), RunError> {
+    for rows in &mut acc.rows {
+        let keep = rows.partition_point(|r| r.0 < from);
+        rows.truncate(keep);
+    }
+    for i in decided.partition_point(|b| *b < from)..decided.len() {
+        let prev = i.checked_sub(1).map(|j| decided[j]);
+        observe_from(prog, k, prev, decided[i], from, acc)?;
+    }
+    Ok(())
+}
+
+/// `observe_bar` over the bars at or after `from`.
+fn observe_from(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, from: i64, acc: &mut LedgerAcc) -> Result<(), RunError> {
     let mask = k.cfg.embargo_mask.clone();
     let masked = |b: i64| mask.iter().any(|&(a, z)| a <= b && b < z);
     for (i, o) in prog.observes.iter().enumerate() {
@@ -770,15 +799,10 @@ pub fn observe_bar(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, ac
         if !info.inputs.is_empty() {
             continue;
         }
-        let mut pattern: Vec<Option<Value>> = vec![None; sig.args.len()];
-        for (v, lit) in &o.wheres {
-            if let Some(j) = sig.args.iter().position(|a| a.name == *v) {
-                pattern[j] = Some(super::lit_value(lit, &mut k.symbols, &mut k.labels, &k.literal_equities));
-            }
-        }
+        let Some(mut pattern) = where_pattern(k, sig, &o.wheres) else { continue };
         let bars: Vec<i64> = if sig.cal == prog.decision_cal { vec![t] } else { k.bars_between(&sig.cal, prev, t) };
         for b in bars {
-            if masked(b) {
+            if masked(b) || b < from {
                 continue;
             }
             let (live, stuck) = observed_at(k, rel, &info, &mut pattern, b, sig.cal == prog.decision_cal)?;
@@ -788,6 +812,26 @@ pub fn observe_bar(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, ac
         }
     }
     Ok(())
+}
+
+/// An observation's `where` bindings over R's arguments, or `None` when a
+/// literal names nothing the kernel holds: an instrument `Kernel::build`
+/// did not resolve that is no id of the binding (it warned), a label no
+/// tuple carries. The observation has no row then (ERRATA E-191). Such a
+/// literal is not interned, as `lit_value` would: a run resumed from a
+/// checkpoint is refused when its symbols differ from the checkpoint's,
+/// and the build of the resumed run never held it.
+fn where_pattern(k: &mut Kernel, sig: &crate::ir::Signature, wheres: &[(String, crate::Lit)]) -> Option<Vec<Option<Value>>> {
+    let mut pattern: Vec<Option<Value>> = vec![None; sig.args.len()];
+    for (v, lit) in wheres {
+        let Some(j) = sig.args.iter().position(|a| a.name == *v) else { continue };
+        pattern[j] = Some(match lit {
+            crate::Lit::Str(s) | crate::Lit::Entity(s) => Value::Equity(k.literal_equities.get(s).copied().or_else(|| k.symbols.get(s))?),
+            crate::Lit::Label(s) => Value::Label(k.labels.get(s)?),
+            other => super::lit_value(other, &mut k.symbols, &mut k.labels, &k.literal_equities),
+        });
+    }
+    Some(pattern)
 }
 
 /// What an observed relation holds at a bar: its tuples, and each instance
@@ -880,17 +924,13 @@ fn ledger(
         return Ok(Err("not a relation the kernel holds".into()));
     };
     let info = k.rels[rel].clone();
-    let width = sig.args.len();
     let mut rows: Vec<LedgerRow> = Vec::new();
     if !info.inputs.is_empty() {
         return Ok(Err("the relation takes inputs; its extension is not enumerable".into()));
     }
-    let mut pattern: Vec<Option<Value>> = vec![None; width];
-    for (v, lit) in wheres {
-        if let Some(i) = sig.args.iter().position(|a| a.name == *v) {
-            pattern[i] = Some(super::lit_value(lit, &mut k.symbols, &mut k.labels, &k.literal_equities));
-        }
-    }
+    let Some(mut pattern) = where_pattern(k, sig, wheres) else {
+        return Ok(Ok(ledger_table(run, name, sig, k, ids, rows)?));
+    };
     // A block hold-out's bars are left out (Q-2.3).
     let mask = k.cfg.embargo_mask.clone();
     let bars: Vec<i64> = k

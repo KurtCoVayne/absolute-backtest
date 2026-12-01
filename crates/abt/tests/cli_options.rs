@@ -116,6 +116,7 @@ fn usage_documents_every_option() {
         "--plan",
         "--verify-causality",
         "--no-pushdown",
+        "--halt-behind-window",
         "--memory-budget",
         "--all",
         "--fills",
@@ -260,11 +261,17 @@ fn timing_prints_one_stderr_line_with_every_field() {
         "prefetch_skipped",
         "rows_walks",
         "rows_walked_bars",
+        "horizon_reads",
+        "horizon_misses",
+        "kept_entity_rows",
+        "kept_anchor_rows",
+        "made_whole",
     ] {
         assert!(names.contains(&want), "timing lacks {}: {}", want, lines[0]);
     }
     let get = |k: &str| fields.iter().find(|(n, _)| *n == k).unwrap().1;
     assert_eq!(get("bars"), "60", "{}", lines[0]);
+    assert_eq!(get("made_whole"), "0", "a run that met nothing behind its window is not made again: {}", lines[0]);
     assert!(get("tuples").parse::<usize>().unwrap() > 0, "{}", lines[0]);
     for k in ["load_s", "build_s", "run_s", "total_s"] {
         assert!(get(k).parse::<f64>().unwrap() >= 0.0, "{}", lines[0]);

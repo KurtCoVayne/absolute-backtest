@@ -1,0 +1,16 @@
+# proposition: E-180 (only `abt run` keeps its window alone on the command line)
+# mutation: `abt query` reads a kernel that dropped the rows behind its horizon
+# test: cargo test -p abt --test cli a_query_reads_bars_behind_the_retention_horizon_of_its_run
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/cli.rs b/crates/abt-kernel/src/cli.rs
+--- a/crates/abt-kernel/src/cli.rs
++++ b/crates/abt-kernel/src/cli.rs
+@@ -667,7 +667,7 @@
+             exit(2)
+         }
+     };
+-    cfg.trim_stores = window && args.cmd == "run";
++    cfg.trim_stores = window;
+     cfg.memory_budget = args.opts.get("memory-budget").map(|s| {
+         s.parse::<u64>().unwrap_or_else(|_| {
+             eprintln!("--memory-budget: `{}` is not a number of bytes", s);

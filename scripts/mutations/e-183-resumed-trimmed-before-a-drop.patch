@@ -1,0 +1,16 @@
+# proposition: E-183 (a run whose stores are trimmed resumes from a checkpoint as the unbroken run: its stores are trimmed once a row was dropped before the checkpoint, not once a trim has run)
+# mutation: a run resumed from a checkpoint taken before any row was dropped takes its stores for trimmed
+# test: cargo test -p abt-tests --test checkpoint a_trimmed_run_resumes_from_a_checkpoint_taken_before_it_dropped_a_row_to_the_unbroken_run
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -434,7 +434,7 @@
+         // the run's counters are the checkpoint's): until then the unbroken
+         // run holds every row and derives what the whole history derives,
+         // and so does the run resumed from it.
+-        if kernel.cfg.trim_stores && kernel.stats.trimmed_rows > 0 {
++        if kernel.cfg.trim_stores && kernel.memo_horizon().is_some() {
+             match cp.cutoffs {
+                 // Behind the unbroken run's cutoffs from its first bar
+                 // (ERRATA E-184): a read there is answered from what is kept

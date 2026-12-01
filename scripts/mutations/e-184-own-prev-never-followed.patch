@@ -1,0 +1,16 @@
+# proposition: E-184 (the chains of reads follow a `prev` on a calendar each instrument has of its own to the reads that what is kept per entity does not answer)
+# mutation: they follow it to none
+# test: cargo test -p abt-tests --test retention a_stored_series_read_as_of_an_instruments_session_before_its_absence_is_held_for_it
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/reach.rs b/crates/abt-kernel/src/kernel/reach.rs
+--- a/crates/abt-kernel/src/kernel/reach.rs
++++ b/crates/abt-kernel/src/kernel/reach.rs
+@@ -369,7 +369,7 @@
+             lower
+         };
+         let lower = lowered(!held);
+-        let own = if crosses { Some(lowered(true)) } else { None };
++        let own: Option<HashMap<String, i64>> = if crosses && false { Some(lowered(true)) } else { None };
+         // The earliest bar of the variable `v` a read of `id` is keyed at:
+         // `exact` for a read at a key (an atom), as against an as-of read; a
+         // stored relation with no entity has nothing kept per entity.

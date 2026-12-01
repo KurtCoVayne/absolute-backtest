@@ -11,7 +11,9 @@
 # `opening_gap` and `resampled_momentum` read minute bars of equities and `pairs_trading` two tickers that no
 # market lists: there is no real history for them, so they are not run.
 # One JSON line a run in $BENCH/panel-NAME/cells.jsonl: the run's seconds, peak memory, bars, tuples, decisions,
-# fills and the SHA-256 of its returns (`--returns`), or why it did not finish. EXTRA goes to `abt run`.
+# fills and the SHA-256 of its returns (`--returns`), or why it did not finish; its `horizon_misses` and
+# `made_whole` (1 when the window run halted on what its window dropped and was made again with its whole
+# history, whose seconds and memory these then are, ERRATA E-184). EXTRA goes to `abt run`.
 # Env: BENCH=/data/bench, LOCK=/data/m8/machine.lock, PY=python3.12, LIMIT=900 (seconds a run may take),
 # ONLY="a b" (these programs alone), PGROUPS="fut eq", EQ, FUT (the stores), INPLACE=1 (serve the store where
 # it is and not a copy of it: where the disk does not hold two, as R8L's store on the pipeline machine).
@@ -56,7 +58,7 @@ def f(pat, cast=float):
 out = {'group': g, 'program': s, 'rc': int(rc)}
 t = re.search(r'^timing .*$', text, re.M)
 if t:
-    for k in ('run_s', 'bars', 'symbols', 'tuples', 'decisions', 'peak_rss_mb'):
+    for k in ('run_s', 'bars', 'symbols', 'tuples', 'decisions', 'peak_rss_mb', 'horizon_misses', 'made_whole'):
         m = re.search(r'\b%s=([0-9.]+)' % k, t.group(0))
         out[k] = float(m.group(1)) if m else None
     ph = re.search(r'^phases (.*)$', text, re.M)

@@ -1,0 +1,16 @@
+# proposition: E-183 (the run that keeps its history leaves no tuple of the stream out: it is the run made again when a window run halts)
+# mutation: the run that keeps its history keeps, before its window opens, only what the window can reach
+# test: cargo test -p abt-tests --test retention a_plan_makes_a_run_that_halts_on_a_tuple_its_window_left_out_again_with_its_whole_history
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -5840,7 +5840,7 @@
+     // and the run that keeps its history (`--history all`) receives and
+     // keeps every tuple, so that no read of it is behind anything.
+     let bounded = !opts.whole_stream && opts.mode.session().is_none() && opts.replay_of.is_none() && opts.to_seq.is_none();
+-    let keeps_reach = bounded && cfg.trim_stores;
++    let keeps_reach = bounded;
+     let (checked, prepared) = std::thread::scope(|s| {
+         let checks = s.spawn(move || {
+             let checking = std::time::Instant::now();

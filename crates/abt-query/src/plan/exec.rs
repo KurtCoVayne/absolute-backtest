@@ -10,7 +10,8 @@
 //! window, the test windows stitched); a reveal runs one committed point
 //! over the whole sample and reports the embargoed bars only. Every run is
 //! a trial, written to `query.trials` with the plan's outcomes and the plan
-//! itself (A-D20).
+//! itself (A-D20). A run keeps only its window while it runs unless a
+//! `ledger` step queries it afterwards (`Options::history`, ERRATA E-180).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,7 +19,7 @@ use std::sync::Mutex;
 
 use super::{At, Holdout, Normal, Plan, Point, Ref, Step};
 use crate::data::{Data, Error};
-use crate::kernel::{Kernel, Program, RunRequest, Sample};
+use crate::kernel::{History, Kernel, Program, RunRequest, Sample};
 use crate::metrics::validate::{self, Embargo, Surface, WalkForward};
 use crate::metrics::{self, DeflatedSharpe, Pbo, ReturnMetrics, Returns, TradeMetrics, TradingMetrics};
 use crate::run::Run;
@@ -45,6 +46,12 @@ pub struct Options {
     /// The execution's time, nanoseconds since the epoch (what its trials
     /// are stamped with).
     pub now: i64,
+    /// The history every run keeps (`--history`); `None` asks each step's
+    /// runs for what the plan reads of them (ERRATA E-180): all of it for a
+    /// step a `ledger` step reads, which queries the run the kernel holds,
+    /// and only the window for every other, whose outputs are all the plan
+    /// reads.
+    pub history: Option<History>,
 }
 
 impl Default for Options {
@@ -52,7 +59,12 @@ impl Default for Options {
     /// no pool is too small for. A caller that has its pool says how many
     /// of its runs may be held at once (E-179).
     fn default() -> Options {
-        Options { threads: 1, reveal: None, now: now() }
+        Options {
+            threads: 1,
+            reveal: None,
+            now: now(),
+            history: None,
+        }
     }
 }
 
@@ -125,6 +137,11 @@ pub struct Outcome {
     /// The plan's objective's value (NaN when undefined).
     pub objective: f64,
     pub warnings: Vec<Warning>,
+    /// Why the run was made again with its whole history, when the run
+    /// asked to keep only its window halted on what was behind it (E-180,
+    /// E-181, E-183, E-184): the halted run's status.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_whole: Option<String>,
     /// The equity curve over the bars kept, a point per report period
     /// (`metrics::period_curve`).
     #[serde(skip)]
@@ -219,6 +236,9 @@ pub struct Execution {
     pub var_trials: f64,
     pub dsr: Option<DeflatedSharpe>,
     pub warnings: Vec<Warning>,
+    /// How many of the outcomes' runs were made again with their whole
+    /// history (each says why, `Outcome::made_whole`).
+    pub made_whole: usize,
     /// When it ran.
     pub at: i64,
 }
@@ -331,7 +351,11 @@ impl<'a> Executor<'a> {
     }
 
     fn run_one(&self, kernel: &Kernel, a: &Ask) -> Result<Outcome, Error> {
-        let req = RunRequest {
+        // The history the run keeps (E-180): what `--history` says, else
+        // all of it for a run a `ledger` step will query and only the
+        // window for any other.
+        let history = self.opts.history.unwrap_or(if a.hold { History::All } else { History::Window });
+        let mut req = RunRequest {
             point: a.point.clone(),
             start: a.start,
             end: a.end,
@@ -340,8 +364,28 @@ impl<'a> Executor<'a> {
             plan_step: Some(self.pi(a)),
             mask: a.mask.clone(),
             observe: a.observe.clone(),
+            history: Some(history),
         };
-        let ran = kernel.run(self.prog, &req)?;
+        let mut ran = kernel.run(self.prog, &req)?;
+        // A run that kept only its window halts when it meets what is
+        // behind it: a read whose rows its horizon dropped (E-180), a read
+        // of a tuple before its window opens that it left out (E-183), or
+        // a tuple received too long after its bar to be derived again from
+        // what the run holds (E-181). The plan did not ask for the window:
+        // the run is made again with its whole history, under the same id
+        // (the rows the halted run wrote are the whole run's first rows).
+        // That run bounds nothing: it drops no row and leaves no tuple of
+        // the stream out, and holds what every run held before E-180.
+        let mut again = None;
+        if history == History::Window && self.opts.history.is_none() && ran.status.contains(abt_wire::BEHIND_WINDOW) {
+            again = Some(ran.status.clone());
+            req.history = Some(History::All);
+            ran = kernel.run(self.prog, &req)?;
+        }
+        // A kernel service of protocol 1.3 does not read `history` and
+        // keeps every run whole, saying nothing: the report of a run this
+        // side asked to keep only its window says what it kept.
+        let unheeded = req.history == Some(History::Window) && ran.status == "completed" && ran.report["history"].as_str() != Some(History::Window.name());
         let mut o = Outcome {
             step: a.step.clone(),
             canonical: a.canonical.clone(),
@@ -358,6 +402,7 @@ impl<'a> Executor<'a> {
             trading: TradingMetrics::default(),
             trades: TradeMetrics::default(),
             objective: f64::NAN,
+            made_whole: None,
             warnings: ran.report["warnings"]
                 .as_array()
                 .map(|ws| {
@@ -371,6 +416,31 @@ impl<'a> Executor<'a> {
         };
         if let Ok((binding, _)) = crate::run::binding_of(self.ends.data, &ran.run_id) {
             o.binding = binding;
+        }
+        if let Some(first) = again {
+            let why = first.strip_prefix("halted(").and_then(|s| s.strip_suffix(')')).unwrap_or(&first);
+            o.made_whole = Some(why.to_string());
+            o.warnings.push(warn(
+                "execution",
+                format!(
+                    "run {} of step {} was made again with its whole history: keeping only its window, it halted ({})",
+                    ran.run_id, a.step, why
+                ),
+            ));
+        }
+        if unheeded {
+            o.warnings.push(warn(
+                "execution",
+                format!(
+                    "run {} of step {} was asked to keep only its window and its kernel kept {}: a kernel service older than protocol 1.4 does not read a run request's `history`",
+                    ran.run_id,
+                    a.step,
+                    match ran.report["history"].as_str() {
+                        Some(h) => format!("history `{}`", h),
+                        None => "its whole history (its report names none)".to_string(),
+                    }
+                ),
+            ));
         }
         if ran.status == "completed" {
             let run = Run::read(self.ends.data, &ran.run_id)?;
@@ -467,12 +537,32 @@ pub fn embargo(holdout: &Holdout, sample: &Sample, window: &Option<super::Window
     }
 }
 
+/// Whether the plan's steps can run with the history asked for every run
+/// (`--history`, ERRATA E-180): a `ledger` step queries the run its kernel
+/// holds, and a run that keeps only its window answers no such query. The
+/// refusal the kernel would give at that step, after every run was made
+/// and before any trial was written, given before the first run.
+pub fn history_fits(plan: &Plan, history: Option<History>) -> Result<(), Error> {
+    let ledger = plan.steps.iter().find_map(|s| if let Step::Ledger { name, .. } = s { Some(name) } else { None });
+    match (history, ledger) {
+        (Some(History::Window), Some(name)) => Err(Error::Malformed(format!(
+            "study {}: step `{}` reads a ledger of a run from the kernel that holds it, and a run that keeps only its window (`--history window`) answers no such query. Leave `--history` out (a run a `ledger` step reads then keeps its whole history, and every other only its window) or ask for history `all` (`--history all`)",
+            plan.name, name
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The plan's steps run against its program's sample, each run through the
 /// endpoints, and every trial, outcome and the plan written to the data
 /// layer. The order (Q-5.1): the `run` steps the `before` claims read, the
 /// `before` claims, every other step (none that runs the kernel when a
 /// `block` claim failed), the `after` claims, the reports.
 pub fn execute(plan: &Plan, prog: &Program, ends: &Endpoints, opts: &Options) -> Result<Execution, Error> {
+    // Before any run is made: a reveal runs its reveal step alone.
+    if opts.reveal.is_none() {
+        history_fits(plan, opts.history)?;
+    }
     let kernel = ends.kernels.first().ok_or_else(|| Error::Missing("a plan runs on at least one kernel".into()))?;
     let checked = kernel.check(prog)?;
     let normal = super::normal_form(plan, &checked.program_hash).map_err(Error::Malformed)?;
@@ -582,6 +672,7 @@ pub fn execute(plan: &Plan, prog: &Program, ends: &Endpoints, opts: &Options) ->
         var_trials: 0.0,
         dsr: None,
         warnings: vec![],
+        made_whole: 0,
         at: opts.now,
     };
     if let Some(w) = &opened.warning {
@@ -1013,6 +1104,7 @@ pub fn execute(plan: &Plan, prog: &Program, ends: &Endpoints, opts: &Options) ->
             out.reports = crate::report::write(ends.data, &out, &report, &plan.report)?;
         }
     }
+    out.made_whole = out.outcomes.iter().filter(|o| o.made_whole.is_some()).count();
     Ok(out)
 }
 

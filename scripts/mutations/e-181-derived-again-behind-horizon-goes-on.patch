@@ -1,0 +1,16 @@
+# proposition: E-181 (the bars derived again after a late tuple are held to what they read)
+# mutation: a trimmed run goes on over bars derived again from a read behind its horizon answered with nothing
+# test: cargo test -p abt-tests --test retention a_trimmed_run_that_goes_on_over_a_tuple_received_late_writes_what_the_whole_run_writes_however_late_the_tuple
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -725,7 +725,7 @@
+             }
+             self.kernel.stats.observe_secs += started.elapsed().as_secs_f64();
+         }
+-        if behind || self.kernel.stats.horizon_misses > missed {
++        if (behind || self.kernel.stats.horizon_misses > missed) && self.kernel.cfg.halt_behind_window {
+             return Err(Kernel::late_behind(
+                 from,
+                 "what the bars from it on read behind the run's horizon is no longer held, so they cannot be derived again",

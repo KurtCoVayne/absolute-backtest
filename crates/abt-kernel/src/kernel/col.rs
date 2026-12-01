@@ -314,6 +314,16 @@ impl BlockMemo {
         }
     }
 
+    /// Every block of a bar at `key` or after dropped (the row memo's
+    /// results a late tuple at `key` drops, E-181).
+    pub(crate) fn drop_from(&mut self, key: i64) {
+        for q in &mut self.by_rel {
+            while q.back().is_some_and(|(k, _)| *k >= key) {
+                q.pop_back();
+            }
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.by_rel.iter().map(|q| q.len()).sum()

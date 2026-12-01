@@ -320,8 +320,8 @@ struct Args {
 }
 
 /// The options every command takes or the front consumes; the flags.
-const OPTS: [&str; 15] = [
-    "study", "threads", "reason", "data", "store", "kernel", "kernels", "run", "binding", "over", "relation", "seed", "briefs", "attempts", "out",
+const OPTS: [&str; 16] = [
+    "study", "threads", "history", "reason", "data", "store", "kernel", "kernels", "run", "binding", "over", "relation", "seed", "briefs", "attempts", "out",
 ];
 const FLAGS: [&str; 2] = ["json", "dry-run"];
 
@@ -353,6 +353,19 @@ fn args(raw: &[String]) -> Result<Args, String> {
         i += 1;
     }
     Ok(a)
+}
+
+/// `--history` is an option of the commands that make runs (`abt plan
+/// check`, `run` and `reveal`, ERRATA E-180): any other refuses it, naming
+/// itself, and does not take it for nothing.
+fn no_history(a: &Args, command: &str) -> Result<(), String> {
+    match a.opts.get("history") {
+        Some(_) => Err(format!(
+            "--history is an option of `abt plan check`, `abt plan run` and `abt plan reveal` (the history their runs keep): `{}` does not take it",
+            command
+        )),
+        None => Ok(()),
+    }
 }
 
 /// Every `.dsl` file under the named files and directories, in path order.
@@ -452,7 +465,7 @@ fn short(h: &str) -> &str {
 
 fn plan_usage(io: &mut dyn Io) -> i32 {
     complain!(io,
-        "usage:\n  abt plan check  PLAN [SOURCES...] [--study NAME] [--json]   (the plan's normal form, its hash H(Π), its steps in order and the trials it will count)\n  abt plan run    PLAN [SOURCES...] [--study NAME] [--threads N] [--dry-run] [--json]   (every step but the reveals; the runs, trials and outcomes written to the data layer; an outcome's metrics, a claim's returns and PBO over the run's report periods: its decision bars, or its days when the report calendar is `days` or a sessions calendar; the trading group's turnover and cost drags annualised over the book's rows)\n  abt plan reveal PLAN STEP [SOURCES...] [--study NAME] [--json]   (one reveal step: the committed point over the whole sample, the embargoed bars reported)\n  abt plan report PLAN [SOURCES...] [--study NAME] [--json]   (the latest execution's outcomes, from the data layer)\n  abt plan drop   PLAN [SOURCES...] [--study NAME]   (the plan leaves query.plans; its bindings are unpinned; its trials stay)\n  (--store DIR | --data SOCKET) [--kernel SOCKET | --kernels N]: the data layer, and the kernels the runs are spread over; or --query SOCKET, the query service (abt query serve) that runs the command\n  --threads N: the runs asked for at once, each held with its history while it runs (default: as many as the kernels, one with --kernels 1)"
+        "usage:\n  abt plan check  PLAN [SOURCES...] [--study NAME] [--history window|all] [--json]   (the plan's normal form, its hash H(Π), its steps in order and the trials it will count; with --history, whether the plan runs with it)\n  abt plan run    PLAN [SOURCES...] [--study NAME] [--threads N] [--history window|all] [--dry-run] [--json]   (every step but the reveals; the runs, trials and outcomes written to the data layer; an outcome's metrics, a claim's returns and PBO over the run's report periods: its decision bars, or its days when the report calendar is `days` or a sessions calendar; the trading group's turnover and cost drags annualised over the book's rows)\n  abt plan reveal PLAN STEP [SOURCES...] [--study NAME] [--history window|all] [--json]   (one reveal step: the committed point over the whole sample, the embargoed bars reported)\n  abt plan report PLAN [SOURCES...] [--study NAME] [--json]   (the latest execution's outcomes, from the data layer)\n  abt plan drop   PLAN [SOURCES...] [--study NAME]   (the plan leaves query.plans; its bindings are unpinned; its trials stay)\n  (--store DIR | --data SOCKET) [--kernel SOCKET | --kernels N]: the data layer, and the kernels the runs are spread over; or --query SOCKET, the query service (abt query serve) that runs the command\n  --threads N: the runs asked for at once, each held with its history while it runs (default: as many as the kernels, one with --kernels 1)\n  --history window|all: the history every run keeps while it runs. By default a run keeps only its window (the rows behind its retention horizon are dropped at every decision bar, E-126, E-180), and all of it when a `ledger` step reads it; a run that kept only its window and halts on what is behind it (a read whose rows its horizon dropped, E-180; a tuple received too long after its bar, E-181) is made again with all of it, which the horizon does not bound, and the execution says so. `all` keeps every run's history; `window` keeps none: a plan with a `ledger` step is then refused before any run is made (by `check` and `--dry-run` too), and a run that halts stays halted. No other command takes it"
     );
     2
 }
@@ -560,6 +573,20 @@ fn plan_operands(cmd: &str, a: &mut Args) -> Option<Option<String>> {
 #[allow(clippy::too_many_arguments)]
 fn plan_on(cmd: &str, a: &Args, reveal: Option<String>, p: Plan, prog: Program, data: Connection, kernel_conns: Vec<Connection>, io: &mut dyn Io) -> Result<i32, String> {
     let json = a.flags.iter().any(|f| f == "json");
+    // `--history` is the runs' (E-180): read before anything is asked of a
+    // service, a dry run and a check included, and refused where no run is
+    // made. A plain execution runs the plan's `ledger` steps, which a run
+    // that keeps only its window does not answer.
+    let history = a
+        .opts
+        .get("history")
+        .map(|h| crate::kernel::History::parse(h).ok_or_else(|| format!("--history: `{}` is not `window` or `all`", h)))
+        .transpose()?;
+    match cmd {
+        "run" | "check" => exec::history_fits(&p, history).map_err(|e| e.to_string())?,
+        "reveal" => {}
+        _ => no_history(a, &format!("abt plan {}", cmd))?,
+    }
     let data = Data::connect(data).map_err(|e| e.to_string())?;
     let kernels = kernels(kernel_conns)?;
     let kernel = kernels.first().ok_or("a plan needs a kernel")?;
@@ -638,6 +665,7 @@ fn plan_on(cmd: &str, a: &Args, reveal: Option<String>, p: Plan, prog: Program, 
                     .transpose()?
                     .unwrap_or(kernels.len()),
                 reveal,
+                history,
                 ..exec::Options::default()
             };
             let ex = exec::execute(&p, &prog, &exec::Endpoints { data: &data, kernels: &kernels }, &opts).map_err(|e| e.to_string())?;
@@ -760,6 +788,14 @@ fn print_execution(ex: &exec::Execution, io: &mut dyn Io) {
             o.returns.cagr,
             o.returns.max_drawdown,
             o.objective
+        );
+    }
+    if ex.made_whole > 0 {
+        say!(
+            io,
+            "  {} of {} runs made again with their whole history: kept to their window, they halted on what was behind it (each outcome's warning says why)",
+            ex.made_whole,
+            ex.outcomes.len()
         );
     }
     for g in &ex.grids {
@@ -911,6 +947,7 @@ pub fn lineage_files(raw: &[String]) -> Result<Option<Program>, String> {
 }
 
 fn lineage_on(cmd: &str, a: &Args, prog: Program, data: Connection, kernel_conns: Vec<Connection>, io: &mut dyn Io) -> Result<i32, String> {
+    no_history(a, &format!("abt {}", cmd))?;
     let data = Data::connect(data).map_err(|e| e.to_string())?;
     let kernels = kernels(kernel_conns)?;
     let checked = kernels.first().ok_or("a lineage needs a kernel")?.check(&prog).map_err(|e| e.to_string())?;
@@ -1027,6 +1064,7 @@ pub fn query_main(cmd: &str, raw: &[String], conn: Connection) -> i32 {
 pub fn query_main_io(cmd: &str, raw: &[String], conn: Connection, io: &mut dyn Io) -> i32 {
     let go = || -> Result<i32, String> {
         let a = args(raw)?;
+        no_history(&a, &format!("abt {}", cmd))?;
         let json = a.flags.iter().any(|f| f == "json");
         let data = Data::connect(conn).map_err(|e| e.to_string())?;
         let mut run = a.opts.get("run").cloned();
@@ -1203,6 +1241,9 @@ pub fn briefs_main(raw: &[String], data: Connection, kernel_conns: Vec<Connectio
 pub fn briefs_main_io(raw: &[String], data: Connection, kernel_conns: Vec<Connection>, io: &mut dyn Io) -> i32 {
     let run = || -> Result<i32, String> {
         let mut a = args(raw)?;
+        // Its runs keep what a plan's keep when `--history` is left out
+        // (`exec::Options::default`, E-180).
+        no_history(&a, "abt briefs")?;
         if a.positional.first().map(String::as_str) != Some("report") {
             return Ok(briefs_usage(io));
         }

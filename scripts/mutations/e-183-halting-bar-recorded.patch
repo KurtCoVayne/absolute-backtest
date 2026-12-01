@@ -1,0 +1,16 @@
+# proposition: E-183 (a run halted on what is behind its window writes none of the rows of the bar that halted)
+# mutation: the halted run writes what the bar recorded from an answer read short
+# test: cargo test -p abt-tests --test retention a_plan_makes_a_run_that_halts_on_a_tuple_its_window_left_out_again_with_its_whole_history
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -586,7 +586,7 @@
+     fn barrier(&mut self, res: &Cal, label: i64, at: i64) -> Result<(), RunError> {
+         let recorded = self.result.recorded();
+         let closed = self.close_bar(res, label, at);
+-        if matches!(closed, Err(RunError::BehindWindow(_))) {
++        if matches!(closed, Err(RunError::BehindWindow(_))) && label == i64::MIN {
+             self.result.cut_back(&recorded);
+         }
+         closed

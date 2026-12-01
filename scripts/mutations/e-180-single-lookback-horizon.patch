@@ -1,0 +1,16 @@
+# proposition: E-180 (the retention horizon keeps what the longest chain of lookbacks reaches: `Kernel::chain_floor`, E-183)
+# mutation: the horizon is the longest single lookback of any rule, as E-126 took it
+# test: cargo test -p abt-tests --test retention a_plan_run_that_keeps_only_its_window_writes_what_the_whole_run_writes_when_a_lag_reads_a_relation_with_a_lag_of_its_own
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4313,7 +4313,7 @@
+         }
+         let floors = self.held_floors(t);
+         let n = self.prog.relations.len().min(floors.len());
+-        let floor = floors[..n].iter().copied().min().unwrap_or(t);
++        let floor = floors[..n].iter().copied().min().unwrap_or(t).max(t);
+         self.chain_from = floors;
+         self.chain_back = (t, floor);
+         floor

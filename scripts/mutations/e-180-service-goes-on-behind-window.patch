@@ -1,0 +1,16 @@
+# proposition: E-180 (a run made through the service halts at a read behind its window)
+# mutation: a run made through the service counts a read behind its window and goes on, as `abt run` does
+# test: cargo test -p abt-tests --test retention a_plan_run_that_keeps_only_its_window_halts_on_a_rows_window_first_asked_for_in_mid_run
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/service.rs b/crates/abt-kernel/src/kernel/service.rs
+--- a/crates/abt-kernel/src/kernel/service.rs
++++ b/crates/abt-kernel/src/kernel/service.rs
+@@ -141,7 +141,7 @@
+         // A read behind the window that the run cannot answer as its whole
+         // history would halts it, in the words the query layer reads: the
+         // plan executor makes the run again with its whole history.
+-        cfg.halt_behind_window = cfg.trim_stores;
++        cfg.halt_behind_window = false;
+         // The request's window, when it has one, over the report block's.
+         if r.start.is_some() {
+             cfg.start = r.start;

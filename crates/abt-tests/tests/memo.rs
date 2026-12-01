@@ -2,7 +2,8 @@
 //! decision bar): forced at every bar, it changes no decision, fill or cash
 //! figure of any daily corpus strategy; and a run that keeps its whole
 //! history, its memo evicted, derives what the run keeping the memo
-//! derives, each result at most twice (ERRATA E-190).
+//! derives, each result at most twice (ERRATA E-190), while a run whose
+//! stores are trimmed keeps no result for the run.
 
 #![allow(clippy::result_large_err)]
 
@@ -432,4 +433,56 @@ fn an_untrimmed_run_evicting_its_memo_for_its_as_of_shortcuts_alone_keeps_every_
     );
     assert!(a < asof, "{} as-of shortcuts at the end against {} kept: none was dropped", a, asof);
     assert_eq!((e, evicted), (entries, total), "(results held at the end, derivations) evicted against kept");
+}
+
+/// ERRATA E-190 keeps results for the run only in a run that keeps its
+/// whole history: `Kernel::memo_pinned` is built only then, and
+/// `Kernel::keeps_behind` holds only then. A run whose stores are trimmed
+/// reads behind its horizon from what the eviction keeps of each entity
+/// (E-184) and holds its horizon, not the history of the relations an
+/// untrimmed run pins nor what it derived behind the cutoff. E-190's three
+/// books, trimmed, alone and on four workers, keep no result for the run
+/// (`Kernel::memo_kept_for_run`), where the same books keeping their whole
+/// history, the memo evicted at every barrier, keep their pinned relations'
+/// results. Under `scripts/mutations/e-190-kept-when-trimmed.patch` (a
+/// result derived behind the cutoff kept whatever the history) the trimmed
+/// runs keep some.
+#[test]
+fn a_trimmed_run_keeps_no_result_for_the_run_where_the_untrimmed_run_keeps_its_pinned_ones() {
+    let ds = listed_market(40, 1500);
+    let mut failed = Vec::new();
+    for p in [weekly_asof_book(), ranked_observed_book(), lagged_window_book()] {
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.memo_min = 0;
+        let (_, k) = common::run_kernel(&p, &ds, cfg).unwrap_or_else(|e| panic!("{}, untrimmed: {}", p.strategy, e));
+        let pinned = k.memo_kept_for_run();
+        if pinned == 0 {
+            failed.push(format!("{}, untrimmed and evicted at every barrier: nothing kept for the run", p.strategy));
+        }
+        for threads in [1, 4] {
+            let mut cfg = ExecConfig::from_program(&p);
+            cfg.trim_stores = true;
+            cfg.threads = threads;
+            cfg.parallel_min_rows = 1;
+            let (_, k) = common::run_kernel(&p, &ds, cfg).unwrap_or_else(|e| panic!("{}, trimmed on {} thread(s): {}", p.strategy, threads, e));
+            let s = k.stats();
+            eprintln!(
+                "{} trimmed ({} thread(s)): {} rows dropped, {} results kept for the run (untrimmed: {}), {} memo entries, {} tuples kept per entity",
+                p.strategy,
+                threads,
+                s.trimmed_rows,
+                k.memo_kept_for_run(),
+                pinned,
+                s.memo_entries,
+                s.kept_entity_rows
+            );
+            if s.trimmed_rows == 0 {
+                failed.push(format!("{}, trimmed on {} thread(s): nothing trimmed", p.strategy, threads));
+            }
+            if k.memo_kept_for_run() > 0 {
+                failed.push(format!("{}, trimmed on {} thread(s): {} results kept for the run", p.strategy, threads, k.memo_kept_for_run()));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }

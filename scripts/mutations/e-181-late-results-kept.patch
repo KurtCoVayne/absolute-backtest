@@ -1,0 +1,16 @@
+# proposition: E-181 (a trimmed run that receives a tuple late drops what it derived at the tuple's bar or after and derives it again)
+# mutation: a late tuple drops no result a trimmed run derived
+# test: cargo test -p abt-tests --test retention a_trimmed_run_that_receives_tuples_late_writes_what_the_whole_run_receiving_them_writes
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -4066,7 +4066,7 @@
+         if let Err(why) = self.recomputable(key) {
+             return Err(Self::late_behind(key, &why));
+         }
+-        let dropped = self.memo.drop_from(key);
++        let dropped: Vec<MemoKey> = Vec::new();
+         self.redo.extend(dropped);
+         self.late_from = self.late_from.min(key);
+         self.forget_from(key);

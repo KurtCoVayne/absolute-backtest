@@ -7,14 +7,16 @@
 //! a walk-forward's folds count the days of their windows. A bar on a day
 //! the report calendar lacks belongs to the next day it has (E-186): the
 //! periods' P&L is the NAV's change. Reported on its decision calendar the
-//! same book's outcome is its bars', as before.
+//! same book's outcome is its bars', as before. A window run the executor
+//! made again whole after it halted behind its window (E-180) reports the
+//! days of the plan executed with its whole history.
 
 #![allow(clippy::result_large_err)]
 
 use abt_kernel::data::synthetic_futures;
-use abt_kernel::kernel::{Dataset, Value};
+use abt_kernel::kernel::{Dataset, RunError, Value};
 use abt_query::data::Data;
-use abt_query::kernel::{Kernel, Program};
+use abt_query::kernel::{History, Kernel, Program};
 use abt_query::metrics::{self, ConventionMetrics};
 use abt_query::plan::exec::{execute, Endpoints, Execution, Kind, Options};
 use abt_query::plan::{self, Plan};
@@ -328,4 +330,101 @@ fn a_report_on_a_sessions_calendar_without_a_day_is_by_utc_day_and_says_so() {
     }
     assert!(ex.warnings.iter().any(|w| w.bias == "report" && w.message.contains("no day")), "the plan says so: {:?}", ex.warnings);
     assert!(ex.warnings.iter().any(|w| w.bias == "short-sample" && w.message.contains("0.5 years of days")), "{:?}", ex.warnings);
+}
+
+/// The plan's kernel services over the market, whose window runs take their
+/// reach `short` nanoseconds short (`KernelService::with_short_reach`, as
+/// retention.rs makes them), and a client of the store they write to.
+fn short_services(prog: &abt_kernel::check::Program, ds: &Dataset, short: i64) -> (Data, Vec<Kernel>, abt_kernel::kernel::DataClient) {
+    let svc = abt::serve_dataset(ds, prog).unwrap();
+    let data = Data::connect(abt::connect_data(&svc).unwrap()).unwrap();
+    let store = abt_kernel::kernel::DataClient::connect(abt::connect_data(&svc).unwrap()).unwrap();
+    let s = svc.clone();
+    let k = abt_kernel::kernel::service::KernelService::with_short_reach(
+        std::sync::Arc::new(move || abt::connect_data(&s).map_err(RunError::Config).and_then(abt_kernel::kernel::DataClient::connect)),
+        short,
+    );
+    let kernels = vec![Kernel::connect(abt::connect_kernel(&k).unwrap()).unwrap()];
+    (data, kernels, store)
+}
+
+/// A plan's returns are its report periods (E-185) on a run the executor
+/// made again whole (ERRATA E-180, E-183): the book reported by day, a plan
+/// with a window, its window run's reach taken ten days short, so that it
+/// halts on a read behind what it kept and is made again with its whole
+/// history under the same id. The outcome says so (`made_whole`, counted in
+/// the execution) and reports the days of the plan executed with
+/// `--history all`: the same count, window, Sharpe ratio, drawdown, return,
+/// objective and curve, to the bit, and the same stored rows; so does the
+/// window run that kept its reach, made once. Asked for the window, the run
+/// stays halted and reports nothing.
+#[test]
+fn a_plan_run_halted_behind_its_window_and_made_again_whole_reports_the_days_of_the_whole_run() {
+    let name = "flip_window";
+    let src = book(name, "daily");
+    let p = common::program(&src, name);
+    let ds = market();
+    let pg = plan_program(&src, name);
+    let at = abt_kernel::kernel::time::format_timestamp;
+    let text = format!("study {0} {{ program {0}\n window {1} .. {2}\n steps {{ run main }} }}", name, at(t("2022-03-01")), at(t("2022-06-15")));
+    let windowed = study(&text, name);
+    let executed = |short: Option<i64>, history: Option<History>| {
+        let (data, kernels, store) = match short {
+            Some(short) => short_services(&p, &ds, short),
+            None => common::plan_services_over(&p, &ds, 1),
+        };
+        let opts = Options { history, ..Options::default() };
+        let ex = execute(&windowed, &pg, &Endpoints { data: &data, kernels: &kernels }, &opts).unwrap_or_else(|e| panic!("{:?}, {:?}: {}", short, history, e));
+        let rows = common::run_rows(&store, &ex.outcomes[0].run_id);
+        (ex, rows)
+    };
+    let bits = |e: &Execution| -> Vec<(i64, u64)> { e.outcomes[0].curve.iter().map(|(t, v)| (*t, v.to_bits())).collect() };
+    let figures = |e: &Execution| {
+        let o = &e.outcomes[0];
+        (
+            o.returns.n,
+            o.window,
+            o.returns.sharpe.to_bits(),
+            o.returns.max_drawdown.to_bits(),
+            o.trades.annual_return.to_bits(),
+            o.objective.to_bits(),
+        )
+    };
+    let (all, rows0) = executed(None, Some(History::All));
+    let a = &all.outcomes[0];
+    assert_eq!(a.status, "completed");
+    assert!(a.by_day && a.made_whole.is_none() && all.made_whole == 0, "the plan executed with --history all");
+    assert!(
+        a.returns.n > 20 && a.returns.n <= DAYS && a.curve.len() == a.returns.n + 1,
+        "{} periods: not the window's days",
+        a.returns.n
+    );
+
+    // The window run that keeps its reach: made once, the same days.
+    let (kept, rows1) = executed(None, None);
+    let k = &kept.outcomes[0];
+    assert_eq!((k.status.as_str(), &k.run_id, k.made_whole.is_none(), k.by_day), ("completed", &a.run_id, true, true));
+    assert_eq!((figures(&kept), bits(&kept)), (figures(&all), bits(&all)));
+    common::assert_same_run_rows("the window run", &rows0, &rows1);
+
+    // Halted behind its window and made again whole: it says so, and reports the days.
+    let (made, rows2) = executed(Some(10 * DAY), None);
+    let m = &made.outcomes[0];
+    assert_eq!((m.status.as_str(), &m.run_id), ("completed", &a.run_id), "{:?}", m.warnings);
+    let why = m.made_whole.as_deref().expect("the outcome made whole says so (made_whole)");
+    assert!(why.contains(abt_wire::BEHIND_WINDOW), "{}", why);
+    assert_eq!(made.made_whole, 1, "the execution counts the run made whole");
+    assert!(m.by_day, "the outcome made whole reports by day");
+    assert_eq!((figures(&made), bits(&made)), (figures(&all), bits(&all)));
+    common::assert_same_run_rows("made whole", &rows0, &rows2);
+    assert!(made.warnings.iter().any(|w| w.bias == "short-sample" && w.message.contains("years of days")), "{:?}", made.warnings);
+
+    // Asked for the window, it stays halted, and reports nothing.
+    let (window, _) = executed(Some(10 * DAY), Some(History::Window));
+    let w = &window.outcomes[0];
+    assert!(
+        w.status.starts_with("halted(") && w.made_whole.is_none() && !w.by_day && w.returns.n == 0 && window.made_whole == 0,
+        "{}",
+        w.status
+    );
 }

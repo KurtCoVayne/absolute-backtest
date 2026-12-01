@@ -45,8 +45,8 @@ Errata E-138 and E-139 are package 2's first part (below); E-141 to E-178 are wr
 
 **Open items found on Nov 25** (a review of the batch by reading; none reproduced by a test yet):
 
-- E-134: a trimmed run restarts the chains of a name absent for longer than the horizon. It can move MW14 through the adapter, so package 5 takes it.
-- E-135: a resumed run, or a run with a late tuple, under trimming reads nothing at earlier bars. With package 7's change (a).
+- E-134: a trimmed run restarts the chains of a name absent for longer than the horizon. It can move MW14 through the adapter, so package 5 takes it. (Closed on Nov 29 by E-184, but for a run with a late `start`.)
+- E-135: a resumed run, or a run with a late tuple, under trimming reads nothing at earlier bars. With package 7's change (a). (Closed on Nov 28 by E-180 and E-181.)
 - E-133's open part: the stats row of a run's report follows the thread count and the history kept, which are not in the run id.
 - E-136: after a restart the hot store's replay keeps the earliest row of a label where the append kept the latest (two rows of one instrument at one new label in one batch). Not reproduced. E-137, found with it, was met on real data on Nov 26 and is fixed.
 - `abt_agg::exact::Wide::shl` asserts nothing: its overflow check runs over the limbs `LIMBS - words..LIMBS` and passes whenever `i + words >= LIMBS`, which holds for every one of them. A wide shift that overflows is not caught.
@@ -140,7 +140,7 @@ The test step stops at the first failing binary. So since `9a255d9` the 42 test 
 
 Package 5 is the one that closes the 0.9777 mismatch. It runs beside packages 2 and 3 and must be closed before the target is claimed. Its causes are not yet separated (`status.md` section 4).
 
-**Package 7 needs more than a merge.** The change in #80 that bounds a run's memory is switched on by `abt run` only. The pipeline's backtests are `abt plan run`, which does not get it. Deploying #80 as it stands would not stop the pipeline's runs from being killed for memory. The roadmap lists this and two other engine changes under package 7; none of them is in a speed package.
+**Package 7 needs more than a merge.** The change in #80 that bounds a run's memory is switched on by `abt run` only. The pipeline's backtests are `abt plan run`, which does not get it. Deploying #80 as it stands would not stop the pipeline's runs from being killed for memory. The roadmap lists this and two other engine changes under package 7; none of them is in a speed package. (The first, the horizon on the plan path, was built on Nov 28: ERRATA E-180 and E-181, `status.md`.)
 
 **Package 0, step by step.**
 
