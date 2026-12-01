@@ -1,0 +1,17 @@
+[Unit]
+Description=Fetch the newest Norgate lake from s3://ndlake-094828274452 (written daily by ndlake-builder) to /srv/absolute/data/vendor/ndlake-current
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+ExecStart=/srv/absolute/m8/ndlake-fetch/fetch.sh
+MemoryMax=2G
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+TimeoutStartSec=3600
+StandardOutput=append:/srv/absolute/m8/ndlake-fetch/fetch.log
+StandardError=append:/srv/absolute/m8/ndlake-fetch/fetch.log

@@ -1,0 +1,9 @@
+[Unit]
+Description=Look for a newer Norgate lake in the bucket, 12:00 to 17:30 UTC every 30 minutes
+
+[Timer]
+OnCalendar=*-*-* 12..17:00/30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
