@@ -15,6 +15,28 @@ The log is `~/.claude/projects/-Users-alejandro-stageanalyst/19cd91e4-5b72-44ac-
 
 The machine has had the `m8-bench` role since Nov 25 and is driven through SSM Run Command. Its toolchain was installed with rustup's minimal profile: `rustfmt` and `clippy` were added that day (`rustup component add rustfmt clippy`); the bootstrap below, which is the user data the machine was launched with, has that line added. "The machine" below is the state of Nov 24: way A was taken on Nov 25. CI's toolchain is newer (1.100.0 against the machine's 1.99.1): it is installed beside the default for its clippy alone (`cargo +1.100.0 clippy`), and the benchmark's compiler does not change. The machine's `python3` has no pandas: the scripts take `PY=python3.12`, and `scripts/bench-mw14.sh` checks the imports before it stages.
 
+## The pipeline machine
+
+Since Nov 29 the benchmark runs on `absolute-pipeline` (`i-054398816027e565c`, `r7i.2xlarge`: 8 vCPU, 62 GB, x86_64, a 290 GB disk), the team's machine, and `m8-bench2` is not started: the owner's rule is that only `hermes-prod`, `absolute-pipeline` and the Windows box that builds the lake run work. It is driven through SSM Run Command. The team's services and requests come first there, so a job of this work:
+
+- runs as a capped transient unit (`systemd-run -p MemoryMax=...`), as the user `ubuntu`;
+- holds `/srv/absolute/full/ingest.lock` while it stages or runs, with two of `abt-slot`'s four slots withheld for that time (`/srv/absolute/locks/reserve` at 2, then back at 0);
+- is timed only while the gateway's `/health` (`http://172.31.0.200:7788/health`) reads `"open": 0`: a run beside a team request is good for its returns, and its seconds are said to be such;
+- is told to any other session at work on the machine before it starts.
+
+`scripts/mw14-on-pipeline.sh TAG LAKE END` does the first three for MW14 (on the machine `/srv/absolute/m8/mw14-run.sh`): it waits for `"open": 0` unless `NOWAIT=1`.
+
+| What | Where |
+| --- | --- |
+| This work's directory | `/srv/absolute/m8`: logs in `logs/`, the staged stores and the runs in `bench/` |
+| The engine | a slot a build, `/srv/absolute/engines/<the commit's first 12>/bin/abt` and `abt-data`, with its `corpus-v2`. `/srv/absolute/engine-current` links to the slot that serves the team (`f733e45ccd1a` since Dec 1). absolute-pipeline's `deploy/engine-install.sh` and `deploy/engine-switch` make and switch the slots, and `/srv/absolute/engines/STORES` lists the stores a build may open |
+| A clone, for the scripts and the corpus | `/srv/absolute/m8/src-9c9271c`, the merged tree of Nov 27; the slot `9c9271cafdc6` is its build |
+| Python | `/srv/absolute/m8/py/bin/python` (pandas, pyarrow, numpy) |
+| The lake | `/srv/absolute/data/vendor/ndlake-current` ("The daily lake", below) |
+| The book's inputs | `/srv/absolute/m8/inputs/mw14`: `spxtr_daily.parquet`, `vix_weekly.parquet`, `_canon_wkret_mw14_full.npy` and CBOE's `VIX_History.csv` |
+
+Everything below "The machine" is the record of `m8-bench2` and of Nov 6.
+
 ## The machine
 
 | | |
@@ -212,19 +234,88 @@ The owner's rule of Nov 26, 2026: a benchmark or a validation run reads real mar
 
 | What | Where | To |
 |---|---|---|
-| Norgate lake | `s3://ndlake-094828274452` (its watermark in `_meta/manifest.json`); a copy on the machine at `/data/ndlake-20261027` | bars to 2026-10-26, and 2,694 rows of Oct 27, the day it was uploaded on; the index memberships as written on Sep 19 |
-| `$SPXTR` daily and the weekly VIX | `scripts/mw14-series.py LAKE BOOK_SPXTR BOOK_VIX CBOE_CSV OUT_DIR`: the book's files carried to the lake's last day, `$SPXTR` from the lake and the VIX from CBOE's history, each checked equal to the book's file where they overlap | the lake's last day |
+| Norgate lake | `s3://ndlake-094828274452` (its watermark in `_meta/manifest.json`), built once a day by the Windows box `ndlake-builder`; on the pipeline machine `/srv/absolute/data/vendor/ndlake-current`, a link to the newest copy `ndlake-YYYYMMDD` ("The daily lake" below) | the last US session, whole. The watermark's own day holds what had closed when the box ran at 11:00 UTC: Australia alone (1,982 rows of Dec 1 in the build of Dec 1), so a US run ends at the watermark, exclusive |
+| `$SPXTR` daily and the weekly VIX | `scripts/mw14-series.py LAKE BOOK_SPXTR BOOK_VIX CBOE_CSV OUT_DIR`: the book's files carried to the lake's last day, `$SPXTR` from the lake and the VIX from CBOE's history, each checked equal to the book's file where they overlap. The lake of Dec 1 is not equal: the vendor restated `$SPXTR` on 76 days, and `MW14_SPXTR=book` or `lake` says which bar is kept there ("What the full re-read changed") | the lake's last day |
 | Databento futures, minute bars | the pipeline machine, `/srv/absolute/data/vendor/dbn*` (bucket `dbn-futures-094828274452`); the pull of Nov 26 is `dbn-refresh-20261126`, with the session days it had cut repaired in place and the session of Nov 26 added on Nov 27; `dbn-repair-20261126` holds the days the vendor has more of than any pull, and `dbn-reframe-20261127` the stretches a pull framed off their day ("R8L's store", "What the pulls lacked") | the session of 2026-11-26, Thanksgiving, on which 16 of R8L's 26 roots traded (the grains, the livestock, KC and SB did not) |
 
-A newer lake needs the Norgate updater on the owner's Windows machine and its upload. On Nov 27 there is none to read: the bucket's manifest and its 2026 file are of Oct 27 11:31, the pipeline machine holds that lake and one of Oct 15, the Mac's `~/market-data/NDLake` is of Jun 25, and the account's three machines run Linux. The vendor's futures are asked for where its range ends (`scripts/r8l-repair.py range`: both datasets to the minute, the same morning). The lake carries `curated/bars_by_date/archive/`, bars before 1990 that repeat some rows of the `year=` partitions; nothing from 1990 on is repeated, and every stage starts there. As on Nov 6, the membership file must be moved into a directory (`indexes/index_membership/data.parquet`).
+### The daily lake (since Dec 1)
 
-MW14 on the fresh lake is the same script with the fresh series (there is no canon for it: the canon was frozen on the June lake, which lacks the bars of 77 members of the early 1990s, so `compare` reports a difference that is the lake's):
+Until Nov 30 a newer lake needed the Norgate updater on the owner's Windows PC at home and its upload: on Nov 27 the bucket's lake was still that of Oct 27. Since Dec 1 a Windows box in the account builds the lake once a day and the pipeline machine fetches it. Nothing in it depends on the PC. The scripts of both ends are in `scripts/ndlake/`.
+
+**The box.** `ndlake-builder`, `i-0cbfdc5a5afdd1ac3`: Windows Server 2022, `t3.large` (2 vCPU, 8 GB), 80 GB gp3. It is stopped except for its run. Two EventBridge schedules drive it: `ndlake-builder-start` at 11:00 UTC every day, after the US session is published and before any market has rows of the next day but Australia, and `ndlake-builder-stop` at 17:00 UTC, a backstop for a run that hangs. It holds Norgate's updater (NDU), signed in by the owner, who told the vendor of the new machine, the owner's export pipeline at `C:\NDExport\pipeline` (commit `87c1dd8`, the PC's code and Python versions) and the lake at `C:\NDLake`. It uploads with its instance role: no key is stored on it.
+
+**Its day** (`scripts/ndlake/daily.ps1`, on the box `C:\ndlake-builder\daily.ps1`):
+
+1. Windows signs in the user `ndu` by itself (its password is in Parameter Store, `/ndlake-builder/ndu-password`, and nowhere else), and NDU starts at logon. NDU answers only inside that desktop session, so the build is a scheduled task of that user, `NDLake_DailyBuild`, three minutes after logon, and never a command run as SYSTEM.
+2. The task runs the pipeline's `python -m scripts.run_daily`: NDU's update, the bars of the last 7 days for every security, the day's dimensions (Sundays pass `--force`, so the weekly ones still run), the pipeline's nine gates, and, if they pass, its own upload (`backup_s3.py`: the year files that changed, the manifest last). A day with nothing new ends at once.
+3. If the gate `adjustment_reconciles` alone rejects the day (the vendor restated a bar of one of the gate's ten stocks, which is what rejected every day from Nov 16 on the PC), `refresh_gate_tickers.py` reads those ten stocks' whole history again and the day is built once more (`run_daily --force --skip-ndu`). No gate is skipped or loosened: a day another gate rejects publishes nothing.
+4. The receipt goes to `s3://ndlake-094828274452/_builder/receipts/<stamp>.json` and `latest.json`, the log to `_builder/logs/`, and the box shuts itself down.
+
+Three files in `C:\ndlake-builder\` change one run: `keep-on` (do not shut down), `next-args.txt` (more arguments for `run_daily`, once) and `force-refresh` (step 3 whatever the gates say).
+
+**The first build** (Dec 1, once, on `r7i.xlarge`, 32 GB: the full re-read needs more memory than the daily machine's 8 GB). `python -m scripts.build_coverage --tranche bars --databases all` read the whole history of the 86,969 securities of the subscription's 15 databases again in 125 minutes: of 147,458,363 bars, 5,900,807 were ones the vendor had changed since the lake first read them and 1,051,880 were new. `run_daily --force --skip-ndu --weekly-dimensions` then took 52 minutes (the corporate actions, the membership of 52 indexes, the classification, the fundamentals, the futures reference) and all nine gates passed. The lake: 147,634,466 bars of 87,122 assets from 1896-05-26 to 2026-12-01, 38 files of bars (`year=1990` to `year=2026`, and `archive` for everything before 1990), 4.2 GB as the bucket holds it.
+
+**The rehearsal on the daily machine** (Dec 1, `t3.large`). The box booted at 13:53 UTC, signed `ndu` in, started NDU and ran the task three minutes later with no hand on it; `run_daily` found the day built and did nothing. The task was then run again with `force-refresh`: step 3 read the ten stocks again (92,960 bars over 37 year files, none changed) in 26 minutes, most of it writing the 37 files and their by-symbol copy again, and built the day once more in 48 minutes (the bars of 7 days 16, the corporate actions 10, the futures reference 13, the gates 3, the upload of 42 files and 4.1 GB a minute and a half). All nine gates passed in 8 GB, the build's Python at 2.9 GB at most; the receipt says `published`, and the box shut itself down. The pipeline machine's fetch then published that upload as `ndlake-20261201-1521` in 34 seconds, its bars as many as the receipt counts, and kept `ndlake-20261201` as the copy before. So a day with bars keeps the box on for about an hour, and a day on which the vendor restates one of the ten for about an hour and a half.
+
+**The pipeline machine's side.** `ndlake-fetch.timer` runs `scripts/ndlake/fetch.sh` every 30 minutes from 12:00 to 17:30 UTC (installed at `/srv/absolute/m8/ndlake-fetch/`). When the bucket's manifest is newer than the lake behind `/srv/absolute/data/vendor/ndlake-current`, it makes a hard-linked copy of that lake, `ndlake-YYYYMMDD`, downloads into it the files the manifest names that changed, removes every file the manifest does not name, checks the copy (`check.py`) and points `ndlake-current` at it. A lake is the files its manifest names and nothing else. The check refuses a copy whose manifest is not the bucket's byte for byte, whose files are not each the size the bucket lists and readable, whose bars are not as many as the builder's receipt counts, or whose membership, security master or corporate actions shrank; a refused lake is not fetched again until the bucket changes, and `ndlake-current` stays where it was. The script keeps two copies of its own, the newest and the one before, so a reader that started before the switch keeps its files, and never touches a lake it did not make. A reader resolves the link once, at its start (`readlink -f`). The record is `history.jsonl` and `fetch.log` beside the script.
+
+Four things to know:
+
+- **`aws s3 sync` needs `--exact-timestamps` here.** Without it a file of the same size is skipped unless the local one is newer, and the manifest is 3,521 bytes every day: the first fetch of Dec 1 kept the manifest of Oct 27 beside the bars of Dec 1, and the check refused it.
+- **The bucket holds 94 objects no manifest names:** `curated/bars_by_date/year=1896` to `year=1989`, of Aug 6, the layout before the `archive` partition. The engine's adapter reads every file under `bars_by_date`, so a lake that carries them holds the bars before 1990 twice. The fetch leaves them out; the lakes copied by hand before (`ndlake`, `ndlake-20261027`) carry them, which changes nothing for a store staged from 1990. The box's role cannot delete in the bucket: removing them is the owner's.
+- **The watermark's own day is not a US session.** At 11:00 UTC only Australia has closed (1,982 rows of Dec 1 in the build of Dec 1; the last whole US session is Nov 30). A US run ends at the watermark, exclusive.
+- **A thin day is not a broken day.** The fetch's first check refused a lake whose newest sessions had under 60% of the median's rows, and Thanksgiving has 7,969 against 24,508 (Canada, Australia and the futures trade). Whether a day is whole is the builder's gate `trading_day_gaps`, per market; the fetch now reports the rows of the last 15 sessions and judges none.
+
+**The cost** is the box's disk, $6.40 a month, and its hours: about $0.11 an hour, 15 minutes on a day with nothing new and about an hour on a day with bars, $8 to $10 a month in all. Nothing runs between two builds.
+
+### What the full re-read changed
+
+The lake of Dec 1 is not the lake of Oct 27 with five weeks added: the first build read every bar again, and the vendor restates history. `scripts/ndlake/lake-diff.py OLD NEW LAST_DAY OUT.json` holds two lakes against each other up to the older one's last day. From 1990 to 2026-10-26:
+
+| | The whole lake | The S&P 1500 (4,360 assets ever listed) |
+| --- | --- | --- |
+| Bars in the older lake | 143,675,839 | |
+| Changed | 5,282,677: a close in 2,928,498, another price in 4,307, volume alone in 2,349,872 | 82: a close in 50, another price in 31, volume alone in 1 |
+| Only in the newer | 421,165 | 6,675 |
+| Only in the older | 0 | 0 |
+
+The book's universe is almost untouched. Its 82 changed bars are in 75 assets and seven years (1990: 1, 2003: 31, 2004: 2, 2005: 6, 2006: 10, 2007: 31, 2008: 1), 28 of them the closes of 2007-02-13. Its 6,675 new bars are one company: Praxair's history from 1992 is now Linde's (the membership has `LIN` in the S&P 500 from 1992-07-06 where the older lake had `PX` to 2018-10-31 and `LIN` after), about 252 bars a year from 1991 to 2018. Four distributions were restated (LEN 2025-01-21 from 5.53 to 11.745, MOD 2026-10-02 from 6.21 to 15.005, IRM 2014-09-26 from 0.97 to 3.62, RT 1996-03-11 from 8.2708 to 8.1771) and 116 are new, most of them Linde's. The membership differs in 30 intervals of the older lake and 54 of the newer: the older lake's membership was of Sep 19, and the index changes of Sep 21, Oct 1 and Oct 6 are in the newer.
+
+**`$SPXTR` was restated too.** The lake's `$SPXTR` differs from the book's file (which the lake of Oct 27 equalled) on 76 of the 9,717 days they share: 2003: 3, 2004: 14, 2005: 16, 2012: 14, 2013: 1, 2025: 20, 2026: 8; by 0.006% at the median and by up to 0.66% (2003-08-14, 1426.55 to 1435.96). `scripts/mw14-series.py` stops on that difference unless `MW14_SPXTR` says which bar to keep: `book` (the run then differs from one on the older lake by the lake's equities alone) or `lake` (what a run on the day's data reads).
+
+**MW14 on both lakes** (Dec 1, the pipeline machine, the build `9c9271c`, the block evaluator, one cold run each, the book's `$SPXTR`):
+
+| | The lake of Oct 27 | The lake of Dec 1 |
+| --- | --- | --- |
+| Staged, seven spans | 32 min, a 1.8 GB store | 31 min, a 1.8 GB store |
+| The run | 67.8 s (Nov 29) | **68.0 s**; the front at 1.16 GB, the data service at 4.73 GB |
+| Decisions, weeks | 4,907; 1,921, to the week decided 2026-10-23 | 4,962; 1,926, to the week decided 2026-11-27 |
+| Correlation with the canon over its 1,852 weeks | 0.998295 | 0.998295 |
+| The returns' SHA-256 | `2fc850cad917…` | `a3e8f432afdc…` |
+
+`scripts/parity/mw14_weeks.py` on the two runs' `returns.csv`: of the 1,921 weeks they share, **1,916 are equal to the last bit**, and the five that differ each have a cause in the lake (found by holding the two runs' `holdings` and `fills` against each other in those weeks):
+
+| Decision week | Older, newer | Why |
+| --- | --- | --- |
+| 2021-06-04, 2021-06-11 | equal to 1e-15 | Avis Budget (CAR), held from 2021-05-28 to 06-18. The newer lake has a distribution of 13.012 on 2006-08-01, the day of its spin-offs, which the older lacks, so the store carries CAR's shares and prices in other units (9.85 shares at 2,883 where the older has 62.38 at 455): the same value, rounded differently in two weeks |
+| 2026-10-09 | -0.107818, -0.107664 | The membership. The older lake's is of Sep 19 and lacks the index changes of Sep 21, Oct 1 and Oct 6; no bar and no distribution of a name the book held differs. The book trims Okta by 117.1 shares where the older run trimmed 113.7 |
+| 2026-10-16 | -0.005734, -0.003352 | The same: the book buys AtriCure (ATRC), in the S&P SmallCap 600 since 2026-09-21 in the newer lake alone, where the older run bought Marathon Petroleum |
+| 2026-10-23 | 0.014863, -0.003710 | The older lake ends on Oct 26, so its last week is one day; the newer run has the week whole, to Oct 30, with ATRC where the older held Marathon Petroleum |
+
+Over the shared weeks the two runs' statistics are the same to the third decimal (CAGR 20.23% and 20.18%, Sharpe 1.003 and 1.001, the same drawdown), and the five weeks only the newer run has sum to -9.5%. The 82 restated bars, Praxair's history under Linde's key and the four restated distributions moved no week before October 2026. The two series are kept on the machine in `/srv/absolute/m8/keep/mw14-weeks/`.
+
+Not measured: MW14 with the lake's own `$SPXTR` (`MW14_SPXTR=lake`). It needs a staging of its own, since the store's key holds the series.
+
+MW14 on the fresh lake is the same script with the fresh series (there is no canon for it: the canon was frozen on the June lake, which lacks the bars of 77 members of the early 1990s, so `compare` reports a difference that is the lake's). On the pipeline machine, as a capped unit:
 
 ```
-curl -sL -o VIX_History.csv https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv   # the address redirects since November: -L
-python3.12 scripts/mw14-series.py /data/ndlake-20261027 /data/spxtr_daily.parquet /data/vix_weekly.parquet VIX_History.csv /data/fresh
-END=2026-10-27 EXTRA="--evaluator block" scripts/bench-mw14.sh /data/ndlake-20261027 /data/fresh/spxtr_daily.parquet /data/fresh/vix_weekly.parquet /data/canon.npy 1
+L=$(readlink -f /srv/absolute/data/vendor/ndlake-current)       # resolved once: the link moves when a newer lake lands
+curl -sL -o /srv/absolute/m8/inputs/mw14/VIX_History.csv https://cdn.cboe.com/api/global/us_indices/daily_prices/VIX_History.csv   # the address redirects since November: -L
+sudo systemd-run --uid=ubuntu --gid=ubuntu --unit=m8-mw14-dec01 --collect -p MemoryMax=20G -p Nice=5 /bin/bash -c \
+  "MW14_SPXTR=book /srv/absolute/m8/mw14-run.sh dec01 $L 2026-12-01 > /srv/absolute/m8/logs/mw14-dec01.log 2>&1"
 ```
+
+`END` is the day after the lake's last whole US session. Each repetition's weekly returns are kept in `rep1/returns.csv` of the run's directory (`mw14_compare.py --returns`), and `scripts/parity/mw14_weeks.py A/rep1/returns.csv B/rep1/returns.csv` holds two runs against each other week by week.
 
 A staging ends with every hot relation consolidated with its tails (`abt data consolidate RELATION --tails`, E-173; `scripts/bench-mw14.sh` does it after the last span). The store's rows are then all in its base segments: a service opens it without reading its log, and its start in the benchmark falls from 32.6 s to 9.0 s, the time to read the segments from a cold disk. A store staged in spans by an engine before E-137 is healed by the same command with an engine after it.
 

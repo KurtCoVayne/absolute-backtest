@@ -31,6 +31,10 @@ fingerprint of the run's own returns, `abt_sha256`, by which two runs are
 seen to be the same to the last bit): what scripts/bench-mw14.sh records
 per run.
 
+`--returns FILE` also writes abt's return of every decision week, those
+before the canon's first included, as CSV (`decided`, `t`, `ret` to 17
+digits): what two runs on different data are compared by, week by week.
+
 It also checks that the run's labels are the weekly series' keys (ERRATA
 E-147): every label but the last is a week's `SPXTR_W` key, so the gate and
 the VIX read at it are its own week's (`labels_off_key`, 0 expected). The
@@ -97,12 +101,15 @@ def main() -> int:
     ap.add_argument("--worst", type=int, default=10)
     ap.add_argument("--canon-first", default=CANON_FIRST, help="the canon's first decision week (default %(default)s)")
     ap.add_argument("--json", default=None, help="also write the comparison to this file as JSON")
+    ap.add_argument("--returns", default=None, help="also write abt's return of every decision week to this file as CSV (decided, t, ret)")
     args = ap.parse_args()
     # The return per decision bar: the report's calendar is the decision clock.
     base = abt_store.report(args.store, args.run).get("base_capital")
     first = pd.Timestamp(args.canon_first)
     book = abt_store.relation(args.store, args.run, "book")
     before, a = align(book, base, first)
+    if args.returns:
+        pd.concat([before, a])[["decided", "t", "ret"]].to_csv(args.returns, index=False, float_format="%.17g")
     if a.empty or a["decided"].iloc[0] != first:
         got = "none" if a.empty else str(a["decided"].iloc[0].date())
         print(f"abt's first decision week from {first.date()} is {got}: the run does not decide at the canon's first week, so the two series cannot be aligned")

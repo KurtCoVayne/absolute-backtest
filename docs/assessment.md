@@ -958,6 +958,26 @@ checks 25.0 s and the pushed aggregates 17.6 s. The store is 3.7 GB,
 staged in 19 spans of two years in 46 minutes. There is no canon for
 it.
 
+*MW14 on the daily lake (Dec 1).* The Norgate lake now builds itself
+every day in the account and reaches the pipeline machine by itself
+(`docs/handoff/benchmark.md`, "The daily lake"), and the benchmark runs
+on that machine. Its first build read the whole history again, and the
+vendor had restated 5.9 million of 147.5 million bars since the lake
+first read them: 82 of them in the S&P 1500. At `9c9271c` with
+`--evaluator block`, MW14 on the lake of Dec 1 takes **68.0 s** on the
+pipeline machine (67.8 s on the lake of Oct 27): 4,962 decisions to the
+week of 2026-11-27, the run's process at 1.16 GB, the data service at
+4.73 GB, the same 0.998295 with the canon. Week by week against the run
+on the lake of Oct 27 (`scripts/parity/mw14_weeks.py`), 1,916 of the
+1,921 shared weeks are equal to the last bit. The other five are each
+the lake's: two weeks of 2021 differ by 1e-15, where the newer lake
+carries Avis Budget in other units (a distribution of 2006 the older
+lacks); two weeks of October 2026 by the index changes of Sep 21 to
+Oct 6, which the older lake's membership lacks; and the older lake's
+last week is one day long. The vendor also restated `$SPXTR` on 76 of
+9,717 days (by up to 0.66%); both runs read the book's file there, and
+MW14 on the lake's own series is not measured.
+
 *R8L on each root's primary session (Nov 26; E-176, E-177).* The
 Databento adapter takes a root's session windows (E-176) and
 `scripts/r8l-store.sh` stages the 26 roots with the book's: 33.2

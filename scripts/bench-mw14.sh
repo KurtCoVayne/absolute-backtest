@@ -39,6 +39,8 @@
 # 3. Compares each run with the canon (scripts/parity/mw14_compare.py); the
 #    comparison carries a fingerprint of the run's own returns
 #    (`compare.abt_sha256`): the same in two runs that decided the same.
+#    The run's weekly returns themselves are kept in $OUT/repN/returns.csv
+#    (scripts/parity/mw14_weeks.py compares two runs' week by week).
 # 4. Prints one JSON line per repetition on stdout, a failed one too (its
 #    `rc` is the run's exit code, -1 when the data service did not start),
 #    and appends it to $OUT/runs.jsonl: the front's wall, user and system seconds and peak
@@ -219,7 +221,7 @@ for i in $(seq 1 "$N"); do
   RUN=$(grep -oE '^run [0-9a-f]+: the outputs' "$D/run.log" | head -1 | cut -d' ' -f2 | tr -d ':' || true)
   : >"$D/compare.json"
   if [ "$RC" = 0 ] && [ -n "$RUN" ]; then
-    ABT="$ABT" "$PY" scripts/parity/mw14_compare.py "$ST" "$RUN" "$CANON" --json "$D/compare.json" >"$D/compare.log" 2>&1 || say "rep $i: the comparison failed; see $D/compare.log"
+    ABT="$ABT" "$PY" scripts/parity/mw14_compare.py "$ST" "$RUN" "$CANON" --json "$D/compare.json" --returns "$D/returns.csv" >"$D/compare.log" 2>&1 || say "rep $i: the comparison failed; see $D/compare.log"
   fi
   # The service's own totals: GNU time prints them when it ends.
   stop_service
