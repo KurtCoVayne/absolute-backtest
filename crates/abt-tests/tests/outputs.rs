@@ -561,6 +561,7 @@ fn a_run_made_again_with_another_history_or_thread_count_writes_into_the_same_st
         }
     }
     assert!(dropped > 0, "no run dropped a row: the test exercised nothing");
+}
 
 /// A book that buys `target` (a ticker literal of its parameters) once and
 /// observes every listed name's close, `priced`, restricted by `where A =
