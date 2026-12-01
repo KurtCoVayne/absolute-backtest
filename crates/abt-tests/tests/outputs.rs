@@ -7,7 +7,7 @@
 
 #![allow(clippy::result_large_err)]
 
-use abt_kernel::kernel::{on_kernel_thread, outputs, replay, CheckpointEvery, DataClient, EventKind, ExecConfig, Replay, RunError, SimExecutor};
+use abt_kernel::kernel::{on_kernel_thread, outputs, replay, CheckpointEvery, DataClient, EventKind, ExecConfig, Replay, RunError, RunResult, SimExecutor};
 use abt_tests as common;
 use abt_tests::{golden_inputs, run_writing, StrategyParts};
 use abt_wire::generated::abt::wire::{QueryForm, Scan, View};
