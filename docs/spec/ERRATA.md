@@ -3830,6 +3830,81 @@ batch driver agree on every corpus program. Each bless since:
   did before E-141. `Kernel::keep_read_after` keeps the listing alone, so
   that no ledger changes from what it was before E-141; the companions,
   the tickers and the classification belong to this fix.
+- **E-194 (06-performance 3.1, K-3.4, formal foundations section 9
+  "boundedness", E-124, E-154, E-183; a chain first asked for far from its
+  first rows overflowed the stack).** A relation that reads itself at an
+  earlier bar (the library's `ewm`, `cumsum`, `cumprod` and `row_number`,
+  a state a program carries from an entity's previous row) is derived at a
+  bar by a call that asks for the bar before, which asks for the one
+  before it: `Kernel::call`, `derive_rules`, the solver, `step`, the atom's
+  read and `call` again, one inside another down to the latest bar the
+  memo holds. E-154 put no bound on that depth ("a run's kernel thread has
+  512 MB"), and the formal foundations count it as the number of bars. A
+  run that decides every bar goes a bar or two deep, and sixteen years of
+  daily bars are 4,000 levels. E-124 gave programs calendars of minutes,
+  and E-183 a window that opens late over a relation kept whole: a
+  recursion's reach has no earliest bar, so the run is given the stream
+  from the data's first bar, decides nothing before its window, and asks
+  for the relation first at its window's first bar. On Dec 10, 2026 a
+  post's one-month check on the pipeline machine (NQ, `m30 = minutes(30)`
+  over minute bars kept since 2010-06-07, an ADX that is an `ewm` of
+  `ewm`s, window 2026-04-01 to 2026-04-30) died 65 s in with `thread
+  '<unknown>' has overflowed its stack`, signal 6: at the first bar's
+  observation of `adx` the chain was about 82,800 calls deep (579,800
+  frames, seven and about 6.3 KB a call) with some 190,000 thirty-minute
+  bars to go. A larger stack does not answer it (a chain over minute bars
+  is millions of bars), and nothing in the program is wrong: the checker
+  (WF-4) asks only that the recursion be strictly earlier. The same run of
+  Dec 1 (the engine's rehearsal on the machine: ES, `minutes(45)`,
+  `row_number`) died the same way. [D] `Kernel::call` counts the
+  derivations in progress on its thread (`chain_depth`); a relation on a
+  chain of reads that leads back to it (`Kernel::cyclic`, from the rules'
+  references: the relations of `recursive_rels` and those that recur
+  through another relation) asked for with `eval::CHAIN_DEPTH` (4,096) of
+  them in progress since the chain began is first derived forward
+  (`Kernel::extend_chain`): at the labels of its calendar below the bar
+  asked for, from the label after the latest one the memo holds, in time
+  order, each by `call` with the key and the inputs bound. Each then finds
+  the bar before it memoised, and the call that reached the depth returns
+  through the 4,096 above it. What is memoised is what the calls down the
+  chain memoise, one derivation a bar either way, so the run is the one a
+  deeper stack would have given; a label of the calendar at which no
+  entity has a row is derived too, to nothing, and counted in the
+  coverage. The labels start at the relation's floor (`floors`, E-183: a
+  recursion is whole) and stop behind the retention horizon, where nothing
+  is derived (E-126). A halt met at a label is memoised and raised where
+  the chain's own call meets it again, as `trim_stores`' extension and
+  `warm_strata` leave theirs. The derivations of an extension are counted
+  from where it began (`chain_base`), so a second chain met inside it is
+  extended in its turn, and a worker counts its own stack
+  (`prepare_workers`). Below 4,096 nothing changes: sixteen years of daily
+  bars derive as before. `tests/chain_depth.rs`:
+  `a_chain_first_asked_far_from_its_first_rows_is_derived_forward` (two
+  names, 62,400 minute bars each, a level carried from the previous row by
+  a rule that reads its own head and by two relations that read each
+  other, the run opened fifty bars before the end on a 128 MB stack under
+  the set and the block evaluator: its decisions are the whole history's;
+  before the change the test's process died of the same overflow) and
+  `a_chain_past_the_depth_is_derived_forward_across_the_workers` (5,070
+  bars, four threads); falsified by
+  `scripts/mutations/e-194-chain-depth.patch`. On the pipeline machine the
+  post's program then completed in 92 s (peak 11.7 GiB resident; the run
+  that died was at 7.4 GiB) and the ES program in 93 s (10.3 GiB). Of the
+  call logs the machine keeps, every plan run since Dec 1 of a program
+  with a calendar of minutes and such a relation died so, the two above;
+  no earlier post had a calendar of minutes. **Open:** the first
+  derivation of a long chain memoises every relation it reads at every
+  bar until the next barrier evicts (the post's run rose from about 7.3
+  GiB, where the run that died stood, to 11.5 GiB over the 190,000 bars,
+  some 23 KB a bar, as it would have on a deeper stack; with ES beside NQ
+  the check peaked at 13.4 GiB under the slot's 14), where a run that decides
+  every bar evicts at each one (`close_bar`); a thread with less stack
+  than 4,096 levels need (a test thread's default 2 MB) overflows as
+  before; a chain whose inputs differ from bar to bar is extended on the
+  inputs asked for and derived down for the rest; and a step cut across
+  the workers compares each worker's calendars label by label
+  (`sync_worker`), which is the whole cost of an extension on a long
+  calendar with more than one thread.
 - **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
   E-117, E-190; an observation's `where A = "TICKER"` named no
   instrument).** `Kernel::build` resolves the equity literals of the

@@ -2879,6 +2879,16 @@ pub struct Kernel<'p> {
     /// a strictly earlier bar: a total-return index, a cumulative split):
     /// extended at every barrier before the stores are trimmed (E-126).
     pub(crate) recursive_rels: Vec<usize>,
+    /// Per relation, whether a chain of reads leads from it back to itself
+    /// (through its own rules or another relation's): a derivation of it at
+    /// a bar may ask for it at an earlier one, and that one for an earlier
+    /// still. What `Kernel::extend_chain` derives forward (ERRATA E-194).
+    pub(crate) cyclic: Vec<bool>,
+    /// The derivations in progress on this thread, one inside another
+    /// (`Kernel::call`), and the count at which the chain being extended
+    /// forward began (`Kernel::extend_chain`, ERRATA E-194).
+    pub(crate) chain_depth: usize,
+    pub(crate) chain_base: usize,
     /// A scratch vector for a window group's fresh bars.
     pub(crate) fresh_scratch: Vec<i64>,
     /// The solutions of a rows window's conjunction at the bar for every row
@@ -3971,6 +3981,9 @@ impl<'p> Kernel<'p> {
             warm_next: None,
             read_rels: Vec::new(),
             recursive_rels: Vec::new(),
+            cyclic: Vec::new(),
+            chain_depth: 0,
+            chain_base: 0,
             fresh_scratch: Vec::new(),
             prefetch: None,
             prefetch_bucket: None,
@@ -4077,6 +4090,7 @@ impl<'p> Kernel<'p> {
                     })
             })
             .collect();
+        k.cyclic = k.cyclic_relations();
         k.keep_what_entities_reach();
         if !k.cfg.trim_stores {
             let observed = prog.observes.iter().filter_map(|o| k.rel_ids.get(&o.rel).copied());
@@ -4092,6 +4106,47 @@ impl<'p> Kernel<'p> {
         }
         k.compile_col_plans();
         Ok(k)
+    }
+
+    /// Per relation, whether its rules read it again through some chain of
+    /// atoms (ERRATA E-194): itself at an earlier bar (`recursive_rels`), or
+    /// another derived relation whose rules lead back to it. The checker
+    /// allows such a chain only when a step of it is strictly earlier
+    /// (WF-4), so a relation on one is derived at a bar from what it was at
+    /// earlier ones.
+    fn cyclic_relations(&self) -> Vec<bool> {
+        let n = self.rels.len();
+        let reads: Vec<Vec<usize>> = (0..n)
+            .map(|r| {
+                let mut to: Vec<usize> = Vec::new();
+                if !self.rels[r].stored {
+                    for &ri in &self.rels[r].rules {
+                        for a in self.prog.infos.get(ri).map(|i| i.refs.as_slice()).unwrap_or(&[]) {
+                            match self.rel_ids.get(&a.name) {
+                                Some(&q) if !self.rels[q].stored && !to.contains(&q) => to.push(q),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                to
+            })
+            .collect();
+        (0..n)
+            .map(|r| {
+                let mut seen = vec![false; n];
+                let mut todo: Vec<usize> = reads[r].clone();
+                while let Some(q) = todo.pop() {
+                    if q == r {
+                        return true;
+                    }
+                    if !std::mem::replace(&mut seen[q], true) {
+                        todo.extend(reads[q].iter().copied());
+                    }
+                }
+                false
+            })
+            .collect()
     }
 
     /// The relations kept per entity behind the horizon (ERRATA E-184):
