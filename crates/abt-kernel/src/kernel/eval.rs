@@ -727,6 +727,15 @@ pub struct WindowKey {
 /// Result sets larger than this are kept sorted by their first entity.
 pub(super) const SORTED_MIN: usize = 16;
 
+/// The derivations one inside another past which a relation on a chain of
+/// earlier reads is derived forward instead of deeper (`Kernel::extend_chain`,
+/// ERRATA E-194). A level takes 6 to 9 KB of stack through the rules, so
+/// this many take under 40 MB of a worker's 256 MB and of the kernel
+/// thread's 512 MB, with room for chains met inside the extension. Sixteen
+/// years of daily bars are fewer levels than this: a daily chain is derived
+/// as before.
+pub(crate) const CHAIN_DEPTH: usize = 4096;
+
 /// `env` extended by the tuple `tu` at the atom's variable slots (`slots`,
 /// one per term), pushed to `out` unless a term conflicts. A slot bound in
 /// `env`, or by an earlier term of the atom (a variable written twice),
@@ -939,6 +948,14 @@ impl<'p> Kernel<'p> {
             self.stats.horizon_reads += 1;
             self.missed_behind(&info.name, key)?;
         }
+        // A relation on a chain of earlier reads (`cyclic`), asked for here
+        // with `CHAIN_DEPTH` derivations already one inside another: what is
+        // left of its chain below this bar is derived forward first, a bar
+        // at a time, so that this derivation finds the bar before it in the
+        // memo and the stack goes no deeper (ERRATA E-194).
+        if self.chain_depth >= self.chain_base + CHAIN_DEPTH && self.cyclic.get(rel).copied().unwrap_or(false) {
+            self.extend_chain(&info, rel, key, pattern);
+        }
         // WF-4 rules out a relation depending on itself at the same time;
         // debug builds (the tests) still check that the checker did its job.
         if cfg!(debug_assertions) && !self.in_progress.insert(memo_key.clone()) {
@@ -948,6 +965,7 @@ impl<'p> Kernel<'p> {
             )));
         }
         self.derive_stack.push((rel, std::time::Instant::now(), 0.0));
+        self.chain_depth += 1;
         // Under the block evaluator a relation with a plan is derived over
         // the bar's columns, or the plan declines and the rules derive it.
         let planned = if self.cfg.block_eval && self.cfg.set_eval { self.run_plan(rel, key) } else { None };
@@ -959,6 +977,7 @@ impl<'p> Kernel<'p> {
                 d
             }
         };
+        self.chain_depth -= 1;
         if let Some((r, started, inner)) = self.derive_stack.pop() {
             let total = started.elapsed().as_secs_f64();
             self.derive_secs[r] += total - inner;
@@ -1029,6 +1048,61 @@ impl<'p> Kernel<'p> {
             return Err(e.clone());
         }
         Ok(narrow(&rc))
+    }
+
+    /// Derives `rel` at the labels of its calendar below `key`, from the
+    /// label after the latest one already derived up to the one before
+    /// `key`, in time order (ERRATA E-194). A relation that reads itself at
+    /// an earlier bar is derived at a bar by a call that asks for the bar
+    /// before, which asks for the one before it: a level of the stack for
+    /// every bar back to the latest one in the memo. A run that decides
+    /// every bar never goes deeper than the bars between two demands, but a
+    /// relation first asked for far from its first rows (a run that opens
+    /// late over a long history of intraday bars, a memo cleared far back)
+    /// would be derived down hundreds of thousands of levels, more than
+    /// any stack holds. Derived forward instead, each bar finds the one
+    /// before it memoised. The results are those the calls down the chain
+    /// would have memoised, one derivation a bar either way; a label of the
+    /// calendar the chain would not have asked at (a bar no entity has a
+    /// row at) is derived too, to nothing. The relation is whole (a
+    /// recursion's reach has no earliest bar, E-183), so every label from
+    /// its floor on may be asked; behind the retention horizon nothing is
+    /// derived (E-126), and the walk back stops there. A halt met here is
+    /// memoised and raised where the chain's own call meets it again.
+    fn extend_chain(&mut self, info: &super::RelInfo, rel: usize, key: i64, pattern: &[Option<Value>]) {
+        let entity = info.entity_positions.first().and_then(|&e| pattern[e].as_ref()).and_then(|v| v.as_equity());
+        let floor = self.floors.get(rel).copied().unwrap_or(i64::MIN);
+        let mut pat: Vec<Option<Value>> = vec![None; pattern.len()];
+        let mut mkey: Vec<Value> = vec![Value::Time(key)];
+        for &i in &info.inputs {
+            let Some(v) = &pattern[i] else { return };
+            pat[i] = Some(v.clone());
+            mkey.push(v.clone());
+        }
+        // The labels not yet derived, from the one before `key` back.
+        let mut labels: Vec<i64> = Vec::new();
+        {
+            let Ok(dom) = self.domain_for(&info.cal, entity) else { return };
+            let mut probe: super::MemoKey = (rel, mkey);
+            for &l in dom.range(floor..key).rev() {
+                if self.behind_horizon(l) {
+                    break;
+                }
+                probe.1[0] = Value::Time(l);
+                if self.memo_get(&probe).is_some() || self.memo_errors.contains_key(&probe) {
+                    break;
+                }
+                labels.push(l);
+            }
+        }
+        // The derivations below start a chain of their own: counted from
+        // here, so that one of them that runs deep is extended in its turn.
+        let base = std::mem::replace(&mut self.chain_base, self.chain_depth);
+        for &l in labels.iter().rev() {
+            pat[info.key_pos] = Some(Value::Time(l));
+            let _ = self.call(rel, &pat);
+        }
+        self.chain_base = base;
     }
 
     /// The first tuple of a derived relation at its key for one entity: a

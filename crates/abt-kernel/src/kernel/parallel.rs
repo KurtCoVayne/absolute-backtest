@@ -142,6 +142,9 @@ impl<'p> Kernel<'p> {
             w.memo_stuck.clear();
             w.memo_errors.clear();
             w.in_progress.clear();
+            // A worker's derivations are counted on its own stack (E-194).
+            w.chain_depth = 0;
+            w.chain_base = 0;
             w.stats = Default::default();
             w.coverage = vec![(0, 0, 0); self.coverage.len()];
             w.stuck_bars = vec![0; self.stuck_bars.len()];

@@ -1,0 +1,16 @@
+# proposition: E-194 (a chain of earlier reads past `CHAIN_DEPTH` derivations deep is derived forward)
+# mutation: the depth is never reached, so a chain is derived down a level of the stack a bar
+# test: cargo test -p abt-tests --test chain_depth a_chain_first_asked_far_from_its_first_rows_is_derived_forward
+# Applied by scripts/mutate.sh; the test must fail under it (its process dies of a stack overflow).
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -734,7 +734,7 @@
+ /// thread's 512 MB, with room for chains met inside the extension. Sixteen
+ /// years of daily bars are fewer levels than this: a daily chain is derived
+ /// as before.
+-pub(crate) const CHAIN_DEPTH: usize = 4096;
++pub(crate) const CHAIN_DEPTH: usize = 1 << 40;
+ 
+ /// `env` extended by the tuple `tu` at the atom's variable slots (`slots`,
+ /// one per term), pushed to `out` unless a term conflicts. A slot bound in
