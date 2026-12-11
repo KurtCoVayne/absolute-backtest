@@ -473,9 +473,31 @@ pub fn answer(k: &mut Kernel, cx: &Context, i: usize, q: &Query) -> Result<Answe
                 None => None,
             };
             k.set_written_order(*written);
-            let w = crate::state::provenance::why_not(k, prog, relation, bar, None, symbol);
+            let w = crate::state::provenance::why_not(k, prog, relation, bar, None, symbol.clone());
             k.set_written_order(false);
-            let w = w?;
+            let mut w = w?;
+            // The rules are judged for the identity at the bar, and one that
+            // fires says the identity has a tuple there: not that it is the
+            // tuple asked about. The other arguments are compared with what
+            // the relation holds; a variable among them names any value
+            // (ERRATA E-197: `why not w("E1", 2022-01-04, 0.7)` answered
+            // "the tuple is present" where the weight was 0.1).
+            let entity = sig.args.iter().position(|a| a.ty.is_entity());
+            if let (true, true, Some(ep), Some(sym)) = (w.rules.iter().any(|f| f.fired), args.len() == sig.args.len(), entity, &symbol) {
+                if let Ok(held) = k.query(relation, bar, &[]) {
+                    let variable = |a: &str| a.chars().next().is_some_and(|c| c.is_ascii_uppercase()) && a.chars().all(|c| c.is_alphanumeric() || c == '_');
+                    let mine: Vec<_> = held.iter().filter(|tu| tu.len() == args.len() && tu.get(ep) == Some(sym)).collect();
+                    let asked = mine.iter().any(|tu| {
+                        tu.iter()
+                            .zip(args.iter())
+                            .enumerate()
+                            .all(|(i, (v, a))| i == ep || (i != key && variable(a)) || crate::state::provenance::names(k, v, a))
+                    });
+                    if !mine.is_empty() && !asked {
+                        w.others = mine.iter().map(|tu| format!("{}({})", relation, tu.iter().map(|v| k.show(v)).collect::<Vec<_>>().join(", "))).collect();
+                    }
+                }
+            }
             Ok(Answer::text(format!("{}{}", w.text(), if w.absence_driven() { "verdict: absence-driven\n" } else { "" })))
         }
         Query::Trace { relation, at } => {

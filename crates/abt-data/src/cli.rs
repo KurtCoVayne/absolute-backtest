@@ -670,6 +670,34 @@ fn parse_query(store: &Store, text: &str) -> Result<(QueryForm, Option<i64>), St
             }],
         })
     };
+    // A `where` beside a key is a scan of that key's rows: the keyed forms
+    // carry no predicate, and dropped it without a word (E-209).
+    if !atoms.is_empty() {
+        if latest {
+            return Err("`latest` takes no `where`: it answers the last row of a key, whatever its values".into());
+        }
+        if let [k] = keys.as_slice() {
+            let entity = schema
+                .columns
+                .iter()
+                .find(|c| matches!(c.ty, abt_wire::generated::abt::wire::ColumnType::Entity))
+                .ok_or(format!("`{}` has no instrument column: `for` takes no `where` on it", relation))?;
+            atoms.insert(
+                0,
+                Atom {
+                    column: entity.name.clone(),
+                    op: Op::Eq,
+                    values: Some(vec![Constant {
+                        kind: ConstantKind::Entity,
+                        num: 0.0,
+                        int: *k as i64,
+                        text: None,
+                    }]),
+                },
+            );
+            keys.clear();
+        }
+    }
     let predicate = (!atoms.is_empty()).then(|| {
         Box::new(Predicate {
             all: Some(atoms.into_iter().map(|a| Disjunction { atoms: vec![a] }).collect()),
@@ -1124,5 +1152,63 @@ mod tests {
         assert_eq!(key_id(&store, &format!("127575#{}##", cnh)), Ok(cnh));
         assert!(key_id(&store, "127575@orats").is_err());
         assert!(key_id(&store, &format!("555#{}", cnh)).is_err());
+    }
+
+    /// ERRATA E-209: a `where` beside `for KEY` filters that key's rows.
+    /// The keyed forms carry no predicate and dropped it without a word, so
+    /// `over T0..T1 for KEY where P > x` answered every row of the key.
+    #[test]
+    fn a_where_beside_a_key_filters_the_keys_rows() {
+        use super::parse_query;
+        use crate::query::{execute, ResolvedView};
+        use arrow::array::{Float64Array, RecordBatch, TimestampNanosecondArray, UInt64Array};
+        use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
+        use std::sync::Arc;
+        let mut store = Store::temporary(&format!("cli-where-{}", std::process::id())).unwrap();
+        let attributes = BTreeMap::from([("reviewed".to_string(), "complete".to_string()), ("calendar".to_string(), "1d".to_string())]);
+        let security = |key: &str, ticker: &str| Security {
+            key: key.into(),
+            ticker: ticker.into(),
+            from: 0,
+            to: None,
+        };
+        let ids = ingest_keyed(&mut store, "norgate", &[security("K1", "AAA"), security("K2", "BBB")], &[], &[], "norgate", &attributes)
+            .unwrap()
+            .ids;
+        // Five days from 2022-01-08: K1 closes 98 to 102, K2 200 to 204.
+        let day = |d: i64| (19_000 + d) * 86_400_000_000_000i64;
+        let rows: Vec<(u64, i64, f64)> = (0..5).flat_map(|d| [(ids["K1"], day(d), 98.0 + d as f64), (ids["K2"], day(d), 200.0 + d as f64)]).collect();
+        let stamp = || DataType::Timestamp(TimeUnit::Nanosecond, None);
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("A", DataType::UInt64, false),
+            Field::new("T", stamp(), false),
+            Field::new("P", DataType::Float64, false),
+            Field::new("r", stamp(), false),
+        ]));
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(UInt64Array::from(rows.iter().map(|r| r.0).collect::<Vec<_>>())),
+                Arc::new(TimestampNanosecondArray::from(rows.iter().map(|r| r.1).collect::<Vec<_>>())),
+                Arc::new(Float64Array::from(rows.iter().map(|r| r.2).collect::<Vec<_>>())),
+                Arc::new(TimestampNanosecondArray::from(rows.iter().map(|r| r.1).collect::<Vec<_>>())),
+            ],
+        )
+        .unwrap();
+        store.ingest("equity.close", &[batch], "norgate", attributes).unwrap();
+        let rows_of = |text: &str| {
+            let (form, r_max) = parse_query(&store, text).unwrap_or_else(|e| panic!("{}: {}", text, e));
+            let view = ResolvedView::of(&store, None).unwrap();
+            let (_, batches) = execute(&store, &view, &form, r_max, false, false).unwrap_or_else(|e| panic!("{}: {}", text, e));
+            batches.iter().map(|b| b.num_rows()).sum::<usize>()
+        };
+        assert_eq!(rows_of("equity.close over 2022-01-08..2022-01-12 for K1"), 5);
+        assert_eq!(rows_of("equity.close over 2022-01-08..2022-01-12 for K1 where P > 100"), 2, "101 and 102");
+        assert_eq!(rows_of("equity.close over 2022-01-08..2022-01-12 for K2 where P > 100"), 5);
+        assert_eq!(rows_of("equity.close at 2022-01-08 for K1 where P > 100"), 0, "98 that day");
+        assert_eq!(rows_of("equity.close at 2022-01-12 for K1 where P > 100"), 1);
+        assert_eq!(rows_of("equity.close at 2022-01-12 for K1 where P > 100 r <= 2022-01-12"), 1);
+        let refused = parse_query(&store, "equity.close latest at 2022-01-12 for K1 where P > 100");
+        assert!(refused.as_ref().is_err_and(|e| e.contains("`latest` takes no `where`")), "{:?}", refused.err());
     }
 }

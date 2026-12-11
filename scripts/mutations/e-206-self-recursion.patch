@@ -1,0 +1,16 @@
+# proposition: E-206 (a relation that asks for itself at the same bar is refused as the request it is, in WF-4's words)
+# mutation: the refusal is the internal error debug builds gave
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_recursion_an_override_steps_nowhere_is_refused
+# Applied by scripts/mutate.sh; the test must fail under it (the run ends on an internal error, not a request).
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -966,7 +966,7 @@
+         // a cycle is by then and a sound run seldom is.
+         let guarded = cfg!(debug_assertions) || self.chain_depth >= CHAIN_DEPTH;
+         if guarded && !self.in_progress.insert(memo_key.clone()) {
+-            return Err(RunError::Request(format!(
++            return Err(RunError::Internal(format!(
+                 "`{}` depends on itself at the same bar: a recursion must read a strictly earlier bar (WF-4), and a `lag` that steps one must be longer than no time at the values the run uses",
+                 info.name
+             )));

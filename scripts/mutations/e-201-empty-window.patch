@@ -1,0 +1,16 @@
+# proposition: E-201 (a run window that holds no bar is named with the bars the data has)
+# mutation: a run that decided at no bar blames the data
+# test: cargo test -p abt-tests --test flaw_hunt a_window_that_holds_no_bar_is_named_with_the_bars_the_data_has
+# Applied by scripts/mutate.sh; the test must fail under it ("the data has no bars on the decision calendar").
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -838,7 +838,7 @@
+             return Err(RunError::Internal("the fold halted on an earlier event".into()));
+         }
+         if !self.decided_once {
+-            return Err(self.kernel.no_bars());
++            return Err(RunError::NoBars);
+         }
+         self.settle_late()?;
+         self.exec.finish(&mut self.kernel, &mut self.result);

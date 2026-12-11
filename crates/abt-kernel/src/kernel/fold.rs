@@ -838,7 +838,7 @@ impl<'p, 'e> Fold<'p, 'e> {
             return Err(RunError::Internal("the fold halted on an earlier event".into()));
         }
         if !self.decided_once {
-            return Err(RunError::NoBars);
+            return Err(self.kernel.no_bars());
         }
         self.settle_late()?;
         self.exec.finish(&mut self.kernel, &mut self.result);

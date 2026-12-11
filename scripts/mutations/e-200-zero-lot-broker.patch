@@ -1,0 +1,16 @@
+# proposition: E-200 (the broker's executor drops a `trade` that rounds to no lot with its reason)
+# mutation: the order is recorded as a target already held
+# test: cargo test -p abt-tests --test live_mock a_trade_of_less_than_a_lot_is_dropped_before_the_broker
+# Applied by scripts/mutate.sh; the test must fail under it (the decision is satisfied, not dropped).
+diff --git a/crates/abt-kernel/src/live/executor.rs b/crates/abt-kernel/src/live/executor.rs
+--- a/crates/abt-kernel/src/live/executor.rs
++++ b/crates/abt-kernel/src/live/executor.rs
+@@ -214,7 +214,7 @@
+             // With whole lots a delta of less than a lot is an order of no
+             // share: dropped with its reason, as the simulation records it
+             // (ERRATA E-200), never a target already held.
+-            let kind = if d.ctor == Ctor::Trade && d.amount != 0.0 {
++            let kind = if d.ctor == Ctor::Trade && d.amount != 0.0 && d.amount.is_nan() {
+                 let reason = format!("{} of {} rounds to no whole share (`lot whole`)", d.amount, k.symbols.name(sym));
+                 EventKind::Dropped { decided: t, decision: d, reason }
+             } else {

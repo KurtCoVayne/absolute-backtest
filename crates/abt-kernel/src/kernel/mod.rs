@@ -3602,6 +3602,18 @@ impl<'p> Kernel<'p> {
                 params: FxHashMap::default(),
             });
         }
+        // A window that ends before it starts holds no bar, and the run
+        // ended on "the data has no bars on the decision calendar": the
+        // data was blamed for the request (ERRATA E-201).
+        if let (Some(start), Some(end)) = (cfg.start, cfg.end) {
+            if end < start {
+                return Err(RunError::Request(format!(
+                    "the run's window ends before it starts: it runs from {} to {}",
+                    time::format_timestamp(start),
+                    time::format_timestamp(end)
+                )));
+            }
+        }
         // Parameters.
         let mut params = FxHashMap::default();
         let mut sym_tmp = symbols.clone();
@@ -4091,6 +4103,7 @@ impl<'p> Kernel<'p> {
             })
             .collect();
         k.cyclic = k.cyclic_relations();
+        k.check_rows_windows()?;
         k.keep_what_entities_reach();
         if !k.cfg.trim_stores {
             let observed = prog.observes.iter().filter_map(|o| k.rel_ids.get(&o.rel).copied());
@@ -5354,6 +5367,28 @@ impl<'p> Kernel<'p> {
         self.prog
     }
 
+    /// Why a run decided at no bar: its window (`--start`, `--end`, the
+    /// report block's) holds none of the decision calendar's labels, said
+    /// with the window and the labels the data has (ERRATA E-201); else the
+    /// data has none.
+    pub(crate) fn no_bars(&self) -> RunError {
+        let (lo, hi) = (self.cfg.start, self.cfg.end);
+        let Some(labels) = self.schedule.get(&self.prog.decision_cal) else { return RunError::NoBars };
+        let (Some(first), Some(last)) = (labels.first(), labels.last()) else { return RunError::NoBars };
+        let (from, to) = (lo.unwrap_or(i64::MIN), hi.unwrap_or(i64::MAX));
+        if (lo.is_none() && hi.is_none()) || (from <= to && labels.range(from..=to).next().is_some()) {
+            return RunError::NoBars;
+        }
+        let side = |t: Option<i64>, open: &str| t.map(time::format_timestamp).unwrap_or_else(|| open.to_string());
+        RunError::Request(format!(
+            "the run's window, from {} to {}, holds no bar of the decision calendar: the data's bars run from {} to {}",
+            side(lo, "the first bar"),
+            side(hi, "the last bar"),
+            time::format_timestamp(*first),
+            time::format_timestamp(*last)
+        ))
+    }
+
     /// The decision bars of the run: the decision calendar's domain within
     /// the configured window.
     pub fn decision_bars(&self) -> Vec<i64> {
@@ -5378,6 +5413,19 @@ impl<'p> Kernel<'p> {
         let i = v.partition_point(|(_, l)| *l < t);
         let (open, label) = *v.get(i)?;
         (open < t && t <= label).then_some((open, label))
+    }
+
+    /// The trading day of `sym` at base bar `t`, as a key that changes when
+    /// the day does: the label of the session holding `t`, or of the next
+    /// one where `t` falls between two (an order sent in the break works in
+    /// the session that follows); the UTC day for a symbol with no sessions.
+    /// A `day` order lives for the day of the first bar it could fill at
+    /// (E-207): a Globex session runs through UTC midnight.
+    pub fn trading_day(&self, sym: Sym, t: i64) -> i64 {
+        match self.sessions.get(&sym) {
+            Some(v) if !v.is_empty() => v.get(v.partition_point(|(_, l)| *l < t)).map_or(i64::MAX, |(_, l)| *l),
+            _ => time::day_key(t),
+        }
     }
 
     fn rel(&self, name: &str) -> Result<usize, RunError> {

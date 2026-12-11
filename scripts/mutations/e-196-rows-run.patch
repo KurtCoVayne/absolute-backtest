@@ -1,0 +1,16 @@
+# proposition: E-196 (the kernel refuses a `rows[N]` an override makes of no row)
+# mutation: a count of zero passes when the kernel is built
+# test: cargo test -p abt-tests --test flaw_hunt a_row_window_of_no_row_is_refused_by_the_run
+# Applied by scripts/mutate.sh; the test must fail under it (the run with the override ends).
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -2734,7 +2734,7 @@
+             for (prior, dur) in found {
+                 let Ok(v) = self.static_value(ri, dur) else { continue };
+                 let Some(n) = v.as_f64() else { continue };
+-                let least = if prior { 0.0 } else { 1.0 };
++                let least = 0.0 * f64::from(u8::from(prior));
+                 if n < least {
+                     let identity = |v: &str| v.to_string();
+                     let written = crate::compiler::print::render_expr(dur, &identity);

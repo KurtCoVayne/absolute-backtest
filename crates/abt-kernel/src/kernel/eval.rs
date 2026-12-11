@@ -956,11 +956,18 @@ impl<'p> Kernel<'p> {
         if self.chain_depth >= self.chain_base + CHAIN_DEPTH && self.cyclic.get(rel).copied().unwrap_or(false) {
             self.extend_chain(&info, rel, key, pattern);
         }
-        // WF-4 rules out a relation depending on itself at the same time;
-        // debug builds (the tests) still check that the checker did its job.
-        if cfg!(debug_assertions) && !self.in_progress.insert(memo_key.clone()) {
-            return Err(RunError::Internal(format!(
-                "`{}` depends on itself at the same time; the checker should have rejected this (WF-4)",
+        // WF-4 rules out a relation depending on itself at the same time,
+        // and judges it on the parameters' defaults: a `lag` whose duration
+        // an override makes 0d, or one too long for the clock to count,
+        // steps the recursion to the bar itself, and the relation then
+        // asked for itself until the stack gave way (ERRATA E-206). Debug
+        // builds (the tests) check every derivation; a release build
+        // checks the ones already `CHAIN_DEPTH` deep, which is where such
+        // a cycle is by then and a sound run seldom is.
+        let guarded = cfg!(debug_assertions) || self.chain_depth >= CHAIN_DEPTH;
+        if guarded && !self.in_progress.insert(memo_key.clone()) {
+            return Err(RunError::Request(format!(
+                "`{}` depends on itself at the same bar: a recursion must read a strictly earlier bar (WF-4), and a `lag` that steps one must be longer than no time at the values the run uses",
                 info.name
             )));
         }
@@ -985,7 +992,7 @@ impl<'p> Kernel<'p> {
                 parent.2 += total;
             }
         }
-        if cfg!(debug_assertions) {
+        if guarded {
             self.in_progress.remove(&memo_key);
         }
         let (mut results, stucks) = match derived {
@@ -1387,10 +1394,20 @@ impl<'p> Kernel<'p> {
         }
     }
 
-    /// The slots a literal mentions, by the rule's slot table.
-    fn literal_slots(cr: &CompiledRule, lit: &Literal) -> Vec<usize> {
+    /// The slots a literal shares with its rule, by the rule's slot table:
+    /// the variables it mentions, less those that live only inside an
+    /// aggregation's conjunction or a case form's guards. Such a variable
+    /// is bound afresh there, and the rule keeps one slot for a name: read
+    /// as the rule's own, the `T1` and `X` of a window that was skipped
+    /// made the next window over the same names skipped too, and with it
+    /// the test that excluded the instance (ERRATA E-202).
+    fn literal_slots(&self, cr: &CompiledRule, lit: &Literal) -> Vec<usize> {
         let mut names = Vec::new();
         literal_vars(lit, &mut names);
+        if matches!(lit, Literal::Agg { .. } | Literal::Case { .. }) {
+            let shared = surface_vars(&self.prog.rules[cr.idx]);
+            names.retain(|v| shared.contains(v));
+        }
         let mut slots: Vec<usize> = names.iter().filter_map(|v| cr.slots.get(v).copied()).collect();
         slots.sort_unstable();
         slots.dedup();
@@ -1441,7 +1458,7 @@ impl<'p> Kernel<'p> {
                 match self.step(cr, lit, env, &mut out) {
                     Ok(()) => next.extend(out),
                     Err(error @ RunError::Arithmetic { .. }) => {
-                        let undefined: Vec<usize> = Self::literal_slots(cr, lit).into_iter().filter(|&s| env[s].is_none()).collect();
+                        let undefined: Vec<usize> = self.literal_slots(cr, lit).into_iter().filter(|&s| env[s].is_none()).collect();
                         stuck.push(Stuck {
                             env: env.clone(),
                             undefined,
@@ -1491,6 +1508,12 @@ impl<'p> Kernel<'p> {
             // the order the row-at-a-time path yields them.
             if let Literal::Atom(atom) = lit {
                 if self.merge_join_atom(cr, atom, &live, &mut next)? {
+                    // The stuck instances pass the atom as they pass any
+                    // literal: one it does not hold for is excluded. Left
+                    // where they were, they kept an instance the atom
+                    // excludes, and the slots it binds were read unbound
+                    // (ERRATA E-202).
+                    stuck = self.advance_stuck(cr, lit, stuck)?;
                     self.count_literal(record, li, entering, next.len(), stuck.is_empty());
                     live = next;
                     if live.is_empty() && stuck.is_empty() {
@@ -1522,7 +1545,7 @@ impl<'p> Kernel<'p> {
                     Ok(()) => {}
                     Err(error @ RunError::Arithmetic { .. }) => {
                         next.truncate(before);
-                        let undefined: Vec<usize> = Self::literal_slots(cr, lit).into_iter().filter(|&s| env[s].is_none()).collect();
+                        let undefined: Vec<usize> = self.literal_slots(cr, lit).into_iter().filter(|&s| env[s].is_none()).collect();
                         stuck.push(Stuck {
                             env: env.to_vec(),
                             undefined,
@@ -1553,10 +1576,22 @@ impl<'p> Kernel<'p> {
         if stuck.is_empty() {
             return Ok(stuck);
         }
-        let mentioned = Self::literal_slots(cr, lit);
+        let mentioned = self.literal_slots(cr, lit);
         let mut still = Vec::with_capacity(stuck.len());
         for s in stuck {
             if mentioned.iter().any(|m| s.undefined.contains(m)) {
+                // The literal is ⊥ on this instance, and so is every slot it
+                // alone would have bound: a later literal that reads one is
+                // skipped as this one is. Left out of `undefined`, such a
+                // slot was read unbound by the next test of it, and the run
+                // ended on an internal error naming the reading rule in
+                // place of the partial operation (ERRATA E-195).
+                let mut s = s;
+                for &m in &mentioned {
+                    if s.env[m].is_none() && !s.undefined.contains(&m) {
+                        s.undefined.push(m);
+                    }
+                }
                 still.push(s);
                 continue;
             }
@@ -2691,6 +2726,54 @@ impl<'p> Kernel<'p> {
         let cr = self.compiled[rule].clone();
         let env: Env = vec![None; cr.nslots];
         self.eval_expr(&cr, e, &env)
+    }
+
+    /// Every `rows[N]` holds a row, and no `prior_rows[N]` a negative count
+    /// (ERRATA E-196): `rows[N]` is the entity's last N rows, the bar's own
+    /// among them. A length of zero or less (a literal, a parameter's
+    /// default, an override) read as "every row from the first" in
+    /// `window_at` and wherever else a length is cast to a count, so
+    /// `mean_rows[0, close]` was the mean of the whole history and no one
+    /// was told. The run is refused before its first bar, in the rule's
+    /// words. A length that does not evaluate here is left to fail as its
+    /// rule does.
+    pub(crate) fn check_rows_windows(&mut self) -> Result<(), RunError> {
+        fn windows<'a>(l: &'a Literal, out: &mut Vec<(bool, &'a Expr)>) {
+            match l {
+                Literal::Window {
+                    kind: kind @ (WindowKind::Rows | WindowKind::PriorRows),
+                    dur,
+                    ..
+                } => out.push((*kind == WindowKind::PriorRows, dur)),
+                Literal::Agg { conj, .. } => conj.iter().for_each(|c| windows(c, out)),
+                Literal::Case { branches, .. } => branches.iter().flat_map(|b| b.guard.iter()).for_each(|g| windows(g, out)),
+                _ => {}
+            }
+        }
+        let prog = self.prog;
+        for (ri, rule) in prog.rules.iter().enumerate() {
+            let mut found = Vec::new();
+            rule.body.iter().for_each(|l| windows(l, &mut found));
+            for (prior, dur) in found {
+                let Ok(v) = self.static_value(ri, dur) else { continue };
+                let Some(n) = v.as_f64() else { continue };
+                let least = if prior { 0.0 } else { 1.0 };
+                if n < least {
+                    let identity = |v: &str| v.to_string();
+                    let written = crate::compiler::print::render_expr(dur, &identity);
+                    let (form, rule_of) = if prior {
+                        ("prior_rows", "the N rows before the bar's own, so N is not negative")
+                    } else {
+                        ("rows", "the entity's last N rows, the bar's own among them, so N is at least 1")
+                    };
+                    return Err(RunError::Request(format!(
+                        "`{}[{}]` in rule {} is a window of {} rows: `{}[N]` is {}",
+                        form, written, self.compiled[ri].label, n, form, rule_of
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The aggregate's arguments on one row of its group, as numbers.
@@ -3881,6 +3964,8 @@ impl<'p> Kernel<'p> {
         let mut found: Vec<i64> = Vec::new();
         let mut reached_start = true;
         let mut upper = if prior { t - 1 } else { t };
+        // The first bar the walk does not examine.
+        let unexamined = upper + 1;
         'walk: while found.len() < n {
             // The domain in chunks, latest first, so that solving can borrow the kernel.
             let chunk: Vec<i64> = self.domain(cr, env)?.range(..=upper).rev().take(64).copied().collect();
@@ -3968,8 +4053,12 @@ impl<'p> Kernel<'p> {
         if shareable {
             // Every bar before the earliest one found is either known empty
             // (the walk reached the start) or not needed by a later bar.
+            // A walk that found nothing knows only the bars it examined: a
+            // `prior_rows` walk starts before bar `t`, and with the floor
+            // set after it the group's first row, at `t`, entered no later
+            // window (ERRATA E-204).
             if reached_start && floor.is_none() {
-                self.rows_floor.insert(key.clone(), found.last().copied().unwrap_or(t + 1));
+                self.rows_floor.insert(key.clone(), found.last().copied().unwrap_or(unexamined));
             }
             match found.last() {
                 Some(&oldest) => {
@@ -4146,6 +4235,35 @@ impl<'p> Kernel<'p> {
 /// commutative, so this changes nothing but the cost: the window enumerates
 /// the bars and the atom becomes a lookup instead of a scan.
 /// Every variable a literal mentions.
+/// The variables of a rule's own scope: the head's and each body literal's,
+/// less what lives inside an aggregation's conjunction or a case form's
+/// guards. Of an aggregation only the result and the group count; of a
+/// case form only the result.
+pub(crate) fn surface_vars(rule: &Rule) -> Vec<String> {
+    fn term(t: &Term, out: &mut Vec<String>) {
+        match t {
+            Term::Var(v, _) => out.push(v.clone()),
+            Term::Ctor(_, subs, _) => subs.iter().for_each(|s| term(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    rule.head.terms.iter().for_each(|t| term(t, &mut out));
+    for l in &rule.body {
+        match l {
+            Literal::Agg { var, within, .. } => {
+                out.push(var.clone());
+                if let Some(w) = within {
+                    out.extend(w.iter().cloned());
+                }
+            }
+            Literal::Case { var, .. } => out.push(var.clone()),
+            _ => literal_vars(l, &mut out),
+        }
+    }
+    out
+}
+
 /// The variables a rule mentions outside one of its body literals: in the
 /// head or in another literal. Another aggregation's conjunction is its own
 /// scope, so of it only the result and the group count.

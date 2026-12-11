@@ -415,6 +415,39 @@ fn a_seal_record_of_an_instrument_that_arrived_later_survives_a_restart() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ERRATA E-208: rows delivered a second time are no change and take no
+/// sequence number. They took one each: the version's high mark ran past
+/// the log, and the first rows a later process appended, numbered from the
+/// log's end, fell under the mark and were never replayed. A staging job
+/// run twice cost the next span as many rows as it had repeated.
+#[test]
+fn rows_delivered_twice_cost_the_next_append_nothing() {
+    let start = 18_000i64;
+    let dir = persistent("e208");
+    let base = daily(3, start, 0, 40);
+    let again = daily(3, start, 30, 10);
+    let more = daily(3, start, 40, 20);
+    // The history, then its last ten days once more, a process each.
+    for rows in [&base, &again] {
+        let mut a = Store::open(&dir).unwrap();
+        a.ingest(REL, &[close_rows(rows)], "test", hot()).unwrap();
+    }
+    // The next span, by a third process.
+    let va = {
+        let mut a = Store::open(&dir).unwrap();
+        a.ingest(REL, &[close_rows(&more)], "test", hot()).unwrap()
+    };
+    let mut b = Store::temporary("e208-twin").unwrap();
+    b.ingest(REL, &[close_rows(&base)], "test", BTreeMap::new()).unwrap();
+    let vb = b.ingest(REL, &[close_rows(&more)], "test", BTreeMap::new()).unwrap();
+    let a = Store::open(&dir).unwrap();
+    let all = |s: &Store, v: &str| s.read(v, &RowFilter::default()).unwrap();
+    assert_eq!(all(&a, &va).iter().map(|x| x.num_rows()).sum::<usize>(), 60, "every row of the next span");
+    assert_same("after rows delivered twice and a restart", &text(&all(&a, &va)), &text(&all(&b, &vb)));
+    drop(a);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// ERRATA E-137, the store it left: a journal cut at a restart leaves
 /// tails of several blocks, and an instrument that receives no more rows
 /// is never sealed by an append. A consolidation seals every tail that is

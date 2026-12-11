@@ -1,0 +1,16 @@
+# proposition: E-207 (a `day` order works for the session of the first bar it could fill at)
+# mutation: the order's day is the UTC date again, whatever the instrument's sessions
+# test: cargo test -p abt-tests --test session_level a_day_order_lives_for_its_session_not_for_the_utc_date
+# Applied by scripts/mutate.sh; the test must fail under it (the evening stop expires at midnight, the late one fills in the next session).
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -5423,7 +5423,7 @@
+     /// (E-207): a Globex session runs through UTC midnight.
+     pub fn trading_day(&self, sym: Sym, t: i64) -> i64 {
+         match self.sessions.get(&sym) {
+-            Some(v) if !v.is_empty() => v.get(v.partition_point(|(_, l)| *l < t)).map_or(i64::MAX, |(_, l)| *l),
++            Some(v) if v.is_empty() => v.get(v.partition_point(|(_, l)| *l < t)).map_or(i64::MAX, |(_, l)| *l),
+             _ => time::day_key(t),
+         }
+     }

@@ -76,8 +76,8 @@ struct Working {
     rule: usize,
     /// The decision bar.
     t: i64,
-    /// The calendar day of the first bar the order could execute at (what
-    /// `day` measures).
+    /// The trading day of the first bar the order could execute at (what
+    /// `day` measures): the instrument's session, `Kernel::trading_day`.
     first_day: Option<i64>,
     /// Bars the order has worked.
     bars: u32,
@@ -454,7 +454,7 @@ impl SimExecutor {
             let Some(mut w) = self.working.remove(&sym) else { continue };
             if w.d.ctor == Ctor::Combo {
                 // A working combo is a net limit under its time in force.
-                let day = time::day_key(tn);
+                let day = k.trading_day(sym, tn);
                 let first = *w.first_day.get_or_insert(day);
                 let expired = match w.d.order.tif {
                     Tif::Day => day != first,
@@ -621,6 +621,14 @@ impl SimExecutor {
                 }
                 (Ctor::Combo | Ctor::Exercise, _) => continue,
             };
+            // A delta of less than one lot, with whole lots: the order is of
+            // no share. It was recorded as a target already held, so a
+            // strategy that traded half a share at every bar showed its
+            // decisions, no fill and no word of why (ERRATA E-200).
+            if d.ctor == Ctor::Trade && qty == 0.0 && d.amount != 0.0 {
+                self.record(result, dropped(format!("{} of {} rounds to no whole share (`lot whole`)", d.amount, name)));
+                continue;
+            }
             if qty == 0.0 {
                 // A target that is held: nothing to do, and an open one is reached.
                 self.open_targets.remove(&sym);
@@ -932,7 +940,7 @@ impl SimExecutor {
     fn trigger(&self, k: &mut Kernel, w: &mut Working, tn: i64) -> Trigger {
         let sym = w.d.equity;
         let name = k.symbols.name(sym).to_string();
-        let day = time::day_key(tn);
+        let day = k.trading_day(sym, tn);
         let first = *w.first_day.get_or_insert(day);
         match w.d.order.kind {
             OrderKind::Market => match k.bar_price(sym, tn) {
@@ -1569,6 +1577,32 @@ impl Kernel<'_> {
                     decision: result.describe_decision(d),
                     message: "the amount is not a finite number".into(),
                 });
+            }
+            // A combo's amount is not its legs': a leg of a quantity that
+            // is no number filled, and the cash, the position and every
+            // figure after it were no number in a run that ended ok (ERRATA
+            // E-205).
+            if d.legs.iter().any(|(_, q)| !q.is_finite()) {
+                return Err(RunError::BadDecision {
+                    t,
+                    rule: self.prog.rule_label(*rule),
+                    decision: result.describe_decision(d),
+                    message: "a leg's quantity is not a finite number".into(),
+                });
+            }
+            // A limit or a stop at a price that is no number is judged
+            // against no bar: the order rested until it expired, nothing
+            // filled, and the run said nothing (ERRATA E-198). Refused as an
+            // amount that is no number is.
+            if let OrderKind::Limit(p) | OrderKind::Stop(p) = d.order.kind {
+                if !p.is_finite() {
+                    return Err(RunError::BadDecision {
+                        t,
+                        rule: self.prog.rule_label(*rule),
+                        decision: result.describe_decision(d),
+                        message: "the order's price is not a finite number".into(),
+                    });
+                }
             }
             by_equity.entry(d.equity).or_default().push(((**d).clone(), *rule));
         }

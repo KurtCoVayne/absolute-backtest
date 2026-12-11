@@ -1,0 +1,16 @@
+# proposition: E-205 (a capital of zero or less is refused)
+# mutation: a capital below zero checks
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_capital_or_a_cap_below_zero_is_refused_by_the_checker
+# Applied by scripts/mutate.sh; the test must fail under it (the capital checks).
+diff --git a/crates/abt-kernel/src/check/config.rs b/crates/abt-kernel/src/check/config.rs
+--- a/crates/abt-kernel/src/check/config.rs
++++ b/crates/abt-kernel/src/check/config.rs
+@@ -588,7 +588,7 @@
+     // zero is no cap (ERRATA E-205).
+     for f in &fields {
+         let said = match &f.value {
+-            ExecValue::Capital { amount, .. } if amount.is_nan() || *amount <= 0.0 || amount.is_infinite() => {
++            ExecValue::Capital { amount, .. } if amount.is_nan() && *amount <= 0.0 => {
+                 format!("`capital` of {} is no capital: a run is sized on an amount above zero", amount)
+             }
+             ExecValue::Participation(x) if x.is_nan() || *x < 0.0 => format!("`participation` of {} is no cap: it is a share of the bar's volume, zero or more", x),

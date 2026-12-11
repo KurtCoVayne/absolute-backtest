@@ -1,0 +1,15 @@
+# proposition: E-202 (the stuck instances pass a merge-joined atom as any literal)
+# mutation: the stuck instances are left where they stood
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_merge_joined_atom_excludes_a_stuck_instance
+# Applied by scripts/mutate.sh; the test must fail under it (the block run halts on the root).
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -1513,7 +1513,6 @@
+                     // where they were, they kept an instance the atom
+                     // excludes, and the slots it binds were read unbound
+                     // (ERRATA E-202).
+-                    stuck = self.advance_stuck(cr, lit, stuck)?;
+                     self.count_literal(record, li, entering, next.len(), stuck.is_empty());
+                     live = next;
+                     if live.is_empty() && stuck.is_empty() {

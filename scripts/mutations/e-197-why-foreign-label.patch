@@ -1,0 +1,16 @@
+# proposition: E-197 (`why` passes a body atom read at another calendar's label)
+# mutation: the atom's id is parsed as a tuple id
+# test: cargo test -p abt-tests --test flaw_hunt why_finds_a_tuple_at_a_time_written_without_seconds_and_past_another_calendars_label
+# Applied by scripts/mutate.sh; the test must fail under it (`_` is not a timestamp).
+diff --git a/crates/abt-kernel/src/state/provenance.rs b/crates/abt-kernel/src/state/provenance.rs
+--- a/crates/abt-kernel/src/state/provenance.rs
++++ b/crates/abt-kernel/src/state/provenance.rs
+@@ -315,7 +315,7 @@
+         // variable to that label, so the atom's bar is not known here. It
+         // is a leaf that says so; parsed as a tuple id it was "`_` is not a
+         // timestamp", and the whole derivation was refused (ERRATA E-197).
+-        if bid.rsplit_once('@').is_some_and(|(_, at)| at.trim() == "_") {
++        if bid.rsplit_once('@').is_some_and(|(_, at)| at.trim() == "_" && at.len() > 1) {
+             body.push(Derivation {
+                 id: bid.to_string(),
+                 relation: String::new(),

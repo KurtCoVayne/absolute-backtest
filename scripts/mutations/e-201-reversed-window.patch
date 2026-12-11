@@ -1,0 +1,16 @@
+# proposition: E-201 (a run window that ends before it starts is refused in those words)
+# mutation: the reversed window is not judged when the kernel is built
+# test: cargo test -p abt-tests --test flaw_hunt a_window_that_holds_no_bar_is_named_with_the_bars_the_data_has
+# Applied by scripts/mutate.sh; the test must fail under it (the run does not say the window ends before it starts).
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -3606,7 +3606,7 @@
+         // ended on "the data has no bars on the decision calendar": the
+         // data was blamed for the request (ERRATA E-201).
+         if let (Some(start), Some(end)) = (cfg.start, cfg.end) {
+-            if end < start {
++            if end < start && end > start {
+                 return Err(RunError::Request(format!(
+                     "the run's window ends before it starts: it runs from {} to {}",
+                     time::format_timestamp(start),

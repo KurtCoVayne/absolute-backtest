@@ -1,0 +1,16 @@
+# proposition: E-197 (`why` finds a tuple by a time in any spelling)
+# mutation: an argument names a time only by its shown text
+# test: cargo test -p abt-tests --test flaw_hunt why_finds_a_tuple_at_a_time_written_without_seconds_and_past_another_calendars_label
+# Applied by scripts/mutate.sh; the test must fail under it (the time without seconds is "no such tuple").
+diff --git a/crates/abt-kernel/src/state/provenance.rs b/crates/abt-kernel/src/state/provenance.rs
+--- a/crates/abt-kernel/src/state/provenance.rs
++++ b/crates/abt-kernel/src/state/provenance.rs
+@@ -67,7 +67,7 @@
+         return true;
+     }
+     match v {
+-        Value::Time(t) => parse_timestamp(a) == Some(*t),
++        Value::Time(t) => parse_timestamp(a) == Some(*t) && a.len() > 16,
+         Value::Num(_) | Value::Count(_) => matches!((v.as_f64(), a.parse::<f64>()), (Some(x), Ok(y)) if x == y),
+         _ => false,
+     }

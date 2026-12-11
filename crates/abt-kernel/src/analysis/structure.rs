@@ -392,6 +392,35 @@ fn window_values(prog: &Program, rule: &Rule, e: &Expr, demand: &BTreeMap<String
     }
 }
 
+/// Whether the conjunction of an aggregation holds one row a bar at most:
+/// each relation it reads has its identity fixed from outside (a constant,
+/// a variable the rest of the rule mentions, the window's own, or one a
+/// builtin derives). A name left free ranges over the universe, and the
+/// window then holds as many rows a bar as there are names.
+fn one_row_a_bar(prog: &Program, rule: &Rule, lit: &Literal, conj: &[Literal]) -> bool {
+    let mut fixed = crate::kernel::eval::outer_vars(rule, lit);
+    for l in conj {
+        match l {
+            Literal::Window { var: Term::Var(v, _), .. } => fixed.push(v.clone()),
+            Literal::Builtin(Builtin::Prev { t1: Term::Var(v, _), .. }, _)
+            | Literal::Builtin(Builtin::Lag { t1: Term::Var(v, _), .. }, _)
+            | Literal::Builtin(Builtin::SessionOf { s: Term::Var(v, _), .. }, _) => fixed.push(v.clone()),
+            _ => {}
+        }
+    }
+    conj.iter().all(|l| match l {
+        Literal::Atom(a) | Literal::AsOf { atom: a, .. } => prog.relations.get(&a.name).is_some_and(|sig| {
+            sig.identity_positions().into_iter().all(|p| match a.terms.get(p) {
+                Some(Term::Var(v, _)) => fixed.contains(v),
+                Some(Term::Lit(..) | Term::Param(..)) => true,
+                Some(Term::Wild(_) | Term::Ctor(..)) | None => false,
+            })
+        }),
+        Literal::Neg(_) | Literal::Cmp { .. } | Literal::Assign { .. } | Literal::Window { .. } | Literal::Builtin(..) => true,
+        _ => false,
+    })
+}
+
 /// Window lengths (3.5): per aggregation literal with a window, the most
 /// bars it can hold (the largest over the demanded lengths) and its
 /// minimum (the smallest over the demanded minimums, so that A006 never
@@ -399,9 +428,15 @@ fn window_values(prog: &Program, rule: &Rule, e: &Expr, demand: &BTreeMap<String
 pub fn window_lengths(prog: &Program, stats: Option<&Statistics>, demand: &BTreeMap<String, DemandSet>) -> Vec<WindowFacts> {
     let mut out = Vec::new();
     for (ri, rule) in prog.rules.iter().enumerate() {
-        let res = match &prog.infos[ri].cal {
-            Cal::Base => prog.base,
-            _ => Resolution::D1,
+        // The bars a day of the rule's calendar. A period of `n` minutes
+        // has 1440/n of them: taken as a day's one bar, a `window[1d]` of
+        // 15-minute bars was bounded at 2 rows where it holds 8, and a
+        // count the window does reach was judged out of reach (ERRATA
+        // E-203).
+        let per_day = match &prog.infos[ri].cal {
+            Cal::Base => bars_per_day(prog.base),
+            Cal::Minutes(n) => (1440.0 / f64::from((*n).max(1))).min(bars_per_day(prog.base)).max(1.0),
+            _ => 1.0,
         };
         for (li, lit) in rule.body.iter().enumerate() {
             let Literal::Agg { conj, .. } = lit else { continue };
@@ -449,11 +484,14 @@ pub fn window_lengths(prog: &Program, stats: Option<&Statistics>, demand: &BTree
                         longest.map(|d| format!("{} of {}", name, d)).unwrap_or_else(|| name.to_string()),
                         longest.map(|d| {
                             let days = d.max_days() as f64 + if *kind == WindowKind::Window { 1.0 } else { 0.0 };
-                            days * bars_per_day(res)
+                            days * per_day
                         }),
                     )
                 }
             };
+            // The bound counts bars: it bounds the rows only when a bar
+            // holds one row at most (ERRATA E-203).
+            let w_max = if one_row_a_bar(prog, rule, lit, conj) { w_max } else { None };
             out.push(WindowFacts {
                 rule: ri,
                 literal: li,

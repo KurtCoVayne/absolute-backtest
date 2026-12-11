@@ -1,0 +1,16 @@
+# proposition: E-198 (an order at a price that is not finite halts the run)
+# mutation: no price is judged
+# test: cargo test -p abt-tests --test flaw_hunt an_order_at_a_price_that_is_no_number_halts_the_run
+# Applied by scripts/mutate.sh; the test must fail under it (the run ends with its orders unfilled).
+diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
+--- a/crates/abt-kernel/src/sim/mod.rs
++++ b/crates/abt-kernel/src/sim/mod.rs
+@@ -1583,7 +1583,7 @@
+             // filled, and the run said nothing (ERRATA E-198). Refused as an
+             // amount that is no number is.
+             if let OrderKind::Limit(p) | OrderKind::Stop(p) = d.order.kind {
+-                if !p.is_finite() {
++                if p.is_nan() && p.is_infinite() {
+                     return Err(RunError::BadDecision {
+                         t,
+                         rule: self.prog.rule_label(*rule),

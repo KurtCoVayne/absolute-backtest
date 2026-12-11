@@ -1,0 +1,15 @@
+# proposition: E-208 (a row the store holds already takes no sequence number)
+# mutation: a duplicate row takes a number, as it did
+# test: cargo test -p abt-data --test appends rows_delivered_twice_cost_the_next_append_nothing
+# Applied by scripts/mutate.sh; the test must fail under it (the next process's first rows fall under the high mark and are not replayed).
+diff --git a/crates/abt-data/src/staging/classify.rs b/crates/abt-data/src/staging/classify.rs
+--- a/crates/abt-data/src/staging/classify.rs
++++ b/crates/abt-data/src/staging/classify.rs
+@@ -184,6 +184,7 @@
+             // past its end hides the next process's first rows (E-208).
+             if known.iter().any(|k| k.r == x.r && k.vals == x.vals) {
+                 counts.duplicates += 1;
++                seq += 1;
+                 continue;
+             }
+             let numbered = Row { seq, ..x.clone() };

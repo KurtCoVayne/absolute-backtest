@@ -179,12 +179,15 @@ pub fn classify(prev: Option<&HotVersion>, input: &Normalised, next_seq: u64) ->
         let mut changed = fresh;
         for x in rows {
             let known = by_label.entry(x.t).or_default();
-            let numbered = Row { seq, ..x.clone() };
-            seq += 1;
+            // A row the store holds already is no change and takes no
+            // number: the log holds the accepted rows only, and a number
+            // past its end hides the next process's first rows (E-208).
             if known.iter().any(|k| k.r == x.r && k.vals == x.vals) {
                 counts.duplicates += 1;
                 continue;
             }
+            let numbered = Row { seq, ..x.clone() };
+            seq += 1;
             if fresh || last_label.is_some_and(|l| x.t > l) {
                 counts.appends += 1;
             } else if known.is_empty() {

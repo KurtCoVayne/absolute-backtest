@@ -1,0 +1,16 @@
+# proposition: E-203 (a window's bound in bars bounds its rows only when a bar holds one row)
+# mutation: the bars bound the rows of any conjunction
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_count_over_every_name_keeps_the_rule
+# Applied by scripts/mutate.sh; the test must fail under it (the optimised plan drops the rule).
+diff --git a/crates/abt-kernel/src/analysis/structure.rs b/crates/abt-kernel/src/analysis/structure.rs
+--- a/crates/abt-kernel/src/analysis/structure.rs
++++ b/crates/abt-kernel/src/analysis/structure.rs
+@@ -489,7 +489,7 @@
+             };
+             // The bound counts bars: it bounds the rows only when a bar
+             // holds one row at most (ERRATA E-203).
+-            let w_max = if one_row_a_bar(prog, rule, lit, conj) { w_max } else { None };
++            let w_max = if one_row_a_bar(prog, rule, lit, conj) || w_max.is_some() { w_max } else { None };
+             out.push(WindowFacts {
+                 rule: ri,
+                 literal: li,

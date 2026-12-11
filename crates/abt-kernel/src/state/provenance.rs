@@ -57,6 +57,22 @@ pub fn parse_id(id: &str) -> Result<(String, i64, Vec<String>), String> {
     Ok((name, bar, args))
 }
 
+/// Whether an argument, as the asker wrote it, names the value: `_`, the
+/// value's shown text, a time written shorter than it is shown
+/// (`2024-01-02T10:00` for `2024-01-02T10:00:00`), or a number equal to it
+/// (`0.10` for `0.1`). Compared as texts alone, a tuple a `?` query had just
+/// listed was "no such tuple" for a time without its seconds (ERRATA E-197).
+pub fn names(k: &Kernel, v: &Value, a: &str) -> bool {
+    if a == "_" || k.show(v) == a {
+        return true;
+    }
+    match v {
+        Value::Time(t) => parse_timestamp(a) == Some(*t),
+        Value::Num(_) | Value::Count(_) => matches!((v.as_f64(), a.parse::<f64>()), (Some(x), Ok(y)) if x == y),
+        _ => false,
+    }
+}
+
 /// Whether a relation is supplied (a primitive, the executor's or the
 /// kernel's) rather than derived by rules.
 fn supplied(prog: &Program, rel: &str) -> Option<&'static str> {
@@ -265,11 +281,11 @@ fn derive_in(k: &mut Kernel, prog: &Program, id: &str, depth: usize, memo: &mut 
         Err(RunError::NotABar { .. }) => return Ok(leaf(&id, format!("{} is not a bar of {}", format_timestamp(bar), rel))),
         Err(e) => return Err(e),
     };
-    let found = tuples.into_iter().find(|tu| tu.len() == args.len() && tu.iter().zip(&args).all(|(v, a)| a == "_" || k.show(v) == *a));
+    let found = tuples.into_iter().find(|tu| tu.len() == args.len() && tu.iter().zip(&args).all(|(v, a)| names(k, v, a)));
     let Some(tuple) = found else {
         return Ok(leaf(&id, format!("no such tuple of {} at {}", rel, format_timestamp(bar))));
     };
-    let id = if args.iter().any(|a| a == "_") {
+    let id = if tuple.iter().zip(&args).any(|(v, a)| k.show(v) != *a) {
         format!("{}({})@{}", rel, tuple.iter().map(|v| k.show(v)).collect::<Vec<_>>().join(", "), format_timestamp(bar))
     } else {
         id
@@ -294,6 +310,22 @@ fn derive_in(k: &mut Kernel, prog: &Program, id: &str, depth: usize, memo: &mut 
             continue;
         }
         let bid = b.trim_end_matches(" (asof)");
+        // A body atom read at a label of its own calendar (a listing kept
+        // by the day, read by a rule on minute bars): the solution binds no
+        // variable to that label, so the atom's bar is not known here. It
+        // is a leaf that says so; parsed as a tuple id it was "`_` is not a
+        // timestamp", and the whole derivation was refused (ERRATA E-197).
+        if bid.rsplit_once('@').is_some_and(|(_, at)| at.trim() == "_") {
+            body.push(Derivation {
+                id: bid.to_string(),
+                relation: String::new(),
+                bar,
+                rule: None,
+                body: Vec::new(),
+                note: Some("read at a label of its own calendar, which the rule binds to no variable: ask for it at that label".into()),
+            });
+            continue;
+        }
         if depth == 0 {
             body.push(Derivation {
                 id: bid.to_string(),
@@ -464,6 +496,10 @@ pub struct WhyNot {
     pub identity: String,
     pub bar: i64,
     pub rules: Vec<Failure>,
+    /// The identity's tuples at the bar, when a rule fired and none of them
+    /// is the tuple asked about: the rules are judged for the identity, and
+    /// the question named values too (ERRATA E-197). Empty otherwise.
+    pub others: Vec<String>,
 }
 
 impl WhyNot {
@@ -479,6 +515,16 @@ impl WhyNot {
             out.push_str(&format!("{}  no rule: the relation is supplied, not derived\n", pad));
         }
         for f in &self.rules {
+            if f.fired && !self.others.is_empty() {
+                out.push_str(&format!(
+                    "{}  {} fired ({} solution(s)): the identity has a tuple, but not the one asked about; it holds {}\n",
+                    pad,
+                    f.rule,
+                    f.solutions,
+                    self.others.join("; ")
+                ));
+                continue;
+            }
             if f.fired {
                 out.push_str(&format!("{}  {} fired ({} solution(s)): the tuple is present\n", pad, f.rule, f.solutions));
                 continue;
@@ -506,6 +552,13 @@ impl WhyNot {
         }
     }
     pub fn json(&self) -> serde_json::Value {
+        let mut v = self.json_of_rules();
+        if !self.others.is_empty() {
+            v["others"] = serde_json::json!(self.others);
+        }
+        v
+    }
+    fn json_of_rules(&self) -> serde_json::Value {
         serde_json::json!({
             "relation": self.relation,
             "identity": self.identity,
@@ -584,6 +637,7 @@ pub fn why_not_to_depth(k: &mut Kernel, prog: &Program, rel: &str, bar: i64, inp
             .unwrap_or_default(),
         bar,
         rules,
+        others: Vec::new(),
     })
 }
 

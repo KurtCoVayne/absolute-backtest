@@ -54,6 +54,13 @@ fn numeric_ty(t: &Ty) -> bool {
 /// The machine epsilon of a double.
 const EPS: f64 = f64::EPSILON;
 
+/// n/(n - 1) at the fewest rows a sample statistic is defined on: what the
+/// sample variance and covariance exceed the population's by, at most.
+fn sample_factor(n: Interval) -> f64 {
+    let rows = if n.lo.is_finite() { n.lo.max(2.0) } else { 2.0 };
+    rows / (rows - 1.0)
+}
+
 fn identity(v: &str) -> String {
     v.to_string()
 }
@@ -348,11 +355,11 @@ impl<'a> Interp<'a> {
                             let val = if k == 0 {
                                 AbsVal::non_numeric(&Ty::Entity)
                             } else if crate::kernel::value::Ctor::parse(c).is_some_and(|k| !k.is_target()) {
-                                AbsVal {
-                                    sign: Sign::Pos,
-                                    ..AbsVal::top(Some(&Ty::Quantity(Dim::shares())))
-                                }
-                                .reduce()
+                                // A delta is signed: a `trade` of -10 sells.
+                                // Read as positive, a rule that tests for
+                                // the sells in `decided` was dropped as
+                                // never true (ERRATA E-203).
+                                AbsVal::top(Some(&Ty::Quantity(Dim::shares())))
                             } else {
                                 AbsVal::top(ctor_fields(c).and_then(|f| f.get(1).cloned()).as_ref())
                             };
@@ -426,7 +433,12 @@ impl<'a> Interp<'a> {
                 }
             }
             "std" => {
-                let width = if xi.is_bottom() { 0.0 } else { (xi.hi - xi.lo) / 2.0 };
+                // The kernel's is the sample deviation: over values in
+                // [l, u] it reaches (u - l)/2 · sqrt(n/(n - 1)), most at the
+                // fewest rows. The population's bound, (u - l)/2, called a
+                // deviation the window does reach out of reach (ERRATA
+                // E-203).
+                let width = if xi.is_bottom() { 0.0 } else { (xi.hi - xi.lo) / 2.0 * sample_factor(n).sqrt() };
                 let i = span_err(Interval::new(0.0, width.max(0.0)), n);
                 let ty = match ty_of(&x.ty) {
                     Some(Ty::Count) => Some(scalar.clone()),
@@ -441,7 +453,11 @@ impl<'a> Interp<'a> {
             }
             "cov" => {
                 let wy = y.as_ref().map(|v| v.interval).unwrap_or(Interval::TOP);
-                let c = if xi.is_bottom() || wy.is_bottom() { 0.0 } else { (xi.hi - xi.lo) * (wy.hi - wy.lo) / 4.0 };
+                let c = if xi.is_bottom() || wy.is_bottom() {
+                    0.0
+                } else {
+                    (xi.hi - xi.lo) * (wy.hi - wy.lo) / 4.0 * sample_factor(n)
+                };
                 let ty = match (ty_of(&x.ty), y.as_ref().and_then(|v| ty_of(&v.ty))) {
                     (Some(a), Some(b)) => crate::check::types::bin_type(BinOp::Mul, &a, &b).ok(),
                     _ => None,
@@ -578,14 +594,22 @@ impl<'a> Interp<'a> {
                                 ps.into_iter().filter(|p| self.prog.param(unit, p).map(|p| p.range.is_some()).unwrap_or(false)).collect()
                             };
                             let text = lit.describe();
-                            c.never.push(NeverTrue {
-                                rule: ri,
-                                literal: li.unwrap_or(usize::MAX),
-                                evidence: evidence.clone(),
-                                gap,
-                                within_margin: within,
-                                bundle_relative: self.stats.is_some(),
-                            });
+                            // A comparison in a case form's guard or in an
+                            // aggregation's conjunction empties its branch
+                            // or its group, never the rule: the other
+                            // branches still give a value, and a count of
+                            // no row is 0. Recorded against the rule, it
+                            // had R2 drop a rule that fires (ERRATA E-203).
+                            if let Some(li) = li {
+                                c.never.push(NeverTrue {
+                                    rule: ri,
+                                    literal: li,
+                                    evidence: evidence.clone(),
+                                    gap,
+                                    within_margin: within,
+                                    bundle_relative: self.stats.is_some(),
+                                });
+                            }
                             if let Some(p) = ranged.first() {
                                 let pr = self.prog.param(unit, p).unwrap();
                                 let (lo, hi) = pr.range.as_ref().map(|(l, h)| (l.to_string(), h.to_string())).unwrap_or_default();
@@ -602,13 +626,17 @@ impl<'a> Interp<'a> {
                                     code: "A004".into(),
                                     rule: Some(c.label.clone()),
                                     span: span.to_string(),
-                                    message: format!(
-                                        "`{}` can never hold: {}; rule {} never fires{}",
-                                        text,
-                                        evidence,
-                                        c.label,
-                                        if within { " (within the rounding margin: kept)" } else { "" }
-                                    ),
+                                    message: if li.is_some() {
+                                        format!(
+                                            "`{}` can never hold: {}; rule {} never fires{}",
+                                            text,
+                                            evidence,
+                                            c.label,
+                                            if within { " (within the rounding margin: kept)" } else { "" }
+                                        )
+                                    } else {
+                                        format!("`{}` can never hold: {}; the branch or the group it guards in rule {} is always empty", text, evidence, c.label)
+                                    },
                                     bundle_relative: self.stats.is_some(),
                                     note: within,
                                 });
