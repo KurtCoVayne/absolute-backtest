@@ -1,0 +1,16 @@
+# proposition: E-203 (a comparison that never holds in a case guard or a group is no verdict on the rule)
+# mutation: the nested comparison is recorded against the rule
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_guard_that_never_holds_in_a_case_or_a_group_keeps_the_rule
+# Applied by scripts/mutate.sh; the test must fail under it (the optimised plan drops the rule).
+diff --git a/crates/abt-kernel/src/analysis/ai.rs b/crates/abt-kernel/src/analysis/ai.rs
+--- a/crates/abt-kernel/src/analysis/ai.rs
++++ b/crates/abt-kernel/src/analysis/ai.rs
+@@ -596,7 +596,7 @@
+                             // branches still give a value, and a count of
+                             // no row is 0. Recorded against the rule, it
+                             // had R2 drop a rule that fires (ERRATA E-203).
+-                            if let Some(li) = li {
++                            if let Some(li) = li.or(Some(usize::MAX)) {
+                                 c.never.push(NeverTrue {
+                                     rule: ri,
+                                     literal: li,

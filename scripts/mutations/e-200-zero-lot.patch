@@ -1,0 +1,16 @@
+# proposition: E-200 (a `trade` that rounds to no lot is a dropped order with its reason)
+# mutation: the order is recorded as a target already held
+# test: cargo test -p abt-tests --test flaw_hunt a_trade_of_less_than_a_lot_is_dropped_with_its_reason
+# Applied by scripts/mutate.sh; the test must fail under it (no dropped order names the rounding).
+diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
+--- a/crates/abt-kernel/src/sim/mod.rs
++++ b/crates/abt-kernel/src/sim/mod.rs
+@@ -625,7 +625,7 @@
+             // no share. It was recorded as a target already held, so a
+             // strategy that traded half a share at every bar showed its
+             // decisions, no fill and no word of why (ERRATA E-200).
+-            if d.ctor == Ctor::Trade && qty == 0.0 && d.amount != 0.0 {
++            if d.ctor == Ctor::Trade && qty == 0.0 && d.amount != 0.0 && d.amount.is_nan() {
+                 self.record(result, dropped(format!("{} of {} rounds to no whole share (`lot whole`)", d.amount, name)));
+                 continue;
+             }

@@ -1,0 +1,20 @@
+# proposition: E-203 (a `trade` read from `decided` is a signed delta)
+# mutation: the delta is taken as positive
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_rule_that_reads_the_sells_keeps_firing
+# Applied by scripts/mutate.sh; the test must fail under it (the optimised plan drops the rule that reads the sells).
+diff --git a/crates/abt-kernel/src/analysis/ai.rs b/crates/abt-kernel/src/analysis/ai.rs
+--- a/crates/abt-kernel/src/analysis/ai.rs
++++ b/crates/abt-kernel/src/analysis/ai.rs
+@@ -359,7 +359,11 @@
+                                 // Read as positive, a rule that tests for
+                                 // the sells in `decided` was dropped as
+                                 // never true (ERRATA E-203).
+-                                AbsVal::top(Some(&Ty::Quantity(Dim::shares())))
++                                AbsVal {
++                                    sign: Sign::Pos,
++                                    ..AbsVal::top(Some(&Ty::Quantity(Dim::shares())))
++                                }
++                                .reduce()
+                             } else {
+                                 AbsVal::top(ctor_fields(c).and_then(|f| f.get(1).cloned()).as_ref())
+                             };

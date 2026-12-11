@@ -1,0 +1,16 @@
+# proposition: E-199 (slippage and impact are zero or more)
+# mutation: a negative cost passes the checker
+# test: cargo test -p abt-tests --test flaw_hunt a_cost_below_zero_is_refused_by_the_checker
+# Applied by scripts/mutate.sh; the test must fail under it (`slippage vol -1` checks).
+diff --git a/crates/abt-kernel/src/check/config.rs b/crates/abt-kernel/src/check/config.rs
+--- a/crates/abt-kernel/src/check/config.rs
++++ b/crates/abt-kernel/src/check/config.rs
+@@ -572,7 +572,7 @@
+             ExecValue::Impact { coef, .. } => ("impact", *coef),
+             _ => continue,
+         };
+-        if x.is_nan() || x < 0.0 || x.is_infinite() {
++        if x.is_nan() || x.is_infinite() {
+             errors.push((
+                 f.span,
+                 format!(

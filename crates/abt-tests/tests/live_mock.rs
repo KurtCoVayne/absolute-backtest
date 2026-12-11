@@ -556,6 +556,36 @@ fn a_new_decision_replaces_the_working_order_and_the_end_cancels_it() {
     accounted(&r);
 }
 
+/// E-200 at the broker. With whole lots a `trade` of half a share is an
+/// order of no share: nothing is sent, and the decision is dropped with its
+/// reason, never recorded as a target already held.
+#[test]
+fn a_trade_of_less_than_a_lot_is_dropped_before_the_broker() {
+    let src = StrategyParts {
+        name: "half_once".into(),
+        params: "    qty : Quantity<Shares> = 0.5 shares".into(),
+        rules: "    rel later(@T)\n    later(T) :- bar(T), prev(T, _).".into(),
+        decides: "    decide(T, trade(A, qty)) :- universe(A, T), not later(T).".into(),
+        execution: FRICTIONLESS.into(),
+        ..Default::default()
+    }
+    .render();
+    let prog = common::program(&src, "half_once");
+    let ds = two_names();
+    let cfg = ExecConfig::from_program(&prog);
+    let client = common::client(&prog, &ds);
+    let mock = MockBroker::with_policy(cfg.initial_cash, |_, _| vec![Report::New]);
+    let r = broker_run(&prog, &client, cfg, &mock, &deployment(""), Replay::default()).unwrap();
+    assert!(mock.sent().is_empty(), "an order of no share never reaches the broker");
+    assert!(of_kind(&r, "satisfied").is_empty(), "half a share is no target already held");
+    let dropped = of_kind(&r, "dropped");
+    assert_eq!(dropped.len(), 2, "one for each name");
+    assert!(dropped
+        .iter()
+        .all(|e| matches!(&e.kind, EventKind::Dropped { reason, .. } if reason.contains("rounds to no whole share"))));
+    accounted(&r);
+}
+
 /// A report the lifecycle does not admit (a second fill of a filled order)
 /// is ignored, and the run says so.
 #[test]

@@ -1,0 +1,16 @@
+# proposition: E-203 (a calendar of `n` minutes has 1440/n bars a day)
+# mutation: one bar a day for a calendar of minutes
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_days_window_of_intraday_bars_keeps_the_rule
+# Applied by scripts/mutate.sh; the test must fail under it (the optimised plan drops the rule).
+diff --git a/crates/abt-kernel/src/analysis/structure.rs b/crates/abt-kernel/src/analysis/structure.rs
+--- a/crates/abt-kernel/src/analysis/structure.rs
++++ b/crates/abt-kernel/src/analysis/structure.rs
+@@ -433,7 +433,7 @@
+         // E-203).
+         let per_day = match &prog.infos[ri].cal {
+             Cal::Base => bars_per_day(prog.base),
+-            Cal::Minutes(n) => (1440.0 / f64::from((*n).max(1))).min(bars_per_day(prog.base)).max(1.0),
++            Cal::Minutes(n) => 1.0 + 0.0 * f64::from(*n),
+             _ => 1.0,
+         };
+         for (li, lit) in rule.body.iter().enumerate() {

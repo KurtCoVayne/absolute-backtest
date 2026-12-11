@@ -3905,6 +3905,313 @@ batch driver agree on every corpus program. Each bless since:
   the workers compares each worker's calendars label by label
   (`sync_worker`), which is the whole cost of an extension on a long
   calendar with more than one thread.
+- **E-195 (V-5 "Kleene conjunction", K-4.1, E-154; a partial operation
+  behind a skipped literal was reported as an internal error).** An
+  instance on which a literal meets a partial operation is stuck (⊥), and
+  the literals after it still run on it, since one that fails discharges
+  it; a literal that mentions a slot the partial operation left undefined
+  cannot be judged and is skipped (`Kernel::advance_stuck`). The skipped
+  literal's own bindings were not recorded: a literal skipped because it
+  read `A` would have bound `X` and `P`, and the next test of `P * X` was
+  run with both unbound. The run ended on "internal kernel error: variable
+  `P` unbound in rule ...::decide#1", for a program the checker passes
+  (`go` by two rules, one over the square root of a return, read first by
+  the decision with the name unbound), and the message named neither the
+  square root nor its rule. A skipped literal now marks every slot it
+  mentions and the instance has not bound as undefined, so what would
+  have read them is skipped as it was, the instance stays stuck, and the
+  run halts where the decision demands it with the partial operation and
+  its rule ("partial arithmetic in rule ...::sq#1 ... sqrt of a negative
+  value"). No run that ended changes: an instance that reached such a
+  test ended the run. Under the set, tuple and block evaluators and with
+  workers (`abt-tests/tests/flaw_hunt.rs::
+  a_partial_operation_behind_a_skipped_literal_halts_in_its_own_words`;
+  `scripts/mutations/e-195-skipped-bindings.patch`).
+- **E-196 (language-v2 7.2, K-4.5 (b), WF-3; a row window of no row was
+  the whole history).** `rows[N]` is "the entity's last N rows"; nothing
+  said what N of zero is, and `window_at` read a count of zero (and a
+  negative one, which the casts clamp to zero) as "from the first row":
+  `mean_rows[0, close]` was the mean of every close so far, with no
+  diagnostic. N is at least 1 for `rows[N]` (the bar's own row is among
+  them) and at least 0 for `prior_rows[N]` (the empty window before the
+  bar stays what it was). The checker refuses a literal or a parameter's
+  default below that (`check/rule.rs`, `rows_sanity`, code T; a library
+  relation's window is judged at each instance, where the count is the
+  argument), and the kernel refuses, when it is built, a count an
+  override or a constant expression makes too small
+  (`Kernel::check_rows_windows`, a request error before the first bar,
+  naming the rule and the window). Language-v2 7.2 says so now
+  (`flaw_hunt.rs::a_row_window_of_no_row_is_refused_by_the_checker`,
+  `::a_row_window_of_no_row_is_refused_by_the_run`;
+  `scripts/mutations/e-196-rows-checker.patch`, `e-196-rows-run.patch`).
+- **E-197 (K-7.2, V-8, 03-query; `why`, `why not` and `trace` answered
+  about another tuple, or refused the one asked for).** Four readings.
+  (a) `why not R(c, ...)` judges R's rules for the identity at the bar,
+  and a rule that fired said "the tuple is present" whatever value the
+  question named: with `w("E1", 2022-01-04, 0.1)` held, `why not w("E1",
+  2022-01-04, 0.7)` said the tuple was present. When a rule fires the
+  other arguments are now compared with what the relation holds for the
+  identity (a variable names any value), and a mismatch is answered "the
+  identity has a tuple, but not the one asked about; it holds ..."
+  (`WhyNot::others`). (b) `why` found its tuple by comparing each argument
+  with the value's shown text, so a time written without seconds
+  (`2024-01-02T10:00` for `2024-01-02T10:00:00`) or a number in other
+  digits (`0.10`) was "no such tuple" for a tuple a `?` had just listed.
+  An argument names a value when it is the shown text, parses to the same
+  time, or is the same number (`provenance::names`). (c) A body atom read
+  at a label of its own calendar that the rule binds to no variable (the
+  listing, kept by the day, read by a rule on minute bars) has no bar in
+  the solution; its id was parsed as a tuple id, and `why universe(AAA,
+  2024-01-02T09:33:00)` failed with "`listed(AAA, _)@_`: `_` is not a
+  timestamp". It is a leaf of the derivation that says so. (d) `trace R
+  at T = TIME`, the form `?` takes, was "not a time" in words that listed
+  the form it was written in; `trace` takes the bar alone or `VAR = TIME`
+  (`flaw_hunt.rs::why_not_compares_the_values_it_is_asked_about`,
+  `::why_finds_a_tuple_at_a_time_written_without_seconds_and_past_another_calendars_label`,
+  `::trace_takes_its_bar_as_the_ask_form_writes_it`;
+  `scripts/mutations/e-197-why-not-values.patch`,
+  `e-197-why-time-spelling.patch`, `e-197-why-foreign-label.patch`,
+  `e-197-trace-at-var.patch`).
+- **E-198 (K-2.3, K-5.8, F-5; an order at a price that is no number was
+  accepted).** A decision whose amount is not finite halts the run
+  ("invalid decision ...: the amount is not a finite number"); nothing
+  judged an order's price. `trade(E1, 10, limit(NaN, day))`, from an
+  infinity less itself, was decided at every bar: the order is judged
+  against no bar, so it rested and expired, and the run ended with 144
+  decisions, no fill and no word. A `limit` or `stop` at a price that is
+  NaN or infinite halts the run as the amount does (`Kernel::decide_at`:
+  "the order's price is not a finite number";
+  `flaw_hunt.rs::an_order_at_a_price_that_is_no_number_halts_the_run`;
+  `scripts/mutations/e-198-order-price.patch`).
+- **E-199 (K-2.2, K-5.7, WF-14; a cost below zero was accepted).** The
+  execution block's fields are closed (WF-14) and none of the cost
+  models' numbers was bounded: `slippage vol -1 over 20 bars` checked,
+  every fill moved in the order's favour, and the run reported slippage of
+  -17,653.63 and ended that much ahead. Slippage and impact are what an
+  order loses to the market: the checker refuses a negative, NaN or
+  infinite `slippage` (fixed or vol) and `impact` coefficient (code P, in
+  `expand_execution`, so a preset's field and a `with` override are
+  judged alike). A commission below zero is a venue's rebate and stays
+  (`flaw_hunt.rs::a_cost_below_zero_is_refused_by_the_checker`;
+  `scripts/mutations/e-199-negative-cost.patch`).
+- **E-200 (K-5.1, K-5.2, K-5.3; with whole lots a trade of less than a
+  share left no trace).** Lot rounding truncates what the decision names;
+  a delta that rounds to zero took the branch of a target already held
+  and was recorded as satisfied. A strategy that traded half a share at
+  every signal showed 135 decisions, no fill, and 3 dropped orders that
+  were the data's last bars: nothing said why nothing filled. A `trade`
+  whose amount is not zero and rounds to no lot is a dropped order with
+  its reason ("0.5 of E1 rounds to no whole share (`lot whole`)"). A
+  `hold` whose target rounds to the position held is satisfied, as before
+  (`flaw_hunt.rs::a_trade_of_less_than_a_lot_is_dropped_with_its_reason`;
+  `scripts/mutations/e-200-zero-lot.patch`). The broker's executor sizes
+  an order the same way and took the same branch: there too the order is
+  dropped with that reason and nothing is sent
+  (`live_mock.rs::a_trade_of_less_than_a_lot_is_dropped_before_the_broker`;
+  `scripts/mutations/e-200-zero-lot-broker.patch`).
+- **E-201 (K-4.2, 03-query; a run window that holds no bar blamed the
+  data).** A run that decided at no bar ended on "the data has no bars on
+  the decision calendar", whatever the reason: `--start 2023-06-01 --end
+  2022-06-01`, or a window before or after everything the data holds. A
+  window that ends before it starts is refused when the kernel is built
+  ("the run's window ends before it starts: it runs from ... to ..."),
+  and a window that holds none of the decision calendar's labels is
+  refused in its own words with the bars the data has ("the run's window,
+  from 2031-01-01 to the last bar, holds no bar of the decision calendar:
+  the data's bars run from 2022-01-03 to 2023-12-01";
+  `Kernel::no_bars`). A run with no window, and one whose window the
+  calendar does meet, keep the old error: the data then has none
+  (`flaw_hunt.rs::a_window_that_holds_no_bar_is_named_with_the_bars_the_data_has`;
+  `scripts/mutations/e-201-reversed-window.patch`,
+  `e-201-empty-window.patch`).
+  *Found by the same hunt and left open* (E-195 to E-201 are the flaws a
+  fan-out of agents found on the synthetic markets, Dec 10, 2026; these
+  two are not fixed). (i) With workers the coverage table's counts and
+  the "empty relations" list differ from one thread's: `warm_strata`
+  derives the open-loop relations ahead of each decision, those
+  derivations are counted as calls, and `note_demanded` narrows nothing,
+  since it reads the memo the warm-up has just filled; a relation no
+  decision asked for (`out`, behind an empty `held`) is then "EMPTY:
+  demanded, never derived" on four threads and "never demanded" on one.
+  Decisions, fills and metrics are the same bits. Counting demand alone
+  needs the demand of a memoised derivation's inputs recorded, which the
+  memo does not keep. (ii) `--param 'q=1e200 contracts'` on a future runs
+  to an infinite equity under `futures_house` (no leverage bound, no ruin
+  at an infinite mark): by the configuration, not refused.
+- **E-202 (language-v2 Definition 5.2, E-195; a stuck instance a later
+  literal excludes halted the run).** E-202 to E-206 are flaws of the
+  second hunt on the synthetic markets (Dec 10 to 11, 2026: eighteen
+  hunters, each followed by a verifier). Two here. (i) *A regression of
+  E-195.* The slots a literal "mentions" were every name in it, an
+  aggregation's window variable and the variables of its conjunction
+  included, and the rule keeps one slot for a name. E-195 marks the
+  unbound slots of a skipped literal undefined: after a window that was
+  skipped (it read the stuck value), its `T1` and `X` were undefined,
+  the next window over the same names was skipped in its turn, and so was
+  the test of its result that excludes the instance. A run that ended
+  before E-195 (`Y = sqrt(R), M1 = sum(X * Y) over (T1 in rows[2], ...),
+  M2 = sum(X * R) over (T1 in rows[2], ...), M2 >= 0`) halted on the
+  root. A literal's slots are the ones it shares with its rule: of an
+  aggregation its result, its group and what its conjunction reads from
+  outside; of a case form its result and what its guards read from
+  outside (`Kernel::literal_slots`, `eval::surface_vars`). (ii) *On every
+  build.* Over a block of 32 rows or more an atom is joined in one merge
+  pass, and the stuck instances were not passed through it: one the atom
+  does not hold for stayed stuck, and the default run halted (or read
+  the slots the atom binds unbound: E-195's "internal kernel error", by
+  another path) where the run a row at a time excluded it. They pass the
+  atom as they pass any literal
+  (`flaw_hunt_2.rs::a_window_after_a_skipped_one_still_excludes_the_instance`,
+  `a_merge_joined_atom_excludes_a_stuck_instance`;
+  `scripts/mutations/e-202-window-locals.patch`,
+  `e-202-merge-stuck.patch`).
+- **E-203 (compiler design 3.5, 3.7, 4.2 R2; the optimised plan dropped
+  rules that fire).** R2 drops a rule with a literal the analysis judges
+  never true. Five ways the judgement was wrong, each a run whose
+  decisions under the default plan differed from the program as written
+  (`--plan written`), with no word but a line of the rewrite log. (i) A
+  comparison inside a case form's guard or an aggregation's conjunction
+  was recorded against the rule: a feature flag (`case { levered = 1 ->
+  2 * w; else -> w }`) or a filter that holds for no row (`count(B) over
+  (..., P > big)`) removed the rule, though the `else` gives a value and
+  a count of no row is 0. A nested comparison is no verdict on the rule;
+  A004 says of it that the branch or the group is always empty. (ii)
+  `std` was bounded by the population's deviation, (u - l)/2; the kernel
+  computes the sample's, which reaches (u - l)/2 · sqrt(n/(n - 1)):
+  0.7071 over two rows of a 0/1 series, against a bound of 0.5. `std`
+  and `cov` take the factor at the fewest rows. (iii) A window's bound
+  counted bars and was used as the bound of its rows: with a name left
+  free in the conjunction (`count(X) over (T1 in rows[3], close(B, T1,
+  X))`) the window holds a row for every name. The bound stands only
+  when every relation of the conjunction has its identity fixed from
+  outside (`structure::one_row_a_bar`). (iv) A calendar window on any
+  calendar but the base was counted at one bar a day: a `window[1d]` of
+  15-minute bars was bounded at 2 rows. A calendar of `n` minutes has
+  1440/n bars a day, as W7's `window_capacity` already counts. (v) The
+  amount of a `trade` read from `decided` was taken as positive; a
+  `trade` is a signed delta, and a rule that finds the sells (`Q <= 0
+  shares - q`) was dropped
+  (`flaw_hunt_2.rs::a_guard_that_never_holds_in_a_case_or_a_group_keeps_the_rule`,
+  `a_deviation_the_sample_reaches_keeps_the_rule`,
+  `a_count_over_every_name_keeps_the_rule`,
+  `a_days_window_of_intraday_bars_keeps_the_rule`,
+  `a_rule_that_reads_the_sells_keeps_firing`;
+  `scripts/mutations/e-203-nested-never.patch`,
+  `e-203-sample-deviation.patch`, `e-203-rows-a-bar.patch`,
+  `e-203-bars-a-day.patch`, `e-203-signed-delta.patch`). *Found by the
+  same hunt in the analysis and left open:* a `Count` product that
+  overflows wraps in the kernel while the analysis reasons on the true
+  product; R2 drops a rule whose comparison operand may be undefined,
+  and with it the halt the language asks for; the group of an
+  aggregation depends on the order its literals are written in.
+- **E-204 (K-4.3, 06-performance 3.3; a `prior_rows` window lost the
+  group's first row).** A shared row window keeps a floor: the bar
+  before which its group is known to have no row. A walk that reaches
+  the start of the data and finds nothing set it one bar after `t`,
+  which is right for `rows[N]` (bar `t` was examined) and one bar too
+  far for `prior_rows[N]`, whose walk starts before `t`. The first walk
+  is normally at the name's first row, so that row entered no later
+  window: `sum(V) over (T1 in prior_rows[2], close(A, T1, V))` had no
+  value at the name's third bar, and with `min` the first N - 1 values
+  were sums over the wrong rows. It depended on when the relation was
+  first asked for, so the answer changed with the order of demand. The
+  floor is the first bar the walk did not examine
+  (`flaw_hunt_2.rs::a_prior_rows_window_keeps_the_names_first_row`;
+  `scripts/mutations/e-204-prior-rows-floor.patch`).
+- **E-205 (K-5.1, K-5.3, E-198, E-199; amounts that are no amount ran to
+  the end).** (i) `capital -1_000_000 USD fixed` checked: every positive
+  weight sized a short and the returns were those of a negative base. A
+  capital of zero or less, a participation below zero and a `leverage
+  gross <= X` with X of zero or less are refused by the checker, as
+  E-199 refuses a cost below zero. (ii) A combo's amount is not its
+  legs': a leg of a quantity that is no number (infinity less infinity)
+  filled, and the run ended ok on a cash, a position and an equity that
+  were no number. It halts on the decision ("a leg's quantity is not a
+  finite number"), as E-198 halts on a price
+  (`flaw_hunt_2.rs::a_capital_or_a_cap_below_zero_is_refused_by_the_checker`,
+  `a_combo_leg_that_is_no_number_halts_the_run`;
+  `scripts/mutations/e-205-capital.patch`, `e-205-combo-leg.patch`).
+  *Left open:* `leverage gross <= X` with X between 0 and 1 is enforced
+  as 1 (`max_gross.max(1.0)`); a combo's legs are not rounded to whole
+  lots; a `hold` whose target rounds to no lot is satisfied with no
+  reason (E-200 names the `trade` only).
+- **E-206 (WF-4, E-194, E-196; a recursion an override steps nowhere
+  overflowed the stack).** WF-4 asks that a recursion read a strictly
+  earlier bar and judges a `lag` by its duration, which for a parameter
+  is the default. `--param d=0d` made `lag(T, d, T0)` the bar itself,
+  the relation asked for itself at the same key, and the run died of a
+  stack overflow (exit 134) on every build; a `lag` of 400 years read
+  through `asof` does the same by another road. The kernel does refuse
+  an override that changes whether a `lag` duration is zero, by the
+  parameter's default; the optimised plan runs the program at the
+  override's point (E-115), where the default is the override, so the
+  refusal held under `--plan written` only. The check that a relation
+  is not asked for while it is being derived at the same key was
+  compiled into debug builds only. It now also runs in a release
+  build for the derivations already `CHAIN_DEPTH` deep, which is where
+  such a cycle is by then and a sound run seldom is: one set insertion
+  on those, none on the rest. The run is refused in WF-4's words
+  ("`lvl` depends on itself at the same bar: ...")
+  (`flaw_hunt_2.rs::a_recursion_an_override_steps_nowhere_is_refused`;
+  `scripts/mutations/e-206-self-recursion.patch`).
+- **E-207 (semantic model, orders; a `day` order's day was the UTC
+  date).** A `limit` or `stop` works "for `day` (the session of the
+  first bar they could fill at)". The simulator measured the day as the
+  UTC date of that bar. A Globex session opens at 18:00 in New York and
+  runs through UTC midnight, so on every futures root a `day` order
+  sent in the evening expired at 00:00 UTC with most of its session
+  ahead, and one sent in the last hours was still working after the
+  break, in the next session's evening. Found by the data-layer audit
+  on the real store (Dec 10): nine NQ buy stops sent half an hour into
+  their sessions (23:30 or 22:30 UTC) all expired unfilled at midnight,
+  and one sent at 20:58 on 2024-03-11, two minutes before the close,
+  filled at 22:16, in the next session. `Kernel::trading_day` is the
+  day an order's life is measured in: the label of the session holding
+  the bar, or of the next one for a bar in the break, and the UTC date
+  for an instrument with no sessions. Where each session lies inside
+  one UTC date, as an equity's does, the day is the one it was. The
+  working combo and the wait of a `moo` for its open read the same
+  key (`session_level.rs::a_day_order_lives_for_its_session_not_for_the_utc_date`;
+  `scripts/mutations/e-207-day-order-session.patch`). Left open, from
+  the same audit: the civil calendars (`days`, `weeks(n)`, `months(n)`)
+  are UTC periods on a futures base, so a weekly bar of ES ends with
+  the Sunday evening of the next trading week.
+- **E-208 (ST-8.2, ST-8.8; rows delivered twice cost the next append
+  its first rows).** A hot ingest that is no pure append classifies
+  its rows against the stored ones and numbers the new ones for the
+  log. It numbered every input row, the duplicates too, before it knew
+  them for duplicates. The version's high mark (`seq_high`) then stood
+  past the log's last row by the number of duplicates. The same
+  process went on from the mark; a later process numbers from the
+  log's end (`scan_log`), under the mark, and the replay of the tails
+  starts after the mark: the first rows it appended were logged and
+  never read again, by a query, by `stats` or by the kernel, and a
+  consolidation folded the loss in. Found by the data-layer audit (Dec
+  10) on stores of its own: a bundle ingested twice, then twenty new
+  rows by another process, of which none came back. Any staging job
+  run a second time, or a live extension that overlaps the stored
+  history, is that case. A duplicate now takes no number, so the mark
+  is the log's last row
+  (`appends.rs::rows_delivered_twice_cost_the_next_append_nothing`;
+  `scripts/mutations/e-208-duplicate-seq.patch`). Left open, from the
+  same audit: a row restated at the receipt time it was first stored
+  with is taken as a revision on a hot relation and refused on a
+  Parquet one.
+- **E-209 (D-4.5; the text query dropped a `where` beside `for KEY`).**
+  `abt-data query 'REL over T0..T1 for KEY where P > x'` builds the
+  keyed form of the request (a series, a point, the latest row), and
+  those forms carry no predicate: the `where` was parsed, typed and
+  left out, and the answer was every row of the key, with nothing said.
+  On the production futures store, `future.close over
+  2024-03-08T14:28..2024-03-08T14:32 for ES.v.0 where P > 5835` gave
+  all five bars, two of which are above 5835 (the data-layer audit, Dec
+  10). The pipeline's query tool for its models writes exactly that
+  text (`local.py`, `_r_query`), so a model's filter on one instrument
+  was ignored. A `where` beside one key is now the scan it means, the
+  key one more atom of its predicate; `latest` with a `where` is
+  refused, since it answers a key's last row whatever its values
+  (`cli.rs::tests::a_where_beside_a_key_filters_the_keys_rows`;
+  `scripts/mutations/e-209-keyed-where.patch`).
 - **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
   E-117, E-190; an observation's `where A = "TICKER"` named no
   instrument).** `Kernel::build` resolves the equity literals of the

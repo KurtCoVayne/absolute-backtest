@@ -1,0 +1,16 @@
+# proposition: E-209 (a `where` beside `for KEY` filters that key's rows)
+# mutation: the key's predicate is dropped again, as the keyed forms dropped it
+# test: cargo test -p abt-data --lib a_where_beside_a_key_filters_the_keys_rows
+# Applied by scripts/mutate.sh; the test must fail under it (every row of the key comes back).
+diff --git a/crates/abt-data/src/cli.rs b/crates/abt-data/src/cli.rs
+--- a/crates/abt-data/src/cli.rs
++++ b/crates/abt-data/src/cli.rs
+@@ -676,7 +676,7 @@
+         if latest {
+             return Err("`latest` takes no `where`: it answers the last row of a key, whatever its values".into());
+         }
+-        if let [k] = keys.as_slice() {
++        if let [k, _] = keys.as_slice() {
+             let entity = schema
+                 .columns
+                 .iter()

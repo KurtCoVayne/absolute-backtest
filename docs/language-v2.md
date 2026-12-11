@@ -832,6 +832,11 @@ no natural count. The checker warns when a calendar window's `min K` exceeds
 the bars the duration can hold on the rule's calendar, and suggests `rows`
 (usability fix 4).
 
+`rows[N]` holds the bar's own row, so N is at least 1; `prior_rows[N]`, the N
+rows before it, may be of no row. A smaller count is refused: by the checker
+when it is a literal or a parameter's default, by the run when an override
+makes it so (ERRATA E-196).
+
 ### 7.3 Functions added to F
 
 `sign`, `floor`, `ceil`, `clamp(x, lo, hi)`, and `decile(rank, n)` =

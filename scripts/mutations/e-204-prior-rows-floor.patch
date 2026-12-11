@@ -1,0 +1,16 @@
+# proposition: E-204 (a `prior_rows` walk that finds nothing sets its floor at the bar it did not examine)
+# mutation: the floor is set after the bar
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_prior_rows_window_keeps_the_names_first_row
+# Applied by scripts/mutate.sh; the test must fail under it (the third bar has no sum).
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -3965,7 +3965,7 @@
+         let mut reached_start = true;
+         let mut upper = if prior { t - 1 } else { t };
+         // The first bar the walk does not examine.
+-        let unexamined = upper + 1;
++        let unexamined = t + 1;
+         'walk: while found.len() < n {
+             // The domain in chunks, latest first, so that solving can borrow the kernel.
+             let chunk: Vec<i64> = self.domain(cr, env)?.range(..=upper).rev().take(64).copied().collect();

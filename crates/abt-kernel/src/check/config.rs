@@ -560,6 +560,43 @@ pub fn expand_execution(block: &ExecutionBlock, presets: &[(String, Vec<ExecFiel
         }),
         _ => Vec::new(),
     };
+    // Slippage and impact are what an order loses to the market: a negative
+    // one moved every fill in the order's favour, and the run reported the
+    // gain as a cost below zero (ERRATA E-199: `slippage vol -1 over 20
+    // bars` checked, and ended 17,653.63 ahead of the same run at no
+    // slippage). A commission below zero is a venue's rebate, and stays.
+    for f in &fields {
+        let (what, x) = match &f.value {
+            ExecValue::SlippageFixed(x) => ("slippage", *x),
+            ExecValue::SlippageVol { mult, .. } => ("slippage", *mult),
+            ExecValue::Impact { coef, .. } => ("impact", *coef),
+            _ => continue,
+        };
+        if x.is_nan() || x < 0.0 || x.is_infinite() {
+            errors.push((
+                f.span,
+                format!(
+                    "`{}` of {} is not a cost: it is what an order loses to the market, zero or more (`{} none` for no {})",
+                    what, x, what, what
+                ),
+            ));
+        }
+    }
+    // The same for the amounts a run is sized and capped by: a capital of
+    // zero or less sized every positive weight as a short and reported the
+    // returns of a negative base; a participation or a gross limit below
+    // zero is no cap (ERRATA E-205).
+    for f in &fields {
+        let said = match &f.value {
+            ExecValue::Capital { amount, .. } if amount.is_nan() || *amount <= 0.0 || amount.is_infinite() => {
+                format!("`capital` of {} is no capital: a run is sized on an amount above zero", amount)
+            }
+            ExecValue::Participation(x) if x.is_nan() || *x < 0.0 => format!("`participation` of {} is no cap: it is a share of the bar's volume, zero or more", x),
+            ExecValue::LeverageGross { max, .. } if max.is_nan() || *max <= 0.0 => format!("`leverage gross <= {}` is no limit: gross exposure is a multiple of equity above zero", max),
+            _ => continue,
+        };
+        errors.push((f.span, said));
+    }
     if !errors.is_empty() {
         return Err(errors);
     }

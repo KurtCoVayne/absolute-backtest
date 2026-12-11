@@ -583,6 +583,7 @@ impl<'c, 'a> Analyzer<'c, 'a> {
                     WindowKind::Rows | WindowKind::PriorRows => {
                         self.expect_expr(dur, |t| matches!(t, Ty::Count | Ty::IntLit), "a Count (the number of rows)");
                         self.expect_expr(min, |t| matches!(t, Ty::Count | Ty::IntLit), "a Count (the minimum count)");
+                        self.rows_sanity(*kind == WindowKind::PriorRows, dur, *span);
                     }
                     WindowKind::Window | WindowKind::Prior => {
                         self.expect_expr(dur, |t| *t == Ty::Duration, "a Duration");
@@ -937,6 +938,41 @@ impl<'c, 'a> Analyzer<'c, 'a> {
                 }
                 self.bind(var, ty, TimeProv::Other);
             }
+        }
+    }
+
+    /// A `rows[N]` of no row, or a `prior_rows[N]` of a negative count, as
+    /// the literal or the parameter's default gives it (ERRATA E-196): the
+    /// run refuses it (`Kernel::check_rows_windows`), which also judges a
+    /// library's window by the count its instance is given and an override.
+    fn rows_sanity(&mut self, prior: bool, dur: &Expr, span: Span) {
+        let n = match dur {
+            Expr::Lit(Lit::Int(n), _) => Some(*n),
+            Expr::Param(p, _) => match self.cx.params.get(p).map(|p| &p.value) {
+                Some(Lit::Int(n)) => Some(*n),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some(n) = n else { return };
+        if prior && n < 0 {
+            self.err(
+                Code::T,
+                span,
+                format!(
+                    "`prior_rows[{}]` is a window of {} rows: `prior_rows[N]` is the N rows before the bar's own, so N is not negative",
+                    n, n
+                ),
+            );
+        } else if !prior && n < 1 {
+            self.err(
+                Code::T,
+                span,
+                format!(
+                    "`rows[{}]` is a window of {} rows: `rows[N]` is the entity's last N rows, the bar's own among them, so N is at least 1",
+                    n, n
+                ),
+            );
         }
     }
 

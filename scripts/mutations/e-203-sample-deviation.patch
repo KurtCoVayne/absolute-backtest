@@ -1,0 +1,16 @@
+# proposition: E-203 (`std` is bounded as the sample deviation the kernel computes)
+# mutation: the population's bound
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_deviation_the_sample_reaches_keeps_the_rule
+# Applied by scripts/mutate.sh; the test must fail under it (the optimised plan drops the rule).
+diff --git a/crates/abt-kernel/src/analysis/ai.rs b/crates/abt-kernel/src/analysis/ai.rs
+--- a/crates/abt-kernel/src/analysis/ai.rs
++++ b/crates/abt-kernel/src/analysis/ai.rs
+@@ -438,7 +438,7 @@
+                 // fewest rows. The population's bound, (u - l)/2, called a
+                 // deviation the window does reach out of reach (ERRATA
+                 // E-203).
+-                let width = if xi.is_bottom() { 0.0 } else { (xi.hi - xi.lo) / 2.0 * sample_factor(n).sqrt() };
++                let width = if xi.is_bottom() { 0.0 } else { (xi.hi - xi.lo) / 2.0 };
+                 let i = span_err(Interval::new(0.0, width.max(0.0)), n);
+                 let ty = match ty_of(&x.ty) {
+                     Some(Ty::Count) => Some(scalar.clone()),

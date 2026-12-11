@@ -438,3 +438,101 @@ fn a_daily_program_decides_the_same_on_session_bars_as_on_their_minutes() {
     let closes = |r: &RunResult| r.coverage.iter().find(|c| c.name == "close").map(|c| c.tuples).unwrap_or(0);
     assert!(closes(&sessions) > 0 && closes(&sessions) * 4 < closes(&minutes), "{} against {}", closes(&sessions), closes(&minutes));
 }
+
+/// Six winter trade dates of NQ, each a session from 23:00 UTC the evening
+/// before to 21:30 UTC, six bars at fixed times: two before UTC midnight,
+/// four after. The market is flat at 4800 but for one dip to 4700 at bar
+/// `dip` of the third date; the bar after the dip stays under 4790 and the
+/// one after that trades through it.
+fn dipped(dip: usize) -> Arc<DataService> {
+    common::init();
+    let mut records = vec![def(3, "NQH4", "NQ", "2024-03-15T13:30:00")];
+    let minutes = [-60, -30, 120, 540, 870, 1290];
+    let day = t("2024-01-02");
+    for n in 0..6 {
+        for (k, m) in minutes.iter().enumerate() {
+            let (open, close) = match (n * minutes.len() + k).checked_sub(2 * minutes.len() + dip) {
+                Some(0) => (4800.0, 4700.0),
+                Some(1) => (4700.0, 4760.0),
+                Some(2) => (4780.0, 4800.0),
+                _ => (4800.0, 4800.0),
+            };
+            records.push(bar(3, day + n as i64 * DAY + m * MIN, open, close, 500));
+        }
+    }
+    let meta = Metadata {
+        version: 3,
+        dataset: "GLBX.MDP3".into(),
+        schema: Some(6),
+        start: t("2024-01-01") as u64,
+        end: Some(t("2024-01-31") as u64),
+        limit: None,
+        stype_in: Some(1),
+        stype_out: 0,
+        ts_out: false,
+        symbol_cstr_len: 71,
+        symbols: vec![],
+        partial: vec![],
+        not_found: vec![],
+        mappings: vec![],
+    };
+    let mut store = Store::temporary(&format!("day-order-{}-{}", dip, std::process::id())).unwrap();
+    let mut raw = Raw::default();
+    raw.add_dbn(&dbn::encode(&meta, &records), "fixture").unwrap();
+    let reviewed: BTreeMap<String, String> = [("reviewed".to_string(), "complete".to_string())].into_iter().collect();
+    let (fetched, _) = futures(&raw, &Options::default()).unwrap();
+    fetched.ingest(&mut store, "databento", "databento", &reviewed).unwrap();
+    DataService::new(store)
+}
+
+/// E-207. A `day` order works for the session of the first bar it could
+/// fill at (semantic model, orders), and a Globex session runs through UTC
+/// midnight. The order's day was the UTC date: a stop sent in the evening
+/// expired at midnight with most of its session ahead, and one sent before
+/// the close was still working in the next session's evening.
+#[test]
+fn a_day_order_lives_for_its_session_not_for_the_utc_date() {
+    let src = "strategy day_stop {
+  data { class future   need bars @1m from 2024-01-01   need sessions, point_value   require reviewed   prefer latest }
+  uses calendar, bars, book
+  calendars { session = sessions }
+  clock { decide on base }
+  universe { universe(A, T) :- close(A, T, _). }
+  params { low : Price<USD> = 4750 USD/contract   level : Price<USD> = 4790 USD/contract }
+  rules {
+    rel dip(A: Future, @T)
+    dip(A, T) :- universe(A, T), close(A, T, P), P < low.
+  }
+  decisions {
+    silence hold
+    orders  moc
+    decide(T, hold(A, 1 contracts, stop(level, day))) :- dip(A, T), flat(A, T).
+  }
+  execution futures_house with { orders moc }
+  report { calendar session   periods 252 per year }
+}";
+    let prog = common::program(src, "day_stop");
+    let expired = |r: &RunResult| r.dropped.iter().filter(|(_, _, why)| why.contains("expired")).count();
+    // Sent at 23:01 UTC on the 3rd, the session's first bar; the level
+    // trades at 02:00 on the 4th, in the same session.
+    let evening = run(&prog, &dipped(0));
+    assert_eq!(
+        evening.decisions.len(),
+        1,
+        "{:?}",
+        evening.decisions.iter().map(|d| evening.describe_decision(&d.decision)).collect::<Vec<_>>()
+    );
+    let at: Vec<(i64, f64)> = evening.fills.iter().map(|f| (f.t, f.price)).collect();
+    assert_eq!(at.len(), 1, "the stop fills in its session: {:?}, {} expired", at, expired(&evening));
+    assert!(at[0].0 > t("2024-01-04") && at[0].0 <= t("2024-01-04T02:01:00"), "filled at {}", at[0].0);
+    assert!((at[0].1 - 4790.0).abs() < 5.0, "at {}", at[0].1);
+    assert_eq!(expired(&evening), 0);
+    // Sent at 14:31 on the 4th; its one bar left in the session, 21:30,
+    // stays under the level, and the next session opens at 23:00 the same
+    // UTC date and trades through it.
+    let late = run(&prog, &dipped(4));
+    assert_eq!(late.decisions.len(), 1);
+    let at: Vec<(i64, f64)> = late.fills.iter().map(|f| (f.t, f.price)).collect();
+    assert!(at.is_empty(), "the stop died with its session: {:?}", at);
+    assert_eq!(expired(&late), 1);
+}

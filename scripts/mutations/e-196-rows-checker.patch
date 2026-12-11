@@ -1,0 +1,16 @@
+# proposition: E-196 (the checker refuses a `rows[N]` of no row)
+# mutation: a count of zero passes the checker
+# test: cargo test -p abt-tests --test flaw_hunt a_row_window_of_no_row_is_refused_by_the_checker
+# Applied by scripts/mutate.sh; the test must fail under it (`rows[0]` checks).
+diff --git a/crates/abt-kernel/src/check/rule.rs b/crates/abt-kernel/src/check/rule.rs
+--- a/crates/abt-kernel/src/check/rule.rs
++++ b/crates/abt-kernel/src/check/rule.rs
+@@ -964,7 +964,7 @@
+                     n, n
+                 ),
+             );
+-        } else if !prior && n < 1 {
++        } else if !prior && n < 0 {
+             self.err(
+                 Code::T,
+                 span,

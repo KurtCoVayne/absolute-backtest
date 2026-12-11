@@ -24,7 +24,7 @@ pub enum Query {
         args: Vec<String>,
         written: bool,
     },
-    /// `trace R at TIME`: every instance of R's rules attempted at the bar,
+    /// `trace R at [VAR =] TIME`: every instance of R's rules attempted at the bar,
     /// fired or excluded, with the literal that excluded it.
     Trace {
         relation: String,
@@ -257,7 +257,15 @@ pub fn parse(text: &str) -> Result<Query, String> {
             if words.get(2).map(|w| w.1) != Some("at") {
                 return Err("`trace R` takes `at TIME`".into());
             }
-            let at = time_of(rest(3), false)?;
+            // The bar alone, or `VAR = TIME` as `?` takes it (ERRATA E-197:
+            // `trace decide at T = 2024-01-02T10:00` was "not a time", in
+            // words that listed the form it was given in).
+            let tail = rest(3);
+            let time = match tail.split_once('=') {
+                Some((v, t)) if is_var(v.trim()) => t,
+                _ => tail,
+            };
+            let at = time_of(time, false)?;
             Ok(Query::Trace { relation, at })
         }
         "coverage" => match words.get(1).map(|w| w.1) {

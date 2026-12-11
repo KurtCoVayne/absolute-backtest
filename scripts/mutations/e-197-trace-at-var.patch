@@ -1,0 +1,16 @@
+# proposition: E-197 (`trace R at VAR = TIME`)
+# mutation: the whole tail is read as the time
+# test: cargo test -p abt-tests --test flaw_hunt trace_takes_its_bar_as_the_ask_form_writes_it
+# Applied by scripts/mutate.sh; the test must fail under it (`T = 2024-01-02T10:00` is not a time).
+diff --git a/crates/abt-kernel/src/query/parse.rs b/crates/abt-kernel/src/query/parse.rs
+--- a/crates/abt-kernel/src/query/parse.rs
++++ b/crates/abt-kernel/src/query/parse.rs
+@@ -262,7 +262,7 @@
+             // words that listed the form it was given in).
+             let tail = rest(3);
+             let time = match tail.split_once('=') {
+-                Some((v, t)) if is_var(v.trim()) => t,
++                Some((v, _)) if is_var(v.trim()) => tail,
+                 _ => tail,
+             };
+             let at = time_of(time, false)?;

@@ -1,0 +1,16 @@
+# proposition: E-197 (`why not` compares the values it is asked about)
+# mutation: a rule that fired is "the tuple is present" whatever the value asked about
+# test: cargo test -p abt-tests --test flaw_hunt why_not_compares_the_values_it_is_asked_about
+# Applied by scripts/mutate.sh; the test must fail under it (the weight of 0.7 is "present").
+diff --git a/crates/abt-kernel/src/query/answer.rs b/crates/abt-kernel/src/query/answer.rs
+--- a/crates/abt-kernel/src/query/answer.rs
++++ b/crates/abt-kernel/src/query/answer.rs
+@@ -493,7 +493,7 @@
+                             .enumerate()
+                             .all(|(i, (v, a))| i == ep || (i != key && variable(a)) || crate::state::provenance::names(k, v, a))
+                     });
+-                    if !mine.is_empty() && !asked {
++                    if !mine.is_empty() && !asked && mine.len() > args.len() + 64 {
+                         w.others = mine.iter().map(|tu| format!("{}({})", relation, tu.iter().map(|v| k.show(v)).collect::<Vec<_>>().join(", "))).collect();
+                     }
+                 }

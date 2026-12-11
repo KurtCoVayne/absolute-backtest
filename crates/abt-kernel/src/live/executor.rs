@@ -211,7 +211,16 @@ impl BrokerExecutor {
                     superseded(self, result, w);
                 }
             }
-            self.sim.record(result, RunEvent::new(t, Some(sym), EventKind::Satisfied { decided: t }).rule(rule).order(id));
+            // With whole lots a delta of less than a lot is an order of no
+            // share: dropped with its reason, as the simulation records it
+            // (ERRATA E-200), never a target already held.
+            let kind = if d.ctor == Ctor::Trade && d.amount != 0.0 {
+                let reason = format!("{} of {} rounds to no whole share (`lot whole`)", d.amount, k.symbols.name(sym));
+                EventKind::Dropped { decided: t, decision: d, reason }
+            } else {
+                EventKind::Satisfied { decided: t }
+            };
+            self.sim.record(result, RunEvent::new(t, Some(sym), kind).rule(rule).order(id));
             return Ok(());
         }
         if !reduces {

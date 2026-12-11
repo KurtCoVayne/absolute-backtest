@@ -1,0 +1,16 @@
+# proposition: E-202 (a literal's slots are the ones it shares with its rule, not an aggregation's own)
+# mutation: an aggregation's local variables are counted as the rule's
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_window_after_a_skipped_one_still_excludes_the_instance
+# Applied by scripts/mutate.sh; the test must fail under it (the run halts on the root).
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -1406,7 +1406,7 @@
+         literal_vars(lit, &mut names);
+         if matches!(lit, Literal::Agg { .. } | Literal::Case { .. }) {
+             let shared = surface_vars(&self.prog.rules[cr.idx]);
+-            names.retain(|v| shared.contains(v));
++            let _ = &shared;
+         }
+         let mut slots: Vec<usize> = names.iter().filter_map(|v| cr.slots.get(v).copied()).collect();
+         slots.sort_unstable();

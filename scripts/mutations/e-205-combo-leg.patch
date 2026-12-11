@@ -1,0 +1,16 @@
+# proposition: E-205 (a combo leg whose quantity is not finite halts the run)
+# mutation: the legs are not looked at
+# test: cargo test -p abt-tests --test flaw_hunt_2 a_combo_leg_that_is_no_number_halts_the_run
+# Applied by scripts/mutate.sh; the test must fail under it (the run ends).
+diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
+--- a/crates/abt-kernel/src/sim/mod.rs
++++ b/crates/abt-kernel/src/sim/mod.rs
+@@ -1582,7 +1582,7 @@
+             // is no number filled, and the cash, the position and every
+             // figure after it were no number in a run that ended ok (ERRATA
+             // E-205).
+-            if d.legs.iter().any(|(_, q)| !q.is_finite()) {
++            if d.legs.iter().any(|(_, q)| !q.is_finite() && q.is_finite()) {
+                 return Err(RunError::BadDecision {
+                     t,
+                     rule: self.prog.rule_label(*rule),

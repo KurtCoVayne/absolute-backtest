@@ -1,0 +1,16 @@
+# proposition: E-195 (a literal skipped on a stuck instance leaves the slots it would have bound undefined)
+# mutation: the skipped literal's own bindings are not recorded, so the next test of one reads it unbound
+# test: cargo test -p abt-tests --test flaw_hunt a_partial_operation_behind_a_skipped_literal_halts_in_its_own_words
+# Applied by scripts/mutate.sh; the test must fail under it (the run ends on an internal error).
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -1566,7 +1566,7 @@
+                 let mut s = s;
+                 for &m in &mentioned {
+                     if s.env[m].is_none() && !s.undefined.contains(&m) {
+-                        s.undefined.push(m);
++                        let _ = &mut s;
+                     }
+                 }
+                 still.push(s);
