@@ -4476,6 +4476,11 @@ batch driver agree on every corpus program. Each bless since:
   relation's description and resolves its `where` there (2,484,733 bars
   a run); the rows are those computed before. Falsified by
   `scripts/mutations/e-167-quiet-bar.patch`.
+  Measured on the pipeline machine with nothing else running, the build
+  before and the build with it interleaved: MW14 107.9 and 110.4
+  seconds before, 88.3 and 87.1 after (the first trading week 25.7
+  seconds before, 2.9 after); R8L 152.0 before, 147.3 after; the same
+  returns bytes in every run.
 - **E-219 (language-v2 3.1 and Definition 3.2, A-D46, E-105, E-108, E-176,
   08-levels L-6.1; the civil calendars of futures were UTC periods).**
   Found by the data audit on the futures store. `days`, `weeks(n)`,

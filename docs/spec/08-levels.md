@@ -324,6 +324,7 @@ None of these is a level: they are what the kernel does at a bar, not which rows
 | the trim's walk and the retention floor kept | 264.1 | 35.1 | 209.9 | 98.3 | 14.3 | 2.3 | 5,993 |
 | the universe's view at each session's last bar (L-9.3) | 168.6 | 34.5 | 115.9 | 16.8 | 11.2 | 2.2 | 5,127 |
 | the relations' times asked together, the prints from `close`'s answer (L-7.5) | 154.9 | 17.5 | 118.0 | 16.9 | 11.2 | 2.2 | 4,779 |
+| no observation read at a bar no clock strikes at (E-237), against the row above in the same quiet hour | 147.3 against 152.0 | 14.6 against 14.2 | 114.4 against 119.6 | 15.8 against 17.3 | 10.9 against 11.4 | 2.2 against 2.3 | 4,780 against 4,776 |
 
 From the serving engine to this build R8L takes 2.9 times less time and 1.7 times less memory, with the same returns. The memo holds 37,688 results at the end where it held 413,316. Bind's five answers are in the kernel at once, so its peak before the first barrier is 3,566 MB where it was 2,055 MB; the run's peak is later and lower than before.
 
