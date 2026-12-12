@@ -65,7 +65,7 @@ impl SimExecutor {
                     let Some(pos) = self.book.positions.get(&sym).copied() else { continue };
                     let exact = pos * factor;
                     let kept = if self.cfg.lot == Lot::Whole { exact.trunc() } else { exact };
-                    let m = k.multiplier(sym);
+                    let m = self.pv(k, sym);
                     let fraction_cash = k.price_at(sym, t).map(|p| (exact - kept) * p * m).unwrap_or(0.0);
                     let split = EventKind::Action {
                         action: Action::Split { factor },
@@ -250,7 +250,7 @@ impl SimExecutor {
                 let last = k.price_at(sym, t).unwrap_or(0.0);
                 let price = last * (1.0 - haircut);
                 let qty = -pos;
-                let m = k.multiplier(sym);
+                let m = self.pv(k, sym);
                 let commission = if self.cfg.delist_at_last_price { 0.0 } else { self.commission(k, sym, qty, price) };
                 let proceeds = if self.settled_daily(k, sym) {
                     -self.traded_cash(k, sym, qty, price) - commission

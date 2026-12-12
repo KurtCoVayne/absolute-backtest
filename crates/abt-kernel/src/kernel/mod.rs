@@ -3119,6 +3119,9 @@ pub struct Kernel<'p> {
     /// futures model reads (M-7d).
     #[allow(dead_code)]
     pub(crate) rolls: FxHashMap<Sym, Vec<bind::Roll>>,
+    /// Each futures root's point value by day `(t, r, value)`, in the order
+    /// of `t` (`multiplier_at`, ERRATA E-240).
+    pub(crate) point_values: FxHashMap<Sym, Vec<(i64, i64, f64)>>,
     /// Under `greeks data`, each contract's rows `(t, r, values)`.
     pub(crate) greeks_rows: FxHashMap<Sym, Vec<(i64, i64, [f64; 6])>>,
     /// The program's chains (D-7.2): what its `chain` relation holds.
@@ -3538,6 +3541,7 @@ impl<'p> Kernel<'p> {
                 )
             })
             .collect();
+        let point_values: FxHashMap<Sym, Vec<(i64, i64, f64)>> = dataset.point_values.iter().map(|(s, v)| (remap[*s as usize], v.clone())).collect();
         let greeks_rows: FxHashMap<Sym, Vec<(i64, i64, [f64; 6])>> = dataset.greeks.iter().map(|(s, v)| (remap[*s as usize], v.clone())).collect();
         let chain_needs: Vec<ChainNeed> = prog
             .demand
@@ -4166,6 +4170,7 @@ impl<'p> Kernel<'p> {
             contracts,
             chains,
             rolls,
+            point_values,
             greeks_rows,
             chain_needs,
             last_price: Default::default(),
@@ -5878,6 +5883,21 @@ impl<'p> Kernel<'p> {
     /// Currency per point per unit held: a future's multiplier, 1 for a share.
     pub fn multiplier(&self, sym: Sym) -> f64 {
         self.contracts.get(&sym).map(|c| c.multiplier).unwrap_or(1.0)
+    }
+
+    /// Currency per point per unit held at bar `t`, what the simulator
+    /// values a position and a fill at (ERRATA E-240): a futures root's
+    /// `point_value` in force at the bar (of its rows keyed at or before
+    /// `t`, the last received by `t`), else `multiplier`. A root whose
+    /// rows state its multiplier at every bar is valued as before.
+    pub fn multiplier_at(&self, sym: Sym, t: i64) -> f64 {
+        if let Some(v) = self.point_values.get(&sym) {
+            let end = v.partition_point(|x| x.0 <= t);
+            if let Some(x) = v[..end].iter().rev().find(|x| x.1 <= t) {
+                return x.2;
+            }
+        }
+        self.multiplier(sym)
     }
 
     /// A future: sold short without a borrow, priced back-adjusted.

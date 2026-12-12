@@ -200,6 +200,16 @@ pub struct SimExecutor {
     approx_bars: usize,
     #[serde(default)]
     margin_notes: Vec<String>,
+    /// The bar whose futures point values the book carries (ERRATA E-240):
+    /// a position is valued, and a fill booked, at its root's point value
+    /// at this bar (`pv`), moved at the first step of each bar
+    /// (`point_value_changes`). None in a run without point values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    repointed: Option<i64>,
+    /// Whether the bar's `point_value_changes` changed the book, for its
+    /// `open_actions` (within a bar: no part of a checkpoint).
+    #[serde(skip)]
+    repoint_changed: bool,
 }
 
 impl SimExecutor {
@@ -224,6 +234,8 @@ impl SimExecutor {
             margin_calls: 0,
             delisted: BTreeMap::new(),
             actions_done: None,
+            repointed: None,
+            repoint_changed: false,
             zero_haircut_involuntary: 0,
             not_shortable: 0,
             shorts_held: false,
@@ -295,7 +307,7 @@ impl SimExecutor {
         let mut net = 0.0;
         for (&sym, &q) in &self.book.positions {
             if let Some(p) = k.price_at(sym, t) {
-                let m = k.multiplier(sym);
+                let m = self.pv(k, sym);
                 equity += self.position_value(k, sym, q, p);
                 gross += q.abs() * p * m;
                 net += q * p * m;
@@ -312,7 +324,7 @@ impl SimExecutor {
     /// The basis-point commission on both sides is added on the notional
     /// (`price` per unit, times the multiplier).
     fn commission(&self, k: &Kernel, sym: Sym, qty: f64, price: f64) -> f64 {
-        let bps = self.cfg.commission_bps * qty.abs() * price.abs() * k.multiplier(sym) / 10_000.0;
+        let bps = self.cfg.commission_bps * qty.abs() * price.abs() * self.pv(k, sym) / 10_000.0;
         if let Some(c) = k.commission_per_contract(sym) {
             return c * qty.abs() + bps;
         }
@@ -428,7 +440,7 @@ impl SimExecutor {
         for (sym, q) in shorts {
             self.shorts_held = true;
             let Some(p) = k.price_at(sym, tn) else { continue };
-            let notional = q.abs() * p * k.multiplier(sym);
+            let notional = q.abs() * p * self.pv(k, sym);
             let bucket = self.cfg.borrow_bucket(k.adv(sym, bars, end));
             let fee = notional * bucket.fee_bps / 10_000.0 * dt;
             let rebate = notional * self.cfg.short_rebate * dt;
@@ -553,7 +565,7 @@ impl SimExecutor {
             if k.session_close(sym, at).is_none_or(|end| tn >= end) && k.session_last_bar(sym, at) == Some(tn) {
                 if let (Some(&pos), Some(p)) = (self.book.positions.get(&sym), k.bar_price(sym, tn)) {
                     let qty = -pos;
-                    let m = k.multiplier(sym);
+                    let m = self.pv(k, sym);
                     let commission = self.commission(k, sym, qty, p);
                     let flow = self.traded_cash(k, sym, qty, p) + commission;
                     let reference = self.fill_reference(k, sym, p);
@@ -634,7 +646,7 @@ impl SimExecutor {
         for (d, ..) in &pending {
             if let Some(p) = k.price_at(d.equity, mark) {
                 // The value of one unit held: price times the multiplier.
-                marks.insert(d.equity, p * k.multiplier(d.equity));
+                marks.insert(d.equity, p * self.pv(k, d.equity));
             }
         }
         // What a weight is a fraction of: the book's equity, or the fixed
@@ -711,7 +723,7 @@ impl SimExecutor {
                     Lot::Fractional => x,
                 }
             };
-            let m = k.multiplier(sym);
+            let m = self.pv(k, sym);
             let mut qty = match (d.ctor, bar_price) {
                 // A signed delta: its sign is the side.
                 (Ctor::Trade, _) => round(d.amount),
@@ -890,7 +902,7 @@ impl SimExecutor {
                 for (&s2, &q2) in &self.book.positions {
                     let q2 = if s2 == sym { q2 + qty } else { q2 };
                     let p2 = if s2 == sym { p } else { k.price_at(s2, mark).unwrap_or(0.0) };
-                    let m2 = k.multiplier(s2);
+                    let m2 = self.pv(k, s2);
                     gross += q2.abs() * p2 * m2;
                     net += if s2 == sym { self.value_at(k, s2, q2, p2, after_ref) } else { self.position_value(k, s2, q2, p2) };
                 }
@@ -1134,7 +1146,7 @@ impl SimExecutor {
                     Ctor::HoldQuantity => w.d.amount > pos,
                     Ctor::HoldWeight => {
                         let base = if self.cfg.compounding { self.book.cash.max(0.0) } else { self.cfg.initial_cash };
-                        w.d.amount * base > pos * o * k.multiplier(sym)
+                        w.d.amount * base > pos * o * self.pv(k, sym)
                     }
                 };
                 let limit = matches!(w.d.order.kind, OrderKind::Limit(_));
@@ -1212,11 +1224,16 @@ impl SimExecutor {
             let cash_rel = k.rel_id("cash");
             k.stores[cash_rel].insert(t, smallvec::smallvec![Value::Time(t), Value::Num(self.book.cash)]);
         }
+        // A future held across a change of its point value, when no fill
+        // step opened the bar (ERRATA E-240); the book changed by it
+        // either way is written again before the marks.
+        self.point_value_changes(k, t, result);
+        let mut changed = std::mem::take(&mut self.repoint_changed);
         self.bars.push(t);
         self.note_days();
         result.bars.push(t);
         self.sync_terms(k);
-        let mut changed = self.corporate_actions(k, t, result);
+        changed |= self.corporate_actions(k, t, result);
         changed |= self.delistings(k, t, result);
         // Options at their expiry, then the early assignments, at the bar's
         // close and before its marks (K-5.5.4).
@@ -1301,7 +1318,7 @@ impl SimExecutor {
                         if qty == 0.0 || qty.abs() > pos.abs() {
                             qty = -pos;
                         }
-                        let m = k.multiplier(sym);
+                        let m = self.pv(k, sym);
                         let commission = self.commission(k, sym, qty, p);
                         let fee = if qty < 0.0 { qty.abs() * p * m * self.cfg.fee_bps_on_sells / 10_000.0 } else { 0.0 };
                         let flow = self.traded_cash(k, sym, qty, p) + commission + fee;
@@ -1542,6 +1559,9 @@ impl Executor for SimExecutor {
     }
 
     fn fill(&mut self, k: &mut Kernel, tn: i64, result: &mut RunResult) -> Result<(), RunError> {
+        // The bar's first step: a future held across a change of its point
+        // value is valued at the new one before the bar's fills (E-240).
+        self.point_value_changes(k, tn, result);
         // The fill bar in the executor's own list of bars (what ADV and
         // realized volatility look back over), extended by the fill bar for
         // this step only: moved out and back rather than copied.

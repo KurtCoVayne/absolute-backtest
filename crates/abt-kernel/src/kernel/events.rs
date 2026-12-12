@@ -182,6 +182,12 @@ pub enum EventKind {
         adjustment: f64,
         commissions: f64,
     },
+    /// A futures root held across a change of its point value (ERRATA
+    /// E-240): `quantity` held, valued at the last step's mark `price` at
+    /// the point value `from` until this bar and at `to` from it; the
+    /// difference between the two values moves to cash (the event's cash
+    /// flow), so the NAV is unchanged by the change itself.
+    PointValue { quantity: f64, price: f64, from: f64, to: f64 },
     /// A futures contract held at its last trade (K-5.4): settled at
     /// `price`, cash-settled or closed (a physical contract is not
     /// delivered, warned), the position gone.
@@ -236,6 +242,7 @@ impl EventKind {
             EventKind::Adjustment { .. } => "adjustment",
             EventKind::Settlement { .. } => "settlement",
             EventKind::Roll { .. } => "roll",
+            EventKind::PointValue { .. } => "point_value",
             EventKind::ContractExpiry { .. } => "contract_expiry",
             EventKind::ForcedLiquidation { .. } => "forced_liquidation",
             EventKind::Reconciliation { .. } => "reconciliation",

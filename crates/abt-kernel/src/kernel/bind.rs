@@ -678,6 +678,11 @@ pub struct Bound {
     /// on, the contract its series holds and the series' additive
     /// adjustment, with the bar's receipt.
     pub rolls: BTreeMap<Sym, Vec<Roll>>,
+    /// Each futures root's point value by day (the class's `point_value`,
+    /// currency per point per contract): `(t, r, value)` in the order of
+    /// `t`, read for the simulator whether or not the program's rules read
+    /// the relation (ERRATA E-240).
+    pub point_values: BTreeMap<Sym, Vec<(i64, i64, f64)>>,
     /// Under `greeks data`, the binding's `greeks` rows by contract: `(t,
     /// r, [iv, delta, gamma, theta, vega, rho])`, admitted at a barrier by
     /// their receipt as the stream admits its rows (ERRATA E-71).
@@ -1612,6 +1617,40 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
         v.sort_by_key(|r| r.t);
         Roll::changes(v);
     }
+    // A futures root's point value by day, which the simulator values its
+    // positions at (ERRATA E-240): the binding's `point_value` rows, read
+    // here whether or not the rules read the relation (the demand asks for
+    // it where held, `demand_of`) and whatever levels the rules are served.
+    // A value that is not a positive number is no value.
+    let mut point_values: BTreeMap<Sym, Vec<(i64, i64, f64)>> = BTreeMap::new();
+    if prog.class == "future" {
+        if let Some(stored_rel) = stored_name("point_value").filter(|n| pairs.contains_key(n)) {
+            let s = &by_name[&stored_rel];
+            let e = column_of(s, Role::Entity).map(|c| c.name.clone()).unwrap_or_default();
+            let t = column_of(s, Role::EventTime).map(|c| c.name.clone()).unwrap_or_default();
+            let r = column_of(s, Role::ReceiptTime).map(|c| c.name.clone());
+            if let Some(v) = s.columns.iter().find(|c| c.role == Role::Value).map(|c| c.name.clone()) {
+                for b in rows_of(&stored_rel)? {
+                    let ts = times(col(&b, &t)?);
+                    let rs = match &r {
+                        Some(r) => times(col(&b, r)?),
+                        None => ts.clone(),
+                    };
+                    let vs = floats(&b, &v)?;
+                    for i in 0..b.num_rows() {
+                        if let (Some(sym), Some(t), Some(x)) = (entity_sym(&b, &e, i), ts[i], vs[i]) {
+                            if x.is_finite() && x > 0.0 {
+                                point_values.entry(sym).or_default().push((t, rs[i].unwrap_or(t), x));
+                            }
+                        }
+                    }
+                }
+            }
+            for v in point_values.values_mut() {
+                v.sort_by_key(|x| (x.0, x.1));
+            }
+        }
+    }
     // `greeks data` (K-5.5.6): the binding's rows, read whole.
     let mut greeks: BTreeMap<Sym, Vec<(i64, i64, [f64; 6])>> = BTreeMap::new();
     if prog.exec.greeks.as_deref() == Some("data") {
@@ -1665,6 +1704,7 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
         warnings,
         chains,
         rolls,
+        point_values,
         greeks,
         scope,
     })
@@ -2726,6 +2766,23 @@ pub fn demand_of(prog: &Program, stored_name: &dyn Fn(&str) -> Option<String>, s
                 scope: None,
                 attributes: None,
                 label: Some(format!("{} where held", rel)),
+                optional: true,
+            });
+        }
+    }
+    // A future's point value by day, which the simulator values a position
+    // at (ERRATA E-240): asked where held when the data block does not ask
+    // for it, and not in scope for the rules.
+    if prog.class == "future" && !d.point_value {
+        if let Some(rel) = stored_name("point_value") {
+            needs.push(Need {
+                relations: vec![rel],
+                calendar: None,
+                from: None,
+                to: None,
+                scope: None,
+                attributes: None,
+                label: Some("point_value where held".into()),
                 optional: true,
             });
         }

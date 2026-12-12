@@ -69,6 +69,11 @@ struct Market {
     /// (key, day, initial, maintenance)
     margin: Vec<(&'static str, usize, f64, f64)>,
     commission: f64,
+    /// (key, day, value): the `point_value` rows in place of each
+    /// instrument's own every day (E-240).
+    point_values: Vec<(&'static str, usize, f64)>,
+    /// No `point_value` relation at all: the multiplier alone.
+    no_point_value: bool,
 }
 
 static TAG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -103,15 +108,22 @@ fn serve(m: &Market) -> Arc<DataService> {
         .flat_map(|(key, _, _, closes)| closes.iter().enumerate().map(move |(i, c)| (*key, d(i), vec![*c])))
         .collect();
     let per_day = |f: &dyn Fn(&Instrument, usize) -> f64| -> Vec<Row> { m.instruments.iter().flat_map(|x| (0..x.3.len()).map(move |i| (x.0, d(i), vec![f(x, i)]))).collect() };
+    let point_values: Vec<Row> = match m.point_values.is_empty() {
+        true => per_day(&|x, _| x.2),
+        false => m.point_values.iter().map(|(k, i, v)| (*k, d(*i), vec![*v])).collect(),
+    };
     let mut relations = vec![
         ("future.open".to_string(), keyed(&bars, &["O"])),
         ("future.high".to_string(), keyed(&bars, &["H"])),
         ("future.low".to_string(), keyed(&bars, &["L"])),
         ("future.close".to_string(), keyed(&bars, &["P"])),
         ("future.volume".to_string(), keyed(&per_day(&|_, _| 1_000_000.0), &["V"])),
-        ("future.point_value".to_string(), keyed(&per_day(&|x, _| x.2), &["V"])),
+        ("future.point_value".to_string(), keyed(&point_values, &["V"])),
         ("future.commission".to_string(), keyed(&per_day(&|_, _| m.commission), &["C"])),
     ];
+    if m.no_point_value {
+        relations.retain(|(name, _)| name != "future.point_value");
+    }
     if !m.settlement.is_empty() {
         let rows: Vec<(&str, i64, Vec<f64>)> = m.settlement.iter().map(|(k, i, p)| (*k, d(*i), vec![*p])).collect();
         relations.push(("future.settlement".to_string(), keyed(&rows, &["P"])));
@@ -194,6 +206,11 @@ fn serve(m: &Market) -> Arc<DataService> {
 
 /// A daily futures program with decide rules over `execution` fields.
 fn program(decides: &str, exec: &[(&str, &str)]) -> abt_kernel::check::Program {
+    program_needing(decides, exec, "need bars @1d   need point_value, commission")
+}
+
+/// `program` with the data block's needs.
+fn program_needing(decides: &str, exec: &[(&str, &str)], needs: &str) -> abt_kernel::check::Program {
     let mut fields: Vec<(String, String)> = [
         ("price", "close"),
         ("orders", "market"),
@@ -225,7 +242,7 @@ fn program(decides: &str, exec: &[(&str, &str)]) -> abt_kernel::check::Program {
     let src = common::StrategyParts {
         name: "fut".into(),
         class: "future".into(),
-        needs: "need bars @1d   need point_value, commission".into(),
+        needs: needs.into(),
         uses: "calendar, book".into(),
         universe: "universe(A, T) :- close(A, T, _).".into(),
         params: "    qty : Quantity<Contracts> = 2 contracts".into(),
@@ -543,4 +560,148 @@ fn a_futures_margin_call_liquidates_the_largest_requirement_first() {
     assert_eq!(r.final_positions.get(&sym(&r, "ES.v.0")), Some(&3.0));
     // The book's requirement is the published margins'.
     assert!(r.exposure.iter().filter(|x| x.gross > 0.0).all(|x| x.margin_source == "published"), "{:?}", r.exposure);
+}
+
+/// ES.v.0 over d0 to d9, its point value 50 to d4 and 100 from d5 (a root
+/// quoted in another currency whose rate moved, E-214); its multiplier, as
+/// the adapter states it, is its last session's, 100.
+fn doubling() -> Market {
+    Market {
+        instruments: vec![("ES.v.0", "ES", 100.0, vec![5000.0, 5010.0, 4990.0, 5025.0, 5040.0, 5060.0, 5030.0, 5050.0, 5050.0, 5070.0])],
+        point_values: (0..10).map(|i| ("ES.v.0", i, if i < 5 { 50.0 } else { 100.0 })).collect(),
+        commission: 0.0,
+        ..Market::default()
+    }
+}
+
+/// E-240: the P&L of a future is its point value's at each bar. On
+/// `doubling`, two contracts bought at d0 and filled at d1's close (5010),
+/// held to d9:
+///
+/// ```text
+///   bar   close   point value   the bar's P&L             NAV − 100,000
+///   d1    5010        50        (the fill)                          0
+///   d2    4990        50        2 × −20 × 50  = −2,000         −2,000
+///   d3    5025        50        2 × 35 × 50   =  3,500          1,500
+///   d4    5040        50        2 × 15 × 50   =  1,500          3,000
+///   d5    5060       100        2 × 20 × 100  =  4,000          7,000
+///   d6    5030       100        2 × −30 × 100 = −6,000          1,000
+///   d7    5050       100        2 × 20 × 100  =  4,000          5,000
+///   d8    5050       100        0                               5,000
+///   d9    5070       100        2 × 20 × 100  =  4,000          9,000
+/// ```
+///
+/// At the multiplier for all history (before E-240) it was
+/// 2 × 60 × 100 = 12,000. Fully paid (`settlement none`), the position
+/// valued at 2 × 5040 × 50 at d4's mark is valued at 2 × 5040 × 100 from
+/// d5: d5's `point_value` event moves the difference, −504,000, to cash,
+/// and the change itself moves no NAV. Margined daily, the position is
+/// valued against d4's settlement (the close, 5040): the event moves
+/// 2 × (5040 − 5040) × (50 − 100) = 0, and d5's settlement
+/// 2 × 20 × 100 = 4,000. A program that does not name `point_value` in
+/// its needs is valued the same: the executor reads it where held.
+#[test]
+fn a_point_value_that_doubles_mid_history_values_each_bar_at_its_own() {
+    let svc = serve(&doubling());
+    let nav_less_capital = [0.0, 0.0, -2_000.0, 1_500.0, 3_000.0, 7_000.0, 1_000.0, 5_000.0, 5_000.0, 9_000.0];
+    for needs in ["need bars @1d   need point_value, commission", "need bars @1d   need commission"] {
+        for settlement in ["none", "daily"] {
+            let r = run(&program_needing(&buy_at_d0("ES"), &[("settlement", settlement)], needs), &svc);
+            let at = format!("{} under settlement {}", needs, settlement);
+            for (i, x) in nav_less_capital.iter().enumerate() {
+                let nav = r.equity_curve.iter().find(|e| e.0 == d(i)).unwrap_or_else(|| panic!("{}: no NAV at d{}", at, i)).1;
+                assert!(close(nav, 100_000.0 + x), "{}: NAV at d{} is {}, not {}", at, i, nav, 100_000.0 + x);
+            }
+            let pv = events(&r, "point_value");
+            assert_eq!(pv.len(), 1, "{}: {:#?}", at, r.events);
+            let EventKind::PointValue { quantity, price, from, to } = pv[0].kind else { panic!() };
+            assert_eq!((pv[0].t, quantity, price, from, to), (d(5), 2.0, 5040.0, 50.0, 100.0), "{}", at);
+            let flow = pv[0].cash_flow.unwrap();
+            if settlement == "none" {
+                assert!(close(flow, -504_000.0), "{}: {}", at, flow);
+                assert!(close(r.final_cash, 100_000.0 - 2.0 * 5010.0 * 50.0 - 504_000.0), "{}: {}", at, r.final_cash);
+            } else {
+                assert!(close(flow, 0.0), "{}: {}", at, flow);
+                let d5 = events(&r, "settlement").into_iter().find(|e| e.t == d(5)).unwrap();
+                assert!(close(d5.cash_flow.unwrap(), 4_000.0), "{}: {:?}", at, d5);
+            }
+        }
+    }
+}
+
+/// E-240: a root whose point value never changes is valued as before, to
+/// the bit. The same runs (a roll with its commissions, both settlements)
+/// on a store whose `point_value` states the multiplier every day and on
+/// one with no `point_value`, where the executor has the multiplier alone
+/// as before E-240: the same events, curve, exposure and cash.
+#[test]
+fn a_constant_point_value_values_as_the_multiplier_did_to_the_bit() {
+    let market = |no_point_value: bool| Market {
+        instruments: vec![
+            ("ES.v.0", "ES", 50.0, vec![5004.0, 5014.0, 4994.0, 5029.0, 5044.0]),
+            ("ESH4", "ESH4", 50.0, vec![5000.0, 5010.0, 4990.0]),
+            ("ESM4", "ESM4", 50.0, vec![5004.0, 5014.0, 4994.0, 5029.0, 5044.0]),
+        ],
+        continuous: vec![
+            ("ES.v.0", 0, "ESH4", 4.0),
+            ("ES.v.0", 1, "ESH4", 4.0),
+            ("ES.v.0", 2, "ESH4", 4.0),
+            ("ES.v.0", 3, "ESM4", 0.0),
+            ("ES.v.0", 4, "ESM4", 0.0),
+        ],
+        specs: vec![("ESH4", "ES", 9, 9, true), ("ESM4", "ES", 9, 9, true)],
+        commission: 2.25,
+        no_point_value,
+        ..Market::default()
+    };
+    let (stated, absent) = (serve(&market(false)), serve(&market(true)));
+    let bits = |r: &RunResult| -> Vec<String> {
+        let mut out = vec![serde_json::to_string(&r.events).unwrap()];
+        out.extend(r.equity_curve.iter().map(|(t, x)| format!("{} {:x}", t, x.to_bits())));
+        out.extend(r.exposure.iter().map(|x| format!("{:?}", x)));
+        out.push(format!("{:x} {:?} {:?}", r.final_cash.to_bits(), r.final_positions, r.costs));
+        out
+    };
+    for settlement in ["none", "daily"] {
+        let prog = program_needing(&buy_at_d0("ES"), &[("settlement", settlement)], "need bars @1d   need commission");
+        let (a, b) = (run(&prog, &stated), run(&prog, &absent));
+        assert!(events(&a, "point_value").is_empty());
+        assert_eq!(events(&a, "roll").len(), 1);
+        assert_eq!(bits(&a), bits(&b), "settlement {}", settlement);
+    }
+}
+
+/// E-240: a run resumed from a checkpoint taken at any bar, before or
+/// after the change of point value, is the unbroken run to the bit: the
+/// bar whose point values the book carries is part of the executor's
+/// state.
+#[test]
+fn a_run_resumed_across_a_change_of_point_value_is_the_unbroken_run() {
+    use abt_kernel::kernel::{replay, Checkpoint, CheckpointEvery, SimExecutor};
+    let svc = serve(&doubling());
+    let client = DataClient::connect(inproc(&svc)).unwrap();
+    let prog = program(&buy_at_d0("ES"), &[("settlement", "none")]);
+    let cfg = ExecConfig::from_program(&prog);
+    let digest = |r: &RunResult| -> Vec<String> {
+        let mut out = vec![serde_json::to_string(&r.events).unwrap()];
+        out.extend(r.equity_curve.iter().map(|(t, x)| format!("{} {:x}", t, x.to_bits())));
+        out.push(format!("{:x} {:?}", r.final_cash.to_bits(), r.final_positions));
+        out
+    };
+    let every = Replay {
+        checkpoint_every: Some(CheckpointEvery::Bars(1)),
+        ..Replay::default()
+    };
+    let mut kept: Vec<Checkpoint> = Vec::new();
+    let mut exec = SimExecutor::new(cfg.clone());
+    let (unbroken, _) = replay(&prog, None, &client, cfg.clone(), &mut exec, &every, &mut |cp| kept.push(cp)).unwrap();
+    assert_eq!(events(&unbroken, "point_value").len(), 1);
+    assert!(kept.len() >= 8, "{}", kept.len());
+    for cp in kept {
+        let last = cp.last_bar;
+        let cp: Checkpoint = serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap();
+        let mut exec = SimExecutor::new(cfg.clone());
+        let (resumed, _) = replay(&prog, None, &client, cfg.clone(), &mut exec, &Replay { from: Some(cp), ..Replay::default() }, &mut |_| {}).unwrap();
+        assert_eq!(digest(&unbroken), digest(&resumed), "resumed after {}", last);
+    }
 }

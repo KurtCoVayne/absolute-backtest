@@ -5087,7 +5087,91 @@ batch driver agree on every corpus program. Each bless since:
   by day. `abt-data/tests/databento.rs::a_root_quoted_in_another_currency_takes_its_point_value_by_day`,
   `::the_point_value_series_option_of_an_ingest_is_read_noted_and_stored`
   (through `abt-data ingest`; the malformed files refused). Falsified:
-  `scripts/mutations/e-214-one-value.patch`.
+  `scripts/mutations/e-214-one-value.patch`. The kernel's part is
+  E-240.
+- **E-240 (K-5.1, K-5.2, K-5.4, K-5.6, D-2.3, E-10, E-214; a future's
+  P&L at one point value for all history).** The simulator valued a
+  futures position, a fill's cash, its basis-point commission, the
+  sizing of a weight, the limits and the margin models' terms by
+  `Kernel::multiplier`, one number an instrument (the registry's
+  terms), and read `future.point_value` nowhere: only a program's rules
+  did. A root whose point value changes by day (the four roots quoted in
+  another currency on a store staged with a dated series, E-214: NIY from
+  5.47 a point in 2012 to 3.14 in 2025) had all its history's P&L at the
+  rate of its last session, a 1,000-point move of NIY in 2012 worth
+  3,140 instead of 5,470 (43% too small, the audit's figure). [D]
+  - **The executor reads the point values for itself.** The bind reads
+    the binding's `future.point_value` rows whole into `Bound::point_values`
+    (by root: `(t, r, value)`, a value that is not a positive number left
+    out), whatever levels the rules are served and whatever the stores'
+    retention keeps of the program's own relation. A data block that does
+    not ask for `point_value` gets an optional need of it, `point_value
+    where held`, as `settlement` and `margin` are asked where the
+    executor reads them; the relation is not put in the rules' scope (a
+    rule reading it still needs `need point_value`).
+  - **The value in force at a bar** (`Kernel::multiplier_at`): of the
+    root's rows keyed at or before the bar, the last received by it; the
+    instrument's multiplier where there is none (equities, options, a
+    contract traded itself, whose rows are its root's, a store without the
+    relation). The adapter states one row a session, keyed and received
+    at the session's UTC day (00:00): a bar takes the row of the UTC day it
+    falls in, its session's for every bar after midnight. The bars a
+    session holds before midnight (the evening open of the CME's
+    sessions) take the previous day's row: the session's own is received
+    only at midnight, and reading it before would read a row before its
+    receipt. What that changes is the rate's move over the hour or so
+    before midnight, on those bars only.
+  - **The book carries a point value** (`SimExecutor::repointed`, the bar
+    of its last step, part of the executor's checkpoint; `SimExecutor::pv`):
+    every valuation of the step is at the point value in force at that
+    bar, the NAV and the gross and net exposure, a margined future's
+    variation and settlement, a fill's cash, its basis-point commission
+    and its fee, the slippage and impact counted, a weight's sizing, the
+    pre-trade limits, the margin models' `Terms::Future` (`approx`,
+    `span`), a split's cash fraction and a delisting's proceeds. The fills
+    of a step are booked at its bar's value, those executing at an earlier
+    mark within it too (E-215).
+  - **A change of point value moves no NAV.** At the first step of a bar
+    (its fills', else `open_actions`) a root held whose value at the bar
+    differs from the book's is revalued: a `point_value` event (K-5.2;
+    `quantity`, `price` the last step's mark, `from`, `to`) moves the
+    difference between the position's value at the two to cash, `Q · P ·
+    (from − to)` fully paid, `Q · (P − reference) · (from − to)` margined
+    daily (E-10), which is zero when the reference is that mark. The P&L
+    of a bar is then `Q × price change × the point value in force at the
+    bar`. The kernel's NAV invariant (`inv.nav`) values the book at
+    `multiplier_at`.
+  - **A point value that never changes values as before, to the bit**: a
+    root whose rows state its multiplier at every bar is valued at the
+    same numbers in the same operations, and no event is added.
+
+  What changes for existing results: the P&L of a program on a root whose
+  stored point value differs at some bar from the instrument's
+  multiplier, and only there: the roots staged with a dated series
+  (E-214), and a root whose contracts' definitions state different sizes
+  (the adapter's row of a session is its held contract's size, the
+  multiplier the last held contract's). The store served when this was
+  written holds no dated series; whether a root of it has contracts of
+  different sizes was not checked (a query of `future.point_value`'s
+  distinct values by root against the registry's multiplier says). A
+  futures program whose data block does not name `point_value` binds the
+  relation now, so its binding and run id change though its results do
+  not; a program that names it (the house idiom, R8L) keeps them. Open:
+  the fills table's `multiplier` and the trades read back from the fills
+  (`RunResult::multipliers`) keep one number an instrument; the live
+  executor's own sizing and leverage estimate read the multiplier, and a
+  broker's fill reported before its bar's `open_actions` is booked at the
+  last step's value; the `contract` relation states the contract's terms'
+  point value. `abt-tests/tests/futures.rs::a_point_value_that_doubles_mid_history_values_each_bar_at_its_own`
+  (worked by hand in its comment, both settlements, with and without
+  `need point_value`),
+  `::a_constant_point_value_values_as_the_multiplier_did_to_the_bit`
+  (a store stating the multiplier every day against one with no
+  `point_value`: the same events, curve, exposure and cash, both
+  settlements, through a roll), `::a_run_resumed_across_a_change_of_point_value_is_the_unbroken_run`
+  (a checkpoint at every bar). Falsified:
+  `scripts/mutations/e-240-one-rate.patch`,
+  `scripts/mutations/e-240-checkpoint.patch`.
 - **E-217 (Q-3.1, E-95, K-5.2; a split during a held position, and a
   reversal, were no round trip).** The round trips (`trades`,
   `profit_factor`, `hit_rate`, `avg_win_loss`, `avg_trade`,

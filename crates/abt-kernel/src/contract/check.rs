@@ -819,10 +819,12 @@ impl Invariants {
                 let mut n = b.cash;
                 for (&sym, &q) in &b.positions {
                     if let Some(p) = k.price_at(sym, t) {
-                        // A future margined daily against its reference (E-10).
+                        // A future margined daily against its reference
+                        // (E-10), at the point value in force at the bar
+                        // (E-240).
                         n += match b.reference.get(&sym) {
-                            Some(r) if k.cfg.settlement_daily && k.is_future(sym) => q * (p - r) * k.multiplier(sym),
-                            _ => q * p * k.multiplier(sym),
+                            Some(r) if k.cfg.settlement_daily && k.is_future(sym) => q * (p - r) * k.multiplier_at(sym, t),
+                            _ => q * p * k.multiplier_at(sym, t),
                         };
                     }
                 }
