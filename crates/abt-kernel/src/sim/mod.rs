@@ -331,7 +331,6 @@ impl SimExecutor {
     fn fill_over(&mut self, k: &mut Kernel, tn: i64, result: &mut RunResult, bars: &[i64]) -> Result<(), RunError> {
         let Some(t) = self.pending_t.take() else { return Ok(()) };
         self.sync_terms(k);
-        let by_equity = std::mem::take(&mut self.pending);
         let position = k.rel_id("position");
         let cash_rel = k.rel_id("cash");
         let fill_rel = k.rel_id("fill");
@@ -375,13 +374,54 @@ impl SimExecutor {
             }
             result.funding.margin_interest += i;
         }
-        // Then the execution bar's corporate actions: a split multiplies the
-        // quantity held, so the borrow fee and the orders are sized against
-        // the post-split book at the bar's (post-split) prices; a dividend
-        // going ex accrues to the shares held through the bar. Interest was
-        // earned on the cash held over the interval, before a payment at
-        // the bar.
+        // A decision on an instrument supersedes its open target and what
+        // works on it; a combo's supersedes what works on any of its legs
+        // (K-5.8). An order that does not execute at the bar's close joins
+        // the working orders.
+        let firsts: Vec<(Vec<Sym>, OrderId)> = self.pending.values().filter_map(|ds| ds.first()).map(|(d, _, by)| (d.instruments(), *by)).collect();
+        for (syms, by) in firsts {
+            for sym in syms {
+                if let Some((_, rule, id, decided)) = self.open_targets.remove(&sym) {
+                    self.record(result, RunEvent::new(t, Some(sym), EventKind::Replaced { decided, by }).rule(rule).order(id));
+                }
+                if let Some(key) = self.working_on(sym) {
+                    if let Some(w) = self.working.remove(&key) {
+                        self.record(result, RunEvent::new(t, Some(key), EventKind::Replaced { decided: w.t, by }).rule(w.rule).order(w.order_id));
+                    }
+                }
+            }
+        }
+        for ds in self.pending.values_mut() {
+            for (d, r, id) in std::mem::take(ds) {
+                if d.order.is_market() {
+                    ds.push((d, r, id));
+                } else {
+                    let w = Working {
+                        d,
+                        rule: r,
+                        t,
+                        first_day: None,
+                        bars: 0,
+                        session_last: None,
+                        order_id: id,
+                    };
+                    self.working.insert(w.d.equity, w);
+                }
+            }
+        }
+        let mut bar_costs = 0.0;
+        let mut day_exits: Vec<(Sym, i64, usize, OrderId)> = Vec::new();
+        // The orders that executed before the bar's corporate actions, filled
+        // before them (ERRATA E-215).
+        self.fill_early(k, t, tn, result, bars, &mut bar_costs, &mut day_exits)?;
+        // Then the corporate actions dated up to the execution bar: a split
+        // multiplies the quantity held and adjusts the orders in flight, so
+        // the borrow fee and the orders are sized against the post-split
+        // book at the bar's (post-split) prices; a dividend going ex accrues
+        // to the shares held through its ex-date. Interest was earned on the
+        // cash held over the interval, before a payment at the bar.
         self.corporate_actions(k, tn, result);
+        let by_equity = std::mem::take(&mut self.pending);
         // A contract (a future, an option) is sold, not borrowed: no borrow
         // fee, no locate.
         let shorts: Vec<(Sym, f64)> = self.book.positions.iter().filter(|(s, q)| **q < 0.0 && !k.is_contract(**s)).map(|(s, q)| (*s, *q)).collect();
@@ -425,47 +465,17 @@ impl SimExecutor {
         }
         // Mark the book at the execution bar: its NAV.
         let equity_next = self.nav(k, tn);
-        // Orders that reduce a position fund the ones that open or add, so
-        // within a bar they fill first (symbol order within each group). A
-        // decision on an instrument supersedes its open target; the other
-        // open targets are re-issued (flagged, so they are not counted as
-        // new requests).
-        // A combo's decision supersedes what works on any of its legs (K-5.8).
-        for ds in by_equity.values() {
-            let Some((d, _, by)) = ds.first() else { continue };
-            for sym in d.instruments() {
-                if let Some((_, rule, id, decided)) = self.open_targets.remove(&sym) {
-                    self.record(result, RunEvent::new(t, Some(sym), EventKind::Replaced { decided, by: *by }).rule(rule).order(id));
-                }
-                if let Some(key) = self.working_on(sym) {
-                    if let Some(w) = self.working.remove(&key) {
-                        self.record(result, RunEvent::new(t, Some(key), EventKind::Replaced { decided: w.t, by: *by }).rule(w.rule).order(w.order_id));
-                    }
-                }
-            }
-        }
+        // The open targets other than those superseded are re-issued
+        // (flagged, so they are not counted as new requests).
         let mut pending: Vec<Pending> = Vec::new();
         // Combos fill all or none, after the bar's single orders (K-5.5.3).
         let mut combos: Vec<(Decision, usize, OrderId, i64)> = Vec::new();
         let mut combos_working: Vec<Working> = Vec::new();
-        for (d, r, id) in by_equity.values().flatten() {
-            if d.ctor == Ctor::Combo && d.order.is_market() {
-                combos.push((d.clone(), *r, *id, t));
-            } else if d.order.is_market() {
-                pending.push((d.clone(), *r, false, None, *id, t));
+        for (d, r, id) in by_equity.into_values().flatten() {
+            if d.ctor == Ctor::Combo {
+                combos.push((d, r, id, t));
             } else {
-                self.working.insert(
-                    d.equity,
-                    Working {
-                        d: d.clone(),
-                        rule: *r,
-                        t,
-                        first_day: None,
-                        bars: 0,
-                        session_last: None,
-                        order_id: *id,
-                    },
-                );
+                pending.push((d, r, false, None, id, t));
             }
         }
         pending.extend(self.open_targets.values().map(|(d, r, id, decided)| (d.clone(), *r, true, None, *id, *decided)));
@@ -524,16 +534,114 @@ impl SimExecutor {
                 ),
             }
         }
+        let also = combos.first().map(|(d, rule, ..)| (d, rule)).or_else(|| combos_working.first().map(|w| (&w.d, &w.rule)));
+        self.execute(k, t, tn, tn, equity_next, pending, also, bars, result, &mut bar_costs, &mut day_exits)?;
+        // The combos, each all or none at this bar; a limit combo whose net
+        // is not met works on.
+        for (d, rule, id, decided) in combos {
+            self.fill_combo(k, tn, &d, rule, id, decided, bars, result)?;
+        }
+        for w in combos_working {
+            if self.fill_combo(k, tn, &w.d, w.rule, w.order_id, w.t, bars, result)? {
+                self.working.insert(w.d.equity, w);
+            }
+        }
+        for (sym, at, rule, id) in day_exits {
+            // Entered at the session's last print: flat again at its close,
+            // now; known once the session has closed (before it, a later
+            // print may still come, and the exit waits as a working `moc`).
+            if k.session_close(sym, at).is_none_or(|end| tn >= end) && k.session_last_bar(sym, at) == Some(tn) {
+                if let (Some(&pos), Some(p)) = (self.book.positions.get(&sym), k.bar_price(sym, tn)) {
+                    let qty = -pos;
+                    let m = k.multiplier(sym);
+                    let commission = self.commission(k, sym, qty, p);
+                    let flow = self.traded_cash(k, sym, qty, p) + commission;
+                    let reference = self.fill_reference(k, sym, p);
+                    let fill = FillRecord {
+                        t: tn,
+                        equity: sym,
+                        quantity: qty,
+                        price: p,
+                        at_last_price: false,
+                        commission,
+                        fee: 0.0,
+                        slippage: 0.0,
+                        impact: 0.0,
+                        participation: 0.0,
+                        partial: false,
+                        forced: false,
+                        spread: 0.0,
+                        reference,
+                        broker: None,
+                    };
+                    self.record(result, RunEvent::new(tn, Some(sym), EventKind::Fill { fill, remainder: None }).rule(rule).order(id).cash(-flow));
+                    self.limit_state.traded.push_back((tn, qty.abs() * p * m));
+                    result.costs.commissions += commission;
+                    result.costs.turnover += qty.abs() * p * m;
+                    k.last_price.insert(sym, p);
+                    k.stores[fill_rel].insert(tn, smallvec::smallvec![Value::Equity(sym), Value::Time(tn), Value::Num(qty), Value::Num(p)]);
+                    continue;
+                }
+            }
+            let exit = Decision::single(Ctor::HoldQuantity, sym, 0.0, crate::kernel::value::Order { kind: OrderKind::Moc, tif: Tif::Day });
+            self.working.insert(
+                sym,
+                Working {
+                    d: exit,
+                    rule,
+                    t: at,
+                    first_day: None,
+                    bars: 0,
+                    session_last: None,
+                    order_id: id,
+                },
+            );
+        }
+        for (&sym, &q) in &self.book.positions {
+            k.stores[position].insert(tn, smallvec::smallvec![Value::Equity(sym), Value::Time(tn), Value::Num(q)]);
+        }
+        k.stores[cash_rel].insert(tn, smallvec::smallvec![Value::Time(tn), Value::Num(self.book.cash)]);
+        Ok(())
+    }
+
+    /// Fills `pending`, decided at `t`, at the step of bar `tn`: sized
+    /// against `equity` (the book's NAV at the marks of bar `mark`, or the
+    /// fixed capital), with the other holdings and the reducing orders
+    /// marked at `mark`; reducing orders first. `also` is the step's first
+    /// combo, for the ruin check. A bar's transaction costs (commission,
+    /// fee, slippage, impact) are never leverage: a fully invested book
+    /// stays fully invested after paying them, carrying a debit of at most
+    /// the bar's costs (`bar_costs`), which the next sizing sees (and
+    /// margin interest prices). A `moo_moc` entry's exit joins `day_exits`.
+    #[allow(clippy::too_many_arguments)]
+    fn execute(
+        &mut self,
+        k: &mut Kernel,
+        t: i64,
+        tn: i64,
+        mark: i64,
+        equity: f64,
+        mut pending: Vec<Pending>,
+        also: Option<(&Decision, &usize)>,
+        bars: &[i64],
+        result: &mut RunResult,
+        bar_costs: &mut f64,
+        day_exits: &mut Vec<(Sym, i64, usize, OrderId)>,
+    ) -> Result<(), RunError> {
+        let fill_rel = k.rel_id("fill");
+        let end = bars.len() - 1;
         let mut marks: HashMap<Sym, f64> = HashMap::new();
         for (d, ..) in &pending {
-            if let Some(p) = k.price_at(d.equity, tn) {
+            if let Some(p) = k.price_at(d.equity, mark) {
                 // The value of one unit held: price times the multiplier.
                 marks.insert(d.equity, p * k.multiplier(d.equity));
             }
         }
         // What a weight is a fraction of: the book's equity, or the fixed
         // capital when profits are not reinvested.
-        let base = if self.cfg.compounding { equity_next.max(0.0) } else { self.cfg.initial_cash };
+        let base = if self.cfg.compounding { equity.max(0.0) } else { self.cfg.initial_cash };
+        // Orders that reduce a position fund the ones that open or add, so
+        // within a bar they fill first (symbol order within each group).
         {
             let positions = &self.book.positions;
             let reducing = |d: &Decision| -> bool {
@@ -548,27 +656,16 @@ impl SimExecutor {
             pending.sort_by_key(|(d, ..)| !reducing(d));
         }
         // Ruin: a book without positive equity cannot size or fund an order.
-        let first_order = pending
-            .first()
-            .map(|(d, rule, ..)| (d, rule))
-            .or_else(|| combos.first().map(|(d, rule, ..)| (d, rule)))
-            .or_else(|| combos_working.first().map(|w| (&w.d, &w.rule)));
-        if let (Some((d, rule)), true) = (first_order, equity_next <= 0.0 && self.cfg.on_ruin == OnRuin::Halt) {
+        let first_order = pending.first().map(|(d, rule, ..)| (d, rule)).or(also);
+        if let (Some((d, rule)), true) = (first_order, equity <= 0.0 && self.cfg.on_ruin == OnRuin::Halt) {
             return Err(RunError::Risk {
                 t,
                 rule: k.prog.rule_label(*rule),
                 decision: result.describe_decision(d),
-                message: format!("ruin: equity at {} is {:.2}, not positive, with orders pending", time::format_timestamp(tn), equity_next),
+                message: format!("ruin: equity at {} is {:.2}, not positive, with orders pending", time::format_timestamp(mark), equity),
             });
         }
         let sizing_equity = base;
-        // A bar's transaction costs (commission, fee, slippage, impact) are
-        // never leverage: a fully invested book stays fully invested after
-        // paying them, carrying a debit of at most the bar's costs, which the
-        // next sizing sees (and margin interest prices).
-        let mut bar_costs = 0.0;
-        // Intraday positions opened at this step: flat again at their session's close.
-        let mut day_exits: Vec<(Sym, i64, usize, OrderId)> = Vec::new();
         for (d, rule, reissued, away, id, decided) in &pending {
             let sym = d.equity;
             let is_target = d.ctor.is_target();
@@ -729,6 +826,16 @@ impl SimExecutor {
                 match bar_price {
                     Some(p) => (p, p, false),
                     None => match k.last_price.get(&sym).copied() {
+                        // A name delisted by this bar leaves the book by its
+                        // delisting, at its last price less the haircut for
+                        // its reason: an exit pending on the delisting bar
+                        // sold at the last price and escaped the haircut
+                        // (ERRATA E-233).
+                        Some(_) if reduces && self.delisted_by(k, sym, bars) => {
+                            self.open_targets.remove(&sym);
+                            self.record(result, dropped(format!("no price for {} at {}: delisted, closed by its delisting", name, time::format_timestamp(tn))));
+                            continue;
+                        }
                         Some(p) if reduces => (p, p, true),
                         _ => {
                             self.open_targets.remove(&sym);
@@ -750,7 +857,7 @@ impl SimExecutor {
             let cost = self.traded_cash(k, sym, qty, fill_price) + commission + fee;
             let slippage = qty.abs() * p * m * slip;
             let impact = qty.abs() * p * m * imp;
-            let allowance = bar_costs + commission + fee + slippage + impact;
+            let allowance = *bar_costs + commission + fee + slippage + impact;
             // Borrow availability: an order that opens or adds to a short
             // needs its instrument's ADV bucket to be shortable.
             if pos + qty < 0.0 && pos + qty < pos && !k.is_contract(sym) {
@@ -782,7 +889,7 @@ impl SimExecutor {
                 let after_ref = self.fill_reference(k, sym, fill_price);
                 for (&s2, &q2) in &self.book.positions {
                     let q2 = if s2 == sym { q2 + qty } else { q2 };
-                    let p2 = if s2 == sym { p } else { k.price_at(s2, tn).unwrap_or(0.0) };
+                    let p2 = if s2 == sym { p } else { k.price_at(s2, mark).unwrap_or(0.0) };
                     let m2 = k.multiplier(s2);
                     gross += q2.abs() * p2 * m2;
                     net += if s2 == sym { self.value_at(k, s2, q2, p2, after_ref) } else { self.position_value(k, s2, q2, p2) };
@@ -863,7 +970,7 @@ impl SimExecutor {
             self.limit_state.traded.push_back((at, qty.abs() * fill_price * m));
             k.last_price.insert(sym, fill_price);
             k.stores[fill_rel].insert(tn, smallvec::smallvec![Value::Equity(sym), Value::Time(tn), Value::Num(qty), Value::Num(fill_price)]);
-            bar_costs += commission + fee + slippage + impact;
+            *bar_costs += commission + fee + slippage + impact;
             result.costs.commissions += commission;
             result.costs.fees += fee;
             result.costs.slippage += slippage;
@@ -888,71 +995,73 @@ impl SimExecutor {
                 self.open_targets.remove(&sym);
             }
         }
-        // The combos, each all or none at this bar; a limit combo whose net
-        // is not met works on.
-        for (d, rule, id, decided) in combos {
-            self.fill_combo(k, tn, &d, rule, id, decided, bars, result)?;
+        Ok(())
+    }
+
+    /// The working orders that executed before bar `tn`'s corporate
+    /// actions, filled before them (ERRATA E-215): a market-on-close
+    /// executes at its decision session's last print, and on a decision
+    /// calendar coarser than the base a market-on-open at the first base
+    /// bar of `tn`'s bucket, both before the step's bar. Where the order's
+    /// instrument has a split or a dividend going ex after that instant
+    /// and up to `tn`, the order is filled first, against the book as it
+    /// stood: with the actions dated up to the instant applied, sized and
+    /// marked at the last bar at or before it; the later actions then
+    /// apply to what it left. Booked after them, a moc bought on a split's
+    /// eve never got the split, one sold then sold the post-split shares
+    /// at the pre-split close, and a dividend went to the seller. Every
+    /// other order fills with the bar's orders, as before.
+    #[allow(clippy::too_many_arguments)]
+    fn fill_early(&mut self, k: &mut Kernel, t: i64, tn: i64, result: &mut RunResult, bars: &[i64], bar_costs: &mut f64, day_exits: &mut Vec<(Sym, i64, usize, OrderId)>) -> Result<(), RunError> {
+        let coarse = k.prog.decision_cal != Cal::Base;
+        let away = |w: &Working| w.d.ctor != Ctor::Combo && (w.d.order.kind == OrderKind::Moc || (coarse && matches!(w.d.order.kind, OrderKind::Moo | OrderKind::MooMoc)));
+        if !self.working.values().any(away) {
+            return Ok(());
         }
-        for w in combos_working {
-            if self.fill_combo(k, tn, &w.d, w.rule, w.order_id, w.t, bars, result)? {
-                self.working.insert(w.d.equity, w);
+        let acts = self.actions_between(k, self.actions_done, tn);
+        if acts.is_empty() {
+            return Ok(());
+        }
+        // A coarse bar's open is its bucket's first base bar's.
+        let open = if coarse {
+            let (lo, _) = k.decision_bucket(tn);
+            k.schedule.get(&Cal::Base).and_then(|d| d.range(lo..=tn).next().copied())
+        } else {
+            None
+        };
+        let mut early: Vec<(i64, Pending)> = Vec::new();
+        let syms: Vec<Sym> = self.working.iter().filter(|(_, w)| away(w)).map(|(s, _)| *s).collect();
+        for sym in syms {
+            if !acts.iter().any(|(_, s, _)| *s == sym) {
+                continue;
             }
-        }
-        for (sym, at, rule, id) in day_exits {
-            // Entered at the session's last print: flat again at its close,
-            // now; known once the session has closed (before it, a later
-            // print may still come, and the exit waits as a working `moc`).
-            if k.session_close(sym, at).is_none_or(|end| tn >= end) && k.session_last_bar(sym, at) == Some(tn) {
-                if let (Some(&pos), Some(p)) = (self.book.positions.get(&sym), k.bar_price(sym, tn)) {
-                    let qty = -pos;
-                    let m = k.multiplier(sym);
-                    let commission = self.commission(k, sym, qty, p);
-                    let flow = self.traded_cash(k, sym, qty, p) + commission;
-                    let reference = self.fill_reference(k, sym, p);
-                    let fill = FillRecord {
-                        t: tn,
-                        equity: sym,
-                        quantity: qty,
-                        price: p,
-                        at_last_price: false,
-                        commission,
-                        fee: 0.0,
-                        slippage: 0.0,
-                        impact: 0.0,
-                        participation: 0.0,
-                        partial: false,
-                        forced: false,
-                        spread: 0.0,
-                        reference,
-                        broker: None,
-                    };
-                    self.record(result, RunEvent::new(tn, Some(sym), EventKind::Fill { fill, remainder: None }).rule(rule).order(id).cash(-flow));
-                    self.limit_state.traded.push_back((tn, qty.abs() * p * m));
-                    result.costs.commissions += commission;
-                    result.costs.turnover += qty.abs() * p * m;
-                    k.last_price.insert(sym, p);
-                    k.stores[fill_rel].insert(tn, smallvec::smallvec![Value::Equity(sym), Value::Time(tn), Value::Num(qty), Value::Num(p)]);
-                    continue;
+            let Some(mut w) = self.working.remove(&sym) else { continue };
+            let instant = match (w.d.order.kind, self.trigger(k, &mut w, tn)) {
+                (OrderKind::Moc, Trigger::Fill(p, at)) if at < tn => Some((at, p, at)),
+                (OrderKind::Moo | OrderKind::MooMoc, Trigger::Fill(p, at)) => open.filter(|o| *o < tn).map(|o| (o, p, at)),
+                _ => None,
+            };
+            match instant {
+                Some((i, p, at)) if acts.iter().any(|(d, s, _)| *s == sym && *d > i) => {
+                    early.push((i, (w.d.clone(), w.rule, false, Some((p, at)), w.order_id, w.t)));
+                }
+                // Filled, expired or waiting with the bar's orders: the
+                // trigger asked again finds the same.
+                _ => {
+                    self.working.insert(sym, w);
                 }
             }
-            let exit = Decision::single(Ctor::HoldQuantity, sym, 0.0, crate::kernel::value::Order { kind: OrderKind::Moc, tif: Tif::Day });
-            self.working.insert(
-                sym,
-                Working {
-                    d: exit,
-                    rule,
-                    t: at,
-                    first_day: None,
-                    bars: 0,
-                    session_last: None,
-                    order_id: id,
-                },
-            );
         }
-        for (&sym, &q) in &self.book.positions {
-            k.stores[position].insert(tn, smallvec::smallvec![Value::Equity(sym), Value::Time(tn), Value::Num(q)]);
+        early.sort_by_key(|(i, _)| *i);
+        let end = bars.len() - 1;
+        while let Some(&(i, _)) = early.first() {
+            let n = early.iter().take_while(|(j, _)| *j == i).count();
+            let group: Vec<Pending> = early.drain(..n).map(|(_, p)| p).collect();
+            self.dated_actions(k, i, tn, result);
+            let mark = bars[..end].iter().rev().find(|&&b| b <= i).copied().unwrap_or(t);
+            let equity = self.nav(k, mark);
+            self.execute(k, t, tn, mark, equity, group, None, bars, result, bar_costs, day_exits)?;
         }
-        k.stores[cash_rel].insert(tn, smallvec::smallvec![Value::Time(tn), Value::Num(self.book.cash)]);
         Ok(())
     }
 

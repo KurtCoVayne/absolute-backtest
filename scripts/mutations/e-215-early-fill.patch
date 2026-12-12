@@ -1,0 +1,16 @@
+# proposition: E-215 (an order executed before the step's corporate actions is filled before them)
+# mutation: no order is filled early: a moc decided on a split's eve is booked after the split
+# test: cargo test --offline --locked -p abt-tests --test actions a_moc_bought_on_a_splits_eve_gets_the_split
+# Applied by scripts/mutate.sh; the test must fail under it (the 100 shares bought at 500 are sold as 100 at 127).
+diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
+--- a/crates/abt-kernel/src/sim/mod.rs
++++ b/crates/abt-kernel/src/sim/mod.rs
+@@ -1015,7 +1015,7 @@
+     fn fill_early(&mut self, k: &mut Kernel, t: i64, tn: i64, result: &mut RunResult, bars: &[i64], bar_costs: &mut f64, day_exits: &mut Vec<(Sym, i64, usize, OrderId)>) -> Result<(), RunError> {
+         let coarse = k.prog.decision_cal != Cal::Base;
+         let away = |w: &Working| w.d.ctor != Ctor::Combo && (w.d.order.kind == OrderKind::Moc || (coarse && matches!(w.d.order.kind, OrderKind::Moo | OrderKind::MooMoc)));
+-        if !self.working.values().any(away) {
++        if true || !self.working.values().any(away) {
+             return Ok(());
+         }
+         let acts = self.actions_between(k, self.actions_done, tn);

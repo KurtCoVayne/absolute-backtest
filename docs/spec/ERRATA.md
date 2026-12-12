@@ -4689,6 +4689,133 @@ batch driver agree on every corpus program. Each bless since:
   Tests: `abt-data/src/cli.rs::tests::ticks_is_a_flag_wherever_it_is_given`,
   `abt/tests/data_cli.rs::ingest_catalog_stats_and_query_a_store`;
   falsified by `scripts/mutations/e-236-ticks-flag.patch`.
+- **E-215 (data-bundle doc section 4, semantic model section 6 "order
+  types", K-5.2, E-161; a fill booked after the corporate actions it
+  came before, and the actions dated between two bars dropped).** The
+  executor fills the orders of bar T at the step of the next bar, T+1,
+  and applied T+1's splits and dividends going ex to the book first.
+  Two faults, found by the engine hunt on the synthetic markets (Dec
+  10) and confirmed on the real store by the data-layer audit. (1) An
+  order that executes before T+1 was booked after T+1's actions as if
+  it executed after them. A `moc` decided at T executes at T's close:
+  bought on a split's eve its shares never got the split, sold then it
+  sold the post-split shares at the pre-split close, and the dividend
+  going ex at T+1 went to the seller and not to the buyer. 100 AAPL
+  bought at the close of 2020-08-28 and sold a week later lost 37,829
+  USD where the book gains 1,542; in a five-year study of the S&P 500
+  with `orders moc`, 419 of 34,985 fills were on a dividend's eve
+  (7,498 USD net, 60,465 gross). On a decision calendar coarser than
+  the base, a `moo` decided at a label executes at the open of the
+  bucket's first day, before a split later in the week: TJX's 2:1 of
+  Wednesday 2018-11-07 had the book sell half its position at Monday's
+  pre-split open on a weekly clock. `SimExecutor::fill_early` now
+  fills such an order first, before the step's actions, when its
+  instrument has a split or a dividend going ex after the instant it
+  executes at and up to the step's bar: a working `moc` whose
+  session's last print precedes the step's bar, and on a coarse
+  decision calendar a `moo` or `moo_moc` at the first base bar of the
+  step's bucket. The actions dated up to that instant apply, then the
+  fill, sized against the book's NAV at the last bar at or before the
+  instant and with the other holdings marked there (the decision bar,
+  for a daily `moc`), then the later actions apply to what it left.
+  Every other order fills with the bar's orders, as before: a market
+  order at the bar's close and a daily `moo` at its open execute after
+  the bar's actions. (2) `corporate_actions` read the splits dated
+  exactly at the executor's bar and the dividends whose ex-date was the
+  bar. On a weekly or monthly decision calendar every split and
+  ex-date on another day was dropped for good, about four in five on a
+  weekly clock and twenty in twenty-one on a monthly one: the shares
+  held were marked at the post-split price without the split (a
+  phantom loss of 19% of the NAV in one hunt program, a 2:1 split on a
+  name held at 40%), and the dividends were lost; a dividend going ex
+  on a day with no bar was lost on a daily clock too. E-161 gave the
+  delistings the rows since the previous bar; the splits and the
+  dividends now take the same window (`SimExecutor::dated_actions`,
+  `actions_between`): every split dated, and every dividend going ex,
+  after the instant through which the book carries the actions
+  (`actions_done`, a bar before, now an instant) and up to the bar, in
+  date order, a split before a dividend of its date, each recorded at
+  the bar, a split's fraction of a share cashed and a reinvested
+  dividend bought at the bar's price.
+  What changes for existing results, with `actions apply` (a book with
+  `actions in_price`, as MW14's `book_fixed_base`, reads no action and
+  moves by nothing): every program on a weekly or monthly clock that
+  holds a name through a split or an ex-date off its labels, now
+  multiplied and paid (the test's book: 100 shares and 90,000 in cash,
+  a NAV of 94,950, become 200 shares and 90,100, a NAV of 100,000);
+  every program with `orders moc` whose fill falls on the eve of a split
+  or an ex-date of its own instrument, on any clock (AAPL's 4:1: 100
+  shares bought at 500 on the eve and sold at 127 after the split, a
+  gain of 800 where the book showed a loss of 37,300); and `moo` on a
+  coarse clock across a split in the week. Under `capital ... compounding`
+  a weight target filled first is sized on the NAV at its own execution
+  bar rather than the next bar's (the hunt's look-ahead of moc sizing,
+  removed for these fills alone); under fixed capital, every house
+  preset's, its size is the same. The events of a step move: an order's
+  `replaced` events now come before the step's actions and borrow fees
+  (no number changes). Left open: on a coarse calendar a limit or a stop
+  judged on a bucket with a split inside it (the bucket's open, high and
+  low mix pre- and post-split prices; its level is adjusted, E-216); the
+  options' adjustments (`option_adjustments`) still read the actions at
+  the bar's own date; the interest and the borrow fee of the step are
+  still those of the book before an early fill; the `vol X over N bars`
+  slippage and the ADV still read as-traded prices and volumes across a
+  split (the hunt's slippage finding and the audit's ADV one: a cost
+  model's input, best fixed with a split-continuous series for both)
+  (`actions.rs::{a_moc_bought_on_a_splits_eve_gets_the_split,
+  a_moc_on_a_dividends_eve_gives_the_dividend_to_the_buyer,
+  on_a_weekly_calendar_the_actions_between_two_bars_apply}`;
+  `scripts/mutations/e-215-early-fill.patch`,
+  `e-215-actions-window.patch`).
+- **E-216 (data-bundle doc section 4, semantic model section 6 "order
+  types"; the orders in flight kept their pre-split levels and
+  quantities).** A split multiplied the position and left the orders
+  untouched: the decisions of the bar before (a market order, a `moo`),
+  the working limits and stops and the open targets. A protective sell
+  stop fired on the split day at a phantom 50% fall, a buy limit good
+  till cancelled 10% under the market filled at a price its adjusted
+  level never reached, a sale of the whole position decided on the eve
+  sold the pre-split count (half the shares on a 2:1), and a `moo`
+  target of shares decided on the eve cut the position to 1/F at the
+  split day's open and bought it back the next day (AAPL, 2020-08-28, on
+  the real store). Found by the engine hunt and the data-layer audit
+  (Dec 10). At a split of factor F, `SimExecutor::split_orders` adjusts
+  every order in flight on the instrument, as a broker adjusts its
+  working orders: a limit or stop level divides by F, a quantity of
+  shares (a `trade` delta, a `hold` quantity) multiplies by F, a weight
+  is unchanged; a combo is left as it is. The orders are adjusted in
+  place, so a checkpoint carries them. What changes: any order decided
+  before a split and executed after it, on any clock; with whole lots
+  the adjusted quantity is rounded at the fill as before. A market
+  order of 100 shares decided on AAPL's eve now buys 400 at the split
+  day's close, the trade the strategy decided; it bought 100. One
+  golden run moves, re-blessed with this entry: `cash_buffer` decides
+  `trade(E2, 100)` on 2022-08-12 at a close of 82.04, the eve of E2's
+  2:1 split; the order now buys 200 at the split day's close (41.76,
+  with the slippage and impact of 200 shares) where it bought 100, and
+  the exit of 2022-09-12 sells the 200 held; the book lines from
+  2022-08-15 and the program's record in `golden/study/metrics.json`
+  follow: its total P&L goes from 489.64 to 74.95, a fall of 414.68,
+  200 x (41.7641 - 37.6486) = 823.09 against 100 x (41.7480 - 37.6639)
+  = 408.41 (`actions.rs::orders_in_flight_at_a_split_are_adjusted_to_it`;
+  `scripts/mutations/e-216-split-orders.patch`).
+- **E-233 (data-bundle doc section 4, K-5.1; an exit pending on a
+  delisting bar escaped the haircut).** An order that reduces a
+  position fills at the last price where its bar has none (a halted
+  name). The bar a name is delisted at has no price, and the fills of
+  a step come before its delistings: an exit decided on a bankrupt
+  name's last print sold the position at that print, and the
+  `delisting haircut` of 100% for bankruptcy never applied (the hunt's
+  program: -1,858 against -9,581 with no exit pending). A reducing
+  order with no price on a name delisted by its bar, by a row seen
+  before or one dated since the bar before, is dropped, naming the
+  delisting, which then closes the position at the last price less the
+  haircut for its reason (`SimExecutor::delisted_by`). What changes: an
+  exit or a cover pending on the bar a held name is delisted at; with
+  `delisting last_price` or a reason whose haircut is 0 the close is
+  the delisting's, at the same price and no commission
+  (`actions.rs::an_exit_pending_on_a_bankrupt_names_delisting_bar_takes_the_haircut`;
+  `scripts/mutations/e-233-delisting-exit.patch`).
 - **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
   E-117, E-190; an observation's `where A = "TICKER"` named no
   instrument).** `Kernel::build` resolves the equity literals of the

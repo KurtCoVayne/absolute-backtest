@@ -410,3 +410,261 @@ fn on_a_weekly_calendar_a_delisting_applies_at_the_first_bar_without_a_print() {
         assert_eq!(expired, 0, "from {}: no order on X waits for a print that never comes", from);
     }
 }
+
+/// A daily program on the actions (`actions apply`) whose decisions are
+/// dated by its parameters.
+fn dated(name: &str, params: &str, decides: &str) -> abt_kernel::check::Program {
+    let src = common::StrategyParts {
+        name: name.into(),
+        needs: "need bars @1d   need listing   need actions".into(),
+        params: params.into(),
+        decides: decides.into(),
+        ..Default::default()
+    }
+    .render();
+    common::program(&src, name)
+}
+
+/// The fills as (day, quantity, price).
+fn fills_of(r: &abt_kernel::kernel::RunResult) -> Vec<(String, f64, f64)> {
+    r.fills.iter().map(|f| (format_timestamp(f.t), f.quantity, f.price)).collect()
+}
+
+fn book(cash: f64) -> ExecConfig {
+    ExecConfig { lot: Lot::Fractional, ..cfg(cash) }
+}
+
+/// A `moc` decided at T fills at T's close, before T+1's split (ERRATA
+/// E-215). X closes at 400, 400, 500 (Wednesday 2024-01-10, the split's
+/// eve), then 126, 127, 127 after a 4:1 split going ex on Thursday
+/// 2024-01-11. Buying 100 at the eve's close (50,000) and selling at
+/// Friday's close: the 100 shares are 400 after the split, sold at 127
+/// for 50,800, a gain of 800. Booked after the split, the purchase missed
+/// it: 100 shares sold at 127, a loss of 37,300. The same trade by market
+/// orders buys at Thursday's close of 126, the 100 shares decided before
+/// the split being 400 after it (E-216), and sells at Monday's 127: a
+/// gain of 400. The two differ by the 400 shares times the difference of
+/// their purchase prices, 126 against the eve's 500 / 4 = 125.
+#[test]
+fn a_moc_bought_on_a_splits_eve_gets_the_split() {
+    let mut ds = common::market("X", &[400.0, 400.0, 500.0, 126.0, 127.0, 127.0]);
+    let x = ds.symbols.get("X").unwrap();
+    ds.add("split", vec![Value::Equity(x), Value::Time(common::day("2024-01-11")), Value::Num(4.0)]);
+    let params = "    qty : Quantity<Shares> = 100 shares\n    none : Quantity<Shares> = 0 shares\n    buy : Timestamp = 2024-01-10\n    sell : Timestamp = 2024-01-12";
+    let program = |order: &str| {
+        dated(
+            "eve",
+            params,
+            &format!("    decide(T, trade(A, qty{order})) :- universe(A, T), T = buy.\n    decide(T, hold(A, none{order})) :- universe(A, T), T = sell."),
+        )
+    };
+    let r = run(&program(", moc"), &ds, book(100_000.0)).unwrap();
+    assert_eq!(
+        fills_of(&r),
+        vec![("2024-01-10".to_string(), 100.0, 500.0), ("2024-01-12".to_string(), -400.0, 127.0)],
+        "{:?}",
+        r.actions
+    );
+    assert!(r.final_positions.is_empty(), "{:?}", r.final_positions);
+    assert!(close(r.final_cash, 100_800.0), "{}", r.final_cash);
+    assert_eq!(r.actions.len(), 1, "{:?}", r.actions);
+    assert!(matches!(r.actions[0].action, Action::Split { factor } if factor == 4.0));
+    // The NAV: 100,000 until the eve's close, 50,000 + 400 x 126 on Thursday.
+    let eq: Vec<f64> = r.equity_curve.iter().map(|(_, e)| *e).collect();
+    assert_eq!(eq, vec![100_000.0, 100_000.0, 100_000.0, 100_400.0, 100_800.0, 100_800.0], "{:?}", eq);
+    let by_market = run(&program(""), &ds, book(100_000.0)).unwrap();
+    assert_eq!(fills_of(&by_market), vec![("2024-01-11".to_string(), 400.0, 126.0), ("2024-01-15".to_string(), -400.0, 127.0)]);
+    assert!(close(by_market.final_cash, 100_400.0), "{}", by_market.final_cash);
+    assert!(close(r.final_cash - by_market.final_cash, 400.0 * (126.0 - 500.0 / 4.0)));
+    // Sold on the eve at its close: 100 shares, before the split, which
+    // then finds nothing to multiply. Booked after it, the sale sold the
+    // 400 post-split shares at the pre-split close, for 200,000.
+    let params = params.replace("2024-01-10", "2024-01-08").replace("2024-01-12", "2024-01-10");
+    let p = dated(
+        "eve",
+        &params,
+        "    decide(T, trade(A, qty, moc)) :- universe(A, T), T = buy.\n    decide(T, hold(A, none, moc)) :- universe(A, T), T = sell.",
+    );
+    let r = run(&p, &ds, book(100_000.0)).unwrap();
+    assert_eq!(fills_of(&r), vec![("2024-01-08".to_string(), 100.0, 400.0), ("2024-01-10".to_string(), -100.0, 500.0)]);
+    assert!(r.final_positions.is_empty() && close(r.final_cash, 110_000.0), "{} {:?}", r.final_cash, r.final_positions);
+    assert!(r.actions.is_empty(), "{:?}", r.actions);
+}
+
+/// A `moc` decided at T fills at T's close, before the dividend going ex
+/// at T+1 (ERRATA E-215): the buyer gets it, the seller does not. X closes
+/// at 50 and from the ex-date (Thursday 2024-01-11) at 49; 1.00 a share,
+/// paid on Monday 2024-01-15. Bought on Wednesday's close: 100 x 50 paid,
+/// 100 x 1 received, 95,100 in cash. Bought on Monday and sold on
+/// Wednesday's close at 50: 100,000 and no dividend (the seller had
+/// 100.00 of it when the sale was booked after the ex-date).
+#[test]
+fn a_moc_on_a_dividends_eve_gives_the_dividend_to_the_buyer() {
+    let mut ds = common::market("X", &[50.0, 50.0, 50.0, 49.0, 49.0, 49.0]);
+    let x = ds.symbols.get("X").unwrap();
+    let d = |s: &str| Value::Time(common::day(s));
+    ds.add("dividend", vec![Value::Equity(x), d("2024-01-08"), d("2024-01-11"), d("2024-01-15"), Value::Num(1.0)]);
+    let params = "    qty : Quantity<Shares> = 100 shares\n    none : Quantity<Shares> = 0 shares\n    buy : Timestamp = 2024-01-10\n    sell : Timestamp = 2024-01-31";
+    let decides = "    decide(T, trade(A, qty, moc)) :- universe(A, T), T = buy.\n    decide(T, hold(A, none, moc)) :- universe(A, T), T = sell.";
+    let r = run(&dated("div", params, decides), &ds, book(100_000.0)).unwrap();
+    assert_eq!(fills_of(&r), vec![("2024-01-10".to_string(), 100.0, 50.0)]);
+    assert!(close(r.final_cash, 95_100.0), "{} {:?}", r.final_cash, r.actions);
+    let paid: Vec<(String, f64)> = r
+        .actions
+        .iter()
+        .filter(|a| matches!(a.action, Action::Dividend { .. }))
+        .map(|a| (format_timestamp(a.t), a.cash))
+        .collect();
+    assert_eq!(paid, vec![("2024-01-15".to_string(), 100.0)]);
+    let params = params.replace("2024-01-10", "2024-01-08").replace("2024-01-31", "2024-01-10");
+    let r = run(&dated("div", &params, decides), &ds, book(100_000.0)).unwrap();
+    assert_eq!(fills_of(&r), vec![("2024-01-08".to_string(), 100.0, 50.0), ("2024-01-10".to_string(), -100.0, 50.0)]);
+    assert!(close(r.final_cash, 100_000.0), "{} {:?}", r.final_cash, r.actions);
+    assert!(r.actions.is_empty(), "{:?}", r.actions);
+}
+
+/// The orders in flight at a split are adjusted to it (ERRATA E-216): a
+/// price level divides by the factor, a quantity of shares multiplies by
+/// it. X closes at 400 for three days, then at 101, 102, 103 after a 4:1
+/// split going ex on Thursday 2024-01-11 (open, high and low at the
+/// close). 100 shares are bought on Monday's decision at Tuesday's close
+/// of 400 (40,000) in each case but the second.
+#[test]
+fn orders_in_flight_at_a_split_are_adjusted_to_it() {
+    let mut ds = common::market("X", &[400.0, 400.0, 400.0, 101.0, 102.0, 103.0]);
+    let x = ds.symbols.get("X").unwrap();
+    ds.add("split", vec![Value::Equity(x), Value::Time(common::day("2024-01-11")), Value::Num(4.0)]);
+    let params = "    qty : Quantity<Shares> = 100 shares\n    none : Quantity<Shares> = 0 shares\n    floor : Price<USD> = 350 USD/share\n    start : Timestamp = 2024-01-08\n    then : Timestamp = 2024-01-09\n    eve : Timestamp = 2024-01-10";
+    let buy = "    decide(T, trade(A, qty)) :- universe(A, T), T = start.\n";
+    let held = |r: &abt_kernel::kernel::RunResult| r.final_positions.get(&x).copied();
+    // A protective stop 12.5% under the market, placed on Tuesday: 87.50
+    // after the split, under every later low, so it never fires and the
+    // 400 shares are held. At its level of 350 it fired at Thursday's open.
+    let p = dated("stop", params, &format!("{buy}    decide(T, hold(A, none, stop(floor, gtc))) :- universe(A, T), T = then."));
+    let r = run(&p, &ds, book(100_000.0)).unwrap();
+    assert_eq!(fills_of(&r), vec![("2024-01-09".to_string(), 100.0, 400.0)]);
+    assert_eq!(held(&r), Some(400.0));
+    assert!(close(r.final_cash, 60_000.0), "{}", r.final_cash);
+    // A buy limit 12.5% under the market, good till cancelled, nothing
+    // held: 87.50 for 400 shares after the split, never reached. At 350
+    // it bought 100 shares at Thursday's open of 101.
+    let p = dated("limit", params, "    decide(T, trade(A, qty, limit(floor, gtc))) :- universe(A, T), T = start.");
+    let r = run(&p, &ds, book(100_000.0)).unwrap();
+    assert!(r.fills.is_empty(), "{:?}", fills_of(&r));
+    assert!(close(r.final_cash, 100_000.0));
+    // A sale of the whole position decided on the eve fills at Thursday's
+    // close: 400 shares at 101 (40,400), not 100, which left 300 held.
+    let p = dated("sell_all", params, &format!("{buy}    decide(T, trade(A, Q)) :- universe(A, T), T = eve, Q = none - qty."));
+    let r = run(&p, &ds, book(100_000.0)).unwrap();
+    assert_eq!(fills_of(&r), vec![("2024-01-09".to_string(), 100.0, 400.0), ("2024-01-11".to_string(), -400.0, 101.0)]);
+    assert!(r.final_positions.is_empty() && close(r.final_cash, 100_400.0), "{} {:?}", r.final_cash, r.final_positions);
+    // A `moo` target of 100 shares decided up to the eve executes at
+    // Thursday's open as 400 shares: the 400 held, nothing to trade. Not
+    // adjusted, the target sold 300 at the open and the book was 100
+    // shares and 30,300 in cash.
+    let p = dated("moo_target", params, "    decide(T, hold(A, qty, moo)) :- universe(A, T), T <= eve.");
+    let r = run(&p, &ds, book(100_000.0)).unwrap();
+    assert_eq!(fills_of(&r), vec![("2024-01-09".to_string(), 100.0, 400.0)]);
+    assert_eq!(held(&r), Some(400.0));
+    assert!(close(r.final_cash, 60_000.0), "{}", r.final_cash);
+}
+
+/// On a weekly decision calendar every split and dividend dated since the
+/// last bar applies (ERRATA E-215): the book read only the actions dated
+/// on a week's label and dropped the others. X closes at 100 from Monday
+/// 2024-01-08, at 99 on Tuesday 2024-01-23 (a dividend of 1.00 going ex,
+/// paid on Thursday) and at 49.50 from Wednesday 2024-01-24 (a 2:1
+/// split). 100 shares bought at the close of 2024-01-19 (10,000) receive
+/// 100.00 and are 200 shares at the week of 2024-01-26: 90,100 in cash
+/// and a NAV of 90,100 + 200 x 49.50 = 100,000. Without the actions the
+/// book was 100 shares and 90,000, a NAV of 94,950: a loss that is none.
+/// The same by a `moc` decided at 2024-01-19 (filled at its close) and a
+/// `moo` (filled at Monday 2024-01-22's open of 100, before the actions).
+#[test]
+fn on_a_weekly_calendar_the_actions_between_two_bars_apply() {
+    let days = business_days((2024, 1, 8), 15);
+    let mut ds = Dataset::new();
+    let x = ds.add_security("X", "X", days[0], None);
+    for (i, &t) in days.iter().enumerate() {
+        common::add_bar(
+            &mut ds,
+            x,
+            t,
+            if i < 11 {
+                100.0
+            } else if i == 11 {
+                99.0
+            } else {
+                49.5
+            },
+            1_000_000.0,
+        );
+    }
+    let d = |s: &str| Value::Time(common::day(s));
+    ds.add("dividend", vec![Value::Equity(x), d("2024-01-15"), d("2024-01-23"), d("2024-01-25"), Value::Num(1.0)]);
+    ds.add("split", vec![Value::Equity(x), d("2024-01-24"), Value::Num(2.0)]);
+    ds.derive_tickers();
+    for (order, decided) in [("", "2024-01-12"), (", moc", "2024-01-19"), (", moo", "2024-01-19")] {
+        let src = common::StrategyParts {
+            name: "weekly".into(),
+            needs: "need bars @1d   need listing   need actions".into(),
+            calendars: Some("weekly = weeks(1)".into()),
+            clock: "decide on weekly".into(),
+            universe: "universe(A, T) :- traded@weekly(A, T).".into(),
+            params: format!("    qty : Quantity<Shares> = 100 shares\n    buy : Timestamp = {decided}"),
+            decides: format!("    decide(T, trade(A, qty{order})) :- universe(A, T), T = buy."),
+            report: "calendar weekly   periods 52 per year".into(),
+            ..Default::default()
+        }
+        .render();
+        let r = run(&common::program(&src, "weekly"), &ds, book(100_000.0)).unwrap();
+        let bought: Vec<(f64, f64)> = r.fills.iter().map(|f| (f.quantity, f.price)).collect();
+        assert_eq!(bought, vec![(100.0, 100.0)], "{order}");
+        assert_eq!(r.final_positions.get(&x).copied(), Some(200.0), "{order}: {:?}", r.actions);
+        assert!(close(r.final_cash, 90_100.0), "{order}: {}", r.final_cash);
+        let last = r.equity_curve.last().unwrap();
+        assert_eq!(format_timestamp(last.0), "2024-01-26");
+        assert!(close(last.1, 100_000.0), "{order}: {:?}", r.equity_curve);
+        let kinds: Vec<&str> = r
+            .actions
+            .iter()
+            .map(|a| match a.action {
+                Action::Split { .. } => "split",
+                Action::Dividend { .. } => "dividend",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kinds, vec!["split", "dividend"], "{order}: {:?}", r.actions);
+    }
+}
+
+/// An exit decided on a name's last print fills at no price on the bar
+/// it is delisted at: the delisting closes the name, at its last price
+/// less the haircut for its reason (ERRATA E-233). X is bought on
+/// Monday's decision at Tuesday's close of 4 (40.00) and sold on
+/// Tuesday's, its last print; it is delisted for bankruptcy from
+/// Wednesday on, a full haircut. The sale sold the 10 shares at the last
+/// price of 4 and the book got its 40.00 back.
+#[test]
+fn an_exit_pending_on_a_bankrupt_names_delisting_bar_takes_the_haircut() {
+    let mut m = market(&[Some(10.0), Some(4.0), None, None, None]);
+    let bankrupt = m.ds.intern_label("bankruptcy");
+    for &t in &m.days[2..] {
+        m.ds.add("delisted", vec![Value::Equity(m.x), Value::Time(t), Value::Label(bankrupt)]);
+    }
+    let p = dated(
+        "exit",
+        "    qty : Quantity<Shares> = 10 shares\n    none : Quantity<Shares> = 0 shares\n    buy : Timestamp = 2024-01-08\n    sell : Timestamp = 2024-01-09",
+        "    decide(T, trade(A, qty)) :- universe(A, T), T = buy.\n    decide(T, hold(A, none)) :- universe(A, T), T = sell.",
+    );
+    let r = run(&p, &m.ds, cfg(1000.0)).unwrap();
+    let fills: Vec<(String, f64, f64, bool)> = r.fills.iter().map(|f| (format_timestamp(f.t), f.quantity, f.price, f.forced)).collect();
+    assert_eq!(fills, vec![("2024-01-09".to_string(), 10.0, 4.0, false), ("2024-01-10".to_string(), -10.0, 0.0, true)]);
+    assert!(close(r.final_cash, 960.0) && r.final_positions.is_empty(), "{} {:?}", r.final_cash, r.final_positions);
+    assert!(r.dropped.iter().any(|(_, _, why)| why.contains("delisted")), "{:?}", r.dropped);
+    assert!(
+        matches!(&r.actions[..], [a] if matches!(&a.action, Action::Delisting { reason, haircut } if reason == "bankruptcy" && *haircut == 1.0)),
+        "{:?}",
+        r.actions
+    );
+}
