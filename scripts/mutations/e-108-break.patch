@@ -10,7 +10,7 @@ diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/ada
              processing_delay: 0,
              roll: Roll::Volume,
 -            session_gap: 20 * MINUTE,
--            session_break: (17 * 60 + 45) * MINUTE,
+-            session_break: abt_wire::scalar::TRADE_DATE_BREAK,
 +            session_gap: 45 * MINUTE,
 +            session_break: (17 * 60 + 30) * MINUTE,
              point_values: BTreeMap::new(),
