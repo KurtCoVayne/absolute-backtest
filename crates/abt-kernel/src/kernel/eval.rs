@@ -3570,35 +3570,57 @@ impl<'p> Kernel<'p> {
         // A request below the state's held bars (its first anchored bar,
         // or the group's first bar where it reaches it) is the walk's.
         let held = original.as_ref().is_some_and(|st| st.from_start || st.anchors.front().is_some_and(|&first| first <= t));
-        if backward && held && self.cfg.rows_backward && !self.cfg.trim_stores && !(self.cfg.running_sums && moment_aggregate(agg)) {
-            let st = original.take().expect("a backward request has a state");
-            return match self.rows_serve_behind(cr, &plan, env, st, t, n, agg, f, args, min_count) {
-                Ok((st, served)) => {
-                    self.group_put(at, st);
-                    if cfg!(debug_assertions) {
-                        // Debug builds (the tests) make the walk too and
-                        // compare: what the state serves is the walk's.
-                        let walked = self.rows_served_walking(cr, &plan, env, t, n, agg, f, args, min_count);
-                        assert_eq!(walked.as_ref().ok(), Some(&served), "the window behind its group's last bar at {} differs from the walk's", t);
-                    }
-                    Ok(served)
+        let guarded = self.cfg.rows_backward && !self.cfg.trim_stores && !(self.cfg.running_sums && moment_aggregate(agg));
+        // Below the group's state: its second state, kept from the last
+        // such request, brought up to `t` or made by the walk (06-performance
+        // 3.5, Proposition 3.5).
+        if backward && !held && guarded {
+            let key = WindowKey {
+                rule: cr.idx,
+                literal: plan.literal,
+                outer: plan.outer.iter().map(|&s| env[s].clone()).collect(),
+            };
+            let served = self.rows_serve_below(cr, &plan, env, key, t, n, agg, f, args, min_count);
+            // The group's state stays where the request succeeded; on a halt
+            // or a bar of more than one solution it is dropped, as the
+            // request that walks drops it.
+            if let (Ok((true, _)), Some(st)) = (&served, original.take()) {
+                self.group_put(at, st);
+            }
+            let served = served.map(|(_, s)| s);
+            if cfg!(debug_assertions) {
+                let walked = self.rows_served_walking(cr, &plan, env, t, n, agg, f, args, min_count);
+                match (&served, walked) {
+                    (Ok(a), Ok(b)) => assert_eq!(Some(a), Some(&b), "the window below its group's state at {} differs from the walk's", t),
+                    (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "the window below its group's state at {} halts otherwise than the walk", t),
+                    (a, b) => panic!("the window below its group's state at {}: {:?}, the walk's {:?}", t, a, b),
                 }
-                Err((st, e)) => {
+            }
+            return served;
+        }
+        if backward && held && guarded {
+            let st = original.take().expect("a backward request has a state");
+            let served = self.rows_serve_behind(cr, &plan, env, st, t, n, agg, f, args, min_count);
+            let served = match served {
+                Ok((st, served)) => {
                     if let Some(st) = st {
                         self.group_put(at, st);
                     }
-                    if cfg!(debug_assertions) {
-                        let walked = self.rows_served_walking(cr, &plan, env, t, n, agg, f, args, min_count);
-                        assert_eq!(
-                            walked.err().map(|w| w.to_string()),
-                            Some(e.to_string()),
-                            "the window behind its group's last bar at {} halts where the walk's does not",
-                            t
-                        );
-                    }
-                    Err(e)
+                    Ok(served)
                 }
+                Err(e) => Err(e),
             };
+            if cfg!(debug_assertions) {
+                // Debug builds (the tests) make the walk too and compare:
+                // what the state serves, or the halt, is the walk's.
+                let walked = self.rows_served_walking(cr, &plan, env, t, n, agg, f, args, min_count);
+                match (&served, walked) {
+                    (Ok(a), Ok(b)) => assert_eq!(Some(a), Some(&b), "the window behind its group's last bar at {} differs from the walk's", t),
+                    (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string(), "the window behind its group's last bar at {} halts otherwise than the walk", t),
+                    (a, b) => panic!("the window behind its group's last bar at {}: {:?}, the walk's {:?}", t, a, b),
+                }
+            }
+            return served;
         }
         let mut st = if backward { Box::default() } else { original.take().unwrap_or_default() };
         // Bring the group up to t: a new group walks back to N (plus slack)
@@ -3721,8 +3743,9 @@ impl<'p> Kernel<'p> {
     /// orders (anchors down, then the conjunction up), so that it halts
     /// where the walk halts. The state is not trimmed here: the requests of
     /// a recursion reaching back come one bar lower each time, and the next
-    /// request at or after its last bar trims it. On a halt the state is
-    /// returned unchanged, when it still is.
+    /// request at or after its last bar trims it. On a halt, or a bar with
+    /// more than one solution, no state is returned: the group's state is
+    /// dropped, as the request that walks drops it.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn rows_serve_behind(
         &mut self,
@@ -3736,29 +3759,21 @@ impl<'p> Kernel<'p> {
         f: Option<Function>,
         args: &[Expr],
         min_count: i64,
-    ) -> Result<(Box<RowsState>, Option<Served>), (Option<Box<RowsState>>, RunError)> {
+    ) -> Result<(Option<Box<RowsState>>, Option<Served>), RunError> {
         let need = rows_kept(n);
         let held = st.anchors.partition_point(|a| *a <= t);
         if held < need && !st.from_start {
             let Some(&first) = st.anchors.front() else {
-                // No anchored bar held: the walk is made as a new group's.
-                return Err((Some(st), RunError::Internal("a group behind its last bar holds no anchored bar".into())));
+                return Err(RunError::Internal("a group behind its last bar holds no anchored bar".into()));
             };
-            let (bars, anchored, from_start) = match self.rows_walk_from(cr, plan, env, first - 1, need - held) {
-                Ok(w) => w,
-                Err(e) => return Err((Some(st), e)),
-            };
+            let (bars, anchored, from_start) = self.rows_walk_from(cr, plan, env, first - 1, need - held)?;
             let mut below: Box<RowsState> = Box::default();
             for (i, &t1) in bars.iter().enumerate() {
-                let solved = match self.rows_solve_bar(cr, plan, env, t1, Some(anchored[i])) {
-                    Ok(s) => s,
-                    Err(e) => return Err((Some(st), e)),
-                };
-                match self.rows_feed_solved(cr, args, agg, &mut below, t1, solved) {
-                    Ok(true) => {}
-                    // A bar with more than one solution: the general path's.
-                    Ok(false) => return Ok((st, None)),
-                    Err(e) => return Err((Some(st), e)),
+                let solved = self.rows_solve_bar(cr, plan, env, t1, Some(anchored[i]))?;
+                // A bar with more than one solution: the general path's,
+                // the group's state dropped as the walk's request drops it.
+                if !self.rows_feed_solved(cr, args, agg, &mut below, t1, solved)? {
+                    return Ok((None, None));
                 }
             }
             below.anchors.extend(st.anchors.iter().copied());
@@ -3769,11 +3784,114 @@ impl<'p> Kernel<'p> {
             below.sums = None;
             st = below;
         }
-        let served = match self.rows_serve(cr, plan, &mut st, env, t, n, agg, f, args.len(), min_count) {
-            Ok(s) => s,
-            Err(e) => return Err((Some(st), e)),
+        let served = self.rows_serve(cr, plan, &mut st, env, t, n, agg, f, args.len(), min_count)?;
+        Ok((Some(st), served))
+    }
+
+    /// A request at `t` below the bars its group's state holds, served from
+    /// the group's second state (06-performance 3.5, Proposition 3.5): the
+    /// state the last such request left, when it holds `t` (Propositions
+    /// 3.3 and 3.4) or when `t` is after its last bar (brought up to `t`,
+    /// the new bars' anchors solved going down and then their conjunctions
+    /// going up, as the walk from `t` solves them); otherwise the walk's,
+    /// whose state is kept in its place; trimmed to `N′` anchored bars after
+    /// serving, requests in time order needing no more. `false` with the
+    /// answer where a bar has more than one solution: on that, and on a
+    /// halt, the group's states are dropped, as the request that walks
+    /// drops the group's state (the caller drops the first).
+    #[allow(clippy::too_many_arguments)]
+    fn rows_serve_below(
+        &mut self,
+        cr: &Arc<CompiledRule>,
+        plan: &RowsPlan,
+        env: &[Option<Value>],
+        key: WindowKey,
+        t: i64,
+        n: usize,
+        agg: &str,
+        f: Option<Function>,
+        args: &[Expr],
+        min_count: i64,
+    ) -> Result<(bool, Option<Served>), RunError> {
+        let kept = self.rows_behind.remove(&key).filter(|st| st.from_start || st.anchors.front().is_some_and(|&first| first <= t));
+        let st = match kept {
+            Some(st) if t > st.upto => {
+                let all: Vec<i64> = self.domain(cr, env)?.range((std::ops::Bound::Excluded(st.upto), std::ops::Bound::Included(t))).copied().collect();
+                // The walk's anchor pass from `t` down over the bars after
+                // the state's last: where it finds `N′` anchored bars before
+                // reaching the state, the walk lies within them and replaces
+                // the state; otherwise it goes on into the state's bars.
+                let need = rows_kept(n);
+                let (mut found, mut from) = (0usize, 0usize);
+                let mut anchored = vec![false; all.len()];
+                for i in (0..all.len()).rev() {
+                    anchored[i] = self.rows_anchor_at(cr, plan, env, all[i])?;
+                    if anchored[i] {
+                        found += 1;
+                    }
+                    if found >= need {
+                        from = i;
+                        break;
+                    }
+                }
+                let (bars, anchored) = (&all[from..], &anchored[from..]);
+                let whole = found >= need;
+                let mut up: Box<RowsState> = if whole { Box::default() } else { st };
+                for (i, &t1) in bars.iter().enumerate() {
+                    let solved = self.rows_solve_bar(cr, plan, env, t1, Some(anchored[i]))?;
+                    if !self.rows_feed_solved(cr, args, agg, &mut up, t1, solved)? {
+                        return Ok((false, None));
+                    }
+                }
+                up.upto = t;
+                if whole {
+                    // The walk's own state: it does not reach the first bar.
+                    up.from_start = false;
+                }
+                up
+            }
+            Some(st) => st,
+            None => {
+                let (bars, anchored, from_start) = self.rows_walk(cr, plan, env, t, n)?;
+                let mut st: Box<RowsState> = Box::default();
+                st.from_start = from_start;
+                for (i, &t1) in bars.iter().enumerate() {
+                    let solved = self.rows_solve_bar(cr, plan, env, t1, Some(anchored[i]))?;
+                    if !self.rows_feed_solved(cr, args, agg, &mut st, t1, solved)? {
+                        return Ok((false, None));
+                    }
+                }
+                st.upto = st.upto.max(t);
+                st
+            }
         };
-        Ok((st, served))
+        match self.rows_serve_behind(cr, plan, env, st, t, n, agg, f, args, min_count)? {
+            (Some(mut st), served) => {
+                st.trim(n);
+                self.rows_behind.insert(key, st);
+                Ok((true, served))
+            }
+            (None, served) => Ok((false, served)),
+        }
+    }
+
+    /// Whether the anchor of a rows window holds at `t1`, as the walk reads
+    /// it (`rows_walk_from`): a lookup where `anchor_holds` answers, solved
+    /// otherwise. A run whose stores are trimmed is not asked (the guard of
+    /// 06-performance 3.5).
+    fn rows_anchor_at(&mut self, cr: &Arc<CompiledRule>, plan: &RowsPlan, env: &[Option<Value>], t1: i64) -> Result<bool, RunError> {
+        if plan.anchor.is_empty() {
+            return Ok(true);
+        }
+        if let Some((rel, ent)) = self.anchor_probe(cr, plan, env) {
+            let mut key: super::MemoKey = (rel, vec![Value::Time(t1)]);
+            if let Some(a) = self.anchor_holds(rel, &ent, t1, &mut key) {
+                return Ok(a);
+            }
+        }
+        let mut e = env.to_vec();
+        e[plan.wslot] = Some(Value::Time(t1));
+        Ok(!self.solve(cr, &plan.anchor, vec![e])?.is_empty())
     }
 
     /// The window at `t` as a group first asked there is served: a walk

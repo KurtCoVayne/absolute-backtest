@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
 --- a/crates/abt-kernel/src/kernel/eval.rs
 +++ b/crates/abt-kernel/src/kernel/eval.rs
-@@ -3657,7 +3657,7 @@
-                 // No anchored bar held: the walk is made as a new group's.
-                 return Err((Some(st), RunError::Internal("a group behind its last bar holds no anchored bar".into())));
+@@ -3679,7 +3679,7 @@
+             let Some(&first) = st.anchors.front() else {
+                 return Err(RunError::Internal("a group behind its last bar holds no anchored bar".into()));
              };
--            let (bars, anchored, from_start) = match self.rows_walk_from(cr, plan, env, first - 1, need - held) {
-+            let (bars, anchored, from_start) = match self.rows_walk_from(cr, plan, env, first - 1, need - held + 1) {
-                 Ok(w) => w,
-                 Err(e) => return Err((Some(st), e)),
-             };
+-            let (bars, anchored, from_start) = self.rows_walk_from(cr, plan, env, first - 1, need - held)?;
++            let (bars, anchored, from_start) = self.rows_walk_from(cr, plan, env, first - 1, need - held + 1)?;
+             let mut below: Box<RowsState> = Box::default();
+             for (i, &t1) in bars.iter().enumerate() {
+                 let solved = self.rows_solve_bar(cr, plan, env, t1, Some(anchored[i]))?;

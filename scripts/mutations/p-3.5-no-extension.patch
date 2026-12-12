@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
 --- a/crates/abt-kernel/src/kernel/eval.rs
 +++ b/crates/abt-kernel/src/kernel/eval.rs
-@@ -3652,7 +3652,7 @@
-     ) -> Result<(Box<RowsState>, Option<Served>), (Option<Box<RowsState>>, RunError)> {
+@@ -3675,7 +3675,7 @@
+     ) -> Result<(Option<Box<RowsState>>, Option<Served>), RunError> {
          let need = rows_kept(n);
          let held = st.anchors.partition_point(|a| *a <= t);
 -        if held < need && !st.from_start {
 +        if held < n && !st.from_start {
              let Some(&first) = st.anchors.front() else {
-                 // No anchored bar held: the walk is made as a new group's.
-                 return Err((Some(st), RunError::Internal("a group behind its last bar holds no anchored bar".into())));
+                 return Err(RunError::Internal("a group behind its last bar holds no anchored bar".into()));
+             };

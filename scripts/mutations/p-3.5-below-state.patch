@@ -1,4 +1,4 @@
-# proposition: 06-performance 3.5, guard: a request below the bars a group's state holds is served by the walk
+# proposition: 06-performance 3.5, guard: a request below the bars a group's state holds is not served from that state
 # mutation: a request below the state's held bars goes to the state
 # test: cargo test -p abt-tests --test rows_backward
 # Applied by scripts/mutate.sh; the test must fail under it.
@@ -11,6 +11,6 @@ diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel
          // or the group's first bar where it reaches it) is the walk's.
 -        let held = original.as_ref().is_some_and(|st| st.from_start || st.anchors.front().is_some_and(|&first| first <= t));
 +        let held = original.is_some();
-         if backward && held && self.cfg.rows_backward && !self.cfg.trim_stores && !(self.cfg.running_sums && moment_aggregate(agg)) {
-             let st = original.take().expect("a backward request has a state");
-             return match self.rows_serve_behind(cr, &plan, env, st, t, n, agg, f, args, min_count) {
+         let guarded = self.cfg.rows_backward && !self.cfg.trim_stores && !(self.cfg.running_sums && moment_aggregate(agg));
+         // Below the group's state: its second state, kept from the last
+         // such request, brought up to `t` or made by the walk (06-performance

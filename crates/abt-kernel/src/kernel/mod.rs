@@ -3052,6 +3052,9 @@ pub struct Kernel<'p> {
     /// Per (rule, literal): what an aggregation's calls share.
     pub(crate) agg_plans: FxHashMap<(usize, usize), Arc<eval::AggPlan>>,
     pub(crate) rows_state: FxHashMap<eval::WindowKey, Box<eval::RowsState>>,
+    /// Per rows window group, the state of its requests below the bars its
+    /// first state holds (06-performance 3.5, Proposition 3.5).
+    pub(crate) rows_behind: FxHashMap<eval::WindowKey, Box<eval::RowsState>>,
     /// The rows window groups' states dense by entity, one table per group
     /// with a state per entity (`eval::RowsPlan::ent`).
     pub(crate) ent_rows: Vec<eval::EntRows>,
@@ -4183,6 +4186,7 @@ impl<'p> Kernel<'p> {
             rows_plans: Default::default(),
             agg_plans: Default::default(),
             rows_state: Default::default(),
+            rows_behind: Default::default(),
             ent_rows: Vec::new(),
             rows_replay: Vec::new(),
             row_steps: vec![0; prog.rules.len()],
@@ -4646,6 +4650,7 @@ impl<'p> Kernel<'p> {
     pub(crate) fn clear_rows_states(&mut self) {
         self.rows_state.clear();
         self.ent_rows.iter_mut().for_each(eval::EntRows::clear);
+        self.rows_behind.clear();
     }
 
     /// Insert one primitive fact (already in the kernel's symbol order) and
@@ -4936,6 +4941,7 @@ impl<'p> Kernel<'p> {
             anchored.retain(|t| *t < key);
         }
         self.rows_state.retain(|_, st| st.forget_from(key));
+        self.rows_behind.clear();
         for group in &mut self.ent_rows {
             group.forget_from(key);
         }
