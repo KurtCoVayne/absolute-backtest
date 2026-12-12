@@ -220,6 +220,72 @@ fn a_request_below_a_groups_state_walks() {
     let (walked, served) = (asked(false), asked(true));
     assert!(walked.4 >= 1, "the request below is not behind its groups' last bars");
     assert_eq!(walked, served);
+    // A bad close between the request and the state's first bar: the walk
+    // from the request does not reach it, so neither does the request;
+    // served from the state (extended down from its first bar) it would.
+    let low = 150 - 2 * KEPT;
+    let ds = with_close(ds.clone(), "E1", times[low + 10], 0.0);
+    let (walked, _) = asked_at(&p, &ds, &times, 150, &[low], false);
+    let (served, _) = asked_at(&p, &ds, &times, 150, &[low], true);
+    assert!(!walked[0].contains("halt"), "{:?}", walked);
+    assert_eq!(walked, served);
+}
+
+/// `lg` asked of a kernel loaded whole at `top`, then at each of `asked`
+/// in turn: each answer, or the halt, as text; and the walks made after
+/// the first request.
+fn asked_at(p: &Program, ds: &Dataset, times: &[i64], top: usize, asked: &[usize], backward: bool) -> (Vec<String>, usize) {
+    let mut k = common::loaded_kernel(p, ds, config(p, backward));
+    let _ = k.query("lg", times[top], &[]).unwrap();
+    let before = k.stats().rows_walks;
+    let answers = asked
+        .iter()
+        .map(|&i| match k.query("lg", times[i], &[]) {
+            Ok(rows) => format!("{} {:?}", i, rows),
+            Err(e) => format!("{} halt {}", i, e),
+        })
+        .collect();
+    (answers, k.stats().rows_walks - before)
+}
+
+/// Requests below the bars a group's state holds, in time order, as the
+/// observed relations' ledger asks them after a run (MW14's 1990 weeks):
+/// served from the group's second state, brought up a bar at a time, each
+/// answer the walk's, with one walk where the switch off makes one a
+/// request; a request then below the second state walks again; and with a
+/// bad close among the bars brought up, each request halts where the walk
+/// from it halts, and the request after it too (06-performance 3.5,
+/// Proposition 3.5).
+#[test]
+fn requests_below_a_groups_state_in_time_order_are_the_walks() {
+    let ds = abt_kernel::data::synthetic_for_program(&late_recursion(0), &["AAA", "BBB"], (2020, 1, 6), 160, 7);
+    let times = times_of(&ds, "E1");
+    let p = late_recursion(0);
+    // In time order, then below the second state, then a jump of more than
+    // N′ anchored bars past it (the walk lies within the new bars).
+    let asked: Vec<usize> = (5..40).chain([2, 3, 4]).chain([90, 91, 92]).collect();
+    let (walked, w0) = asked_at(&p, &ds, &times, 150, &asked, false);
+    let (served, w1) = asked_at(&p, &ds, &times, 150, &asked, true);
+    assert!(walked.iter().all(|a| !a.contains("halt")), "{:?}", walked);
+    assert_eq!(walked, served);
+    assert!(w0 >= asked.len(), "{} walks for {} requests", w0, asked.len());
+    assert!(4 * w1 <= w0, "served from the second state the requests walk {} times, {} with the switch off", w1, w0);
+    // A jump past the second state over a bad close the walk from the
+    // request does not reach (the walk lies within the bars after the state):
+    // no halt, as no halt for the walk.
+    let ds_jump = with_close(ds.clone(), "E1", times[30], 0.0);
+    let jump: Vec<usize> = (5..21).chain([70, 71]).collect();
+    let (walked, _) = asked_at(&p, &ds_jump, &times, 150, &jump, false);
+    let (served, _) = asked_at(&p, &ds_jump, &times, 150, &jump, true);
+    assert!(walked.iter().all(|a| !a.contains("halt")), "{:?}", walked);
+    assert_eq!(walked, served);
+    for bad in [12, 39] {
+        let ds = with_close(ds.clone(), "E1", times[bad], 0.0);
+        let (walked, _) = asked_at(&p, &ds, &times, 150, &asked, false);
+        let (served, _) = asked_at(&p, &ds, &times, 150, &asked, true);
+        assert_eq!(walked, served, "bad close at bar {}", bad);
+        assert!(walked.iter().any(|a| a.contains("halt")), "bad close at bar {}: {:?}", bad, walked);
+    }
 }
 
 /// The guard: under running sums (`numerics running`) a moment aggregate is

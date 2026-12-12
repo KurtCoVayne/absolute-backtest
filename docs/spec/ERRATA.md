@@ -5172,6 +5172,35 @@ batch driver agree on every corpus program. Each bless since:
   (a checkpoint at every bar). Falsified:
   `scripts/mutations/e-240-one-rate.patch`,
   `scripts/mutations/e-240-checkpoint.patch`.
+- **E-241 (06-performance 3.5, Proposition 3.5, E-237; a rows window
+  asked below its group's state walked afresh at each request).** Found
+  by a diagnostic of MW14 on real history after E-237: 80,519 of its
+  97,952 window walks are made after its last barrier, by the ledger of
+  `scale` and `latched` read at the 1990 weeks before `first_trade`
+  (`scale` → `crowded` → `latched` → `latch` → `enter` → `ranked` →
+  `scored` → `eligible`, and `ma`, `clenow`): requests in time order
+  below the states the run left, each answered by a walk from the
+  group's first bar and dropped. Such a request is now served from a
+  second state of the group (`Kernel::rows_behind`), which the last such
+  request left: by Propositions 3.3 and 3.4 when it holds the bar; when
+  the bar is after its last, the walk's anchor pass from the bar down
+  over the bars after it decides whether the walk lies within them (its
+  state then replaces the second) or goes on into the second state's
+  bars (which is then brought up over them, their conjunctions solved
+  going up); below it, by the walk, whose state replaces it. A request
+  that halts, or meets a bar of more than one solution, drops the
+  group's states, as the request that walks drops the group's state:
+  the requests after it go on as in the run that walks (a state kept
+  over a halt would serve them where the run that walks feeds a new
+  state forward over the bar that halted). Within E-237's guard. Debug
+  builds make the walk beside each request and compare. Tests:
+  `abt-tests/tests/rows_backward.rs`
+  (`requests_below_a_groups_state_in_time_order_are_the_walks`, and the
+  case of a bad close between a request and the state in
+  `a_request_below_a_groups_state_walks`). Falsified by
+  `scripts/mutations/p-3.5-bring-up-whole.patch`,
+  `p-3.5-keep-state-on-halt.patch` and `p-3.5-below-state.patch`
+  (rewritten for the guard it now tests).
 - **E-217 (Q-3.1, E-95, K-5.2; a split during a held position, and a
   reversal, were no round trip).** The round trips (`trades`,
   `profit_factor`, `hit_rate`, `avg_win_loss`, `avg_trade`,

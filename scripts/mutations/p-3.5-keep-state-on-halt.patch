@@ -1,0 +1,16 @@
+# proposition: 06-performance 3.5: a request served below its group's state that halts drops the group's state, as the request that walks drops it
+# mutation: the group's state is put back after a halt
+# test: cargo test -p abt-tests --test rows_backward
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -3497,7 +3497,7 @@
+             // The group's state stays where the request succeeded; on a halt
+             // or a bar of more than one solution it is dropped, as the
+             // request that walks drops it.
+-            if let (Ok((true, _)), Some(st)) = (&served, original.take()) {
++            if let (_, Some(st)) = (&served, original.take()) {
+                 self.group_put(at, st);
+             }
+             let served = served.map(|(_, s)| s);
