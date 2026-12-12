@@ -1362,6 +1362,11 @@ pub fn main_with(raw: Vec<String>) {
                     eprintln!("{}", w);
                 }
             }
+            // A program that does not mean what it says (A014, A015; E-232,
+            // E-236), said where the run starts whatever its options.
+            for w in compiled.analysis.warnings.iter().filter(|w| w.code == "A014" || w.code == "A015") {
+                eprintln!("{}", w);
+            }
             let lowered = compiled.lowered.clone();
             // The batch kernel takes the facts over when nothing reads the
             // dataset after the run (one copy of the data in memory).

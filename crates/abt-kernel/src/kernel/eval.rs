@@ -2313,14 +2313,18 @@ impl<'p> Kernel<'p> {
                 Builtin::MonthStart { t } => {
                     let at = self.time_of(cr, t, env)?;
                     let prev = self.domain_of_term(cr, t, env)?.range(..at).next_back().copied();
-                    if prev.map(|p| time::month_key(p) != time::month_key(at)).unwrap_or(true) {
+                    // A month of trade dates on a class that trades in
+                    // sessions, as `months(1)` (ERRATA E-219).
+                    let month = |x: i64| time::period_key_on(&Cal::Months(1), x, self.prog.trade_dates);
+                    if prev.map(|p| month(p) != month(at)).unwrap_or(true) {
                         out.push_env(env);
                     }
                 }
                 Builtin::DayStart { t } => {
                     let at = self.time_of(cr, t, env)?;
                     let prev = self.domain_of_term(cr, t, env)?.range(..at).next_back().copied();
-                    if prev.map(|p| time::day_key(p) != time::day_key(at)).unwrap_or(true) {
+                    let day = |x: i64| time::civil_day(x, self.prog.trade_dates);
+                    if prev.map(|p| day(p) != day(at)).unwrap_or(true) {
                         out.push_env(env);
                     }
                 }

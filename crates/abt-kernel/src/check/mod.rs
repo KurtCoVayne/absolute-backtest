@@ -433,6 +433,11 @@ pub struct Program {
     /// The instrument class and its unit word (`shares`, `contracts`).
     pub class: String,
     pub unit: String,
+    /// Whether the class trades in sessions (it has a `session` relation:
+    /// futures): its `days`, `weeks`, `months` and `years`, and
+    /// `day_start` and `month_start`, file a bar under its trade date, not
+    /// its UTC date (A-D46; ERRATA E-219).
+    pub trade_dates: bool,
     /// The base resolution of the class (the finest bars the demand reads).
     pub base: Resolution,
     pub demand: Demand,
@@ -2449,9 +2454,11 @@ impl<'a> Checker<'a> {
             calendar: self.root.clock.as_ref().map(|c| c.on.0.clone()).unwrap_or_else(|| "base".into()),
             offset: self.clock_offset,
         };
+        let trade_dates = self.class_name == "future" || self.class.is_some_and(|c| c.rels.iter().any(|r| r.name == "session"));
         let program = Program {
             strategy: self.root.name.clone(),
             class: self.class_name,
+            trade_dates,
             unit: self.unit_word,
             base: self.base,
             demand: self.demand,

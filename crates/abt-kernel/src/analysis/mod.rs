@@ -9,6 +9,7 @@
 pub mod ai;
 pub mod domains;
 pub mod levels;
+pub mod meaning;
 pub mod structure;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -171,6 +172,11 @@ pub fn analyse(prog: &Program, nir: &Nir, stats: Option<&Statistics>, margin_log
     let mut a = ai::interpret(prog, st, stats, margin_log2);
     a.levels = levels::levels(prog);
     a.warnings.extend(levels::warnings(&a.levels));
+    // A014 and A015 (E-232, E-236): a program that does not mean what it
+    // says; one warning per distinct text (a library rule's instances).
+    let mut seen: BTreeSet<String> = a.warnings.iter().map(|w| w.to_string()).collect();
+    let more = meaning::session_lags(prog).into_iter().chain(meaning::survivorship(prog, &a.demanded));
+    a.warnings.extend(more.filter(|w| seen.insert(w.to_string())));
     a
 }
 

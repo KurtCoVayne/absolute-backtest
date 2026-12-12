@@ -1,0 +1,16 @@
+# proposition: compiler design 3.10 A015 (E-236): a `member` read in any rule the run derives gates the universe, not only in the universe's own rules
+# mutation: only the universe's rules are searched for `member`
+# test: cargo test -p abt-tests --test analysis
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/analysis/meaning.rs b/crates/abt-kernel/src/analysis/meaning.rs
+--- a/crates/abt-kernel/src/analysis/meaning.rs
++++ b/crates/abt-kernel/src/analysis/meaning.rs
+@@ -164,7 +164,7 @@ pub fn survivorship(prog: &Program, demanded: &BTreeSet<String>) -> Option<Warni
+     }
+     // A rule the run derives that reads membership, gate or exclusion.
+     let reads_member = prog.rules.iter().any(|r| {
+-        if r.head.name != "universe" && r.head.name != "decide" && !demanded.contains(&r.head.name) {
++        if r.head.name != "universe" {
+             return false;
+         }
+         let mut found = false;

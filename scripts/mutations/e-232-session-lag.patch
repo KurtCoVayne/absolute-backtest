@@ -1,0 +1,16 @@
+# proposition: compiler design 3.10 A014 (E-232): a lag by a duration with a clock part on a session label is warned, a whole number of days is not
+# mutation: the clock-part test reversed: whole days warned, clock durations not
+# test: cargo test -p abt-tests --test analysis
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/analysis/meaning.rs b/crates/abt-kernel/src/analysis/meaning.rs
+--- a/crates/abt-kernel/src/analysis/meaning.rs
++++ b/crates/abt-kernel/src/analysis/meaning.rs
+@@ -77,7 +77,7 @@ pub fn session_lags(prog: &Program) -> Vec<Warning> {
+                     None => return,
+                 }
+             };
+-            let Some(d) = durations(prog, &rule.unit, n).into_iter().find(|d| d.nanos != 0) else { return };
++            let Some(d) = durations(prog, &rule.unit, n).into_iter().find(|d| d.nanos == 0) else { return };
+             out.push(Warning {
+                 code: "A014".into(),
+                 rule: Some(prog.rule_label(ri)),

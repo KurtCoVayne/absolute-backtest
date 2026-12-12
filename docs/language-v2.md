@@ -160,8 +160,8 @@ Calendars are declared, not fixed. The declarable constructors are:
 | --- | --- | --- |
 | `base` | singletons | the bar |
 | `minutes(n)`, `hours(n)` (for a sub-daily base whose bar divides them) | the base bars whose closes fall in one UTC period of n minutes (`hours(n)`: 60n), `(k·n, (k+1)·n]` from the epoch: `hours(2)` holds the bars closing after 12:00 up to 14:00 (E-124) | the period's last bar |
-| `days` (for a sub-daily base) | the base bars of one civil date | the day's last bar |
-| `weeks(n)`, `months(n)`, `years(n)` | n consecutive civil weeks, months, years, anchored at the domain's first element or at a named anchor date | the period's last bar |
+| `days` (for a sub-daily base) | the base bars of one civil date: the UTC date, and on a class that trades in sessions (futures) the trade date, the New York date of the bar's time moved past the session break at 17:45 New York (a session that opens on Sunday evening is Monday's; E-219) | the day's last bar |
+| `weeks(n)`, `months(n)`, `years(n)` | n consecutive civil weeks, months, years, anchored at the domain's first element or at a named anchor date; on a class that trades in sessions, of trade dates (a week, a month, a year is that of the bar's trade date, so each is a union of trade days; E-219) | the period's last bar |
 | `sessions` (a class property, futures and intraday equities) | the base bars of one trading session of the instrument | the session's last bar |
 | `on(E)` for an event relation E(@T) | the bars from one event to the next | the bar before the next event |
 
@@ -277,6 +277,12 @@ derives S1 < Open(S) < T, so S1 is a causal key for session-calendar
 relations. A rule at a base bar that reads `atr(A, S, V)` at its own session
 is rejected by WF-6, which is the static form of the as-of fix recorded in
 `docs/assessment.md` ("a minute rule could read the day's own bar intraday").
+`lag(S, d, S0)` on a session label steps the sessions calendar too: S0 is
+the latest label at or before S − d, so for a clock duration shorter than a
+session (`8h`, `1min`) it is the session before, never a time d before the
+close; the analysis warns (A014, E-232). A time within the session is
+`T1 in session(T, [a, b))`, and the session of the bar d back is
+`lag(T, d, T0), session_of(A, T0, S0)`.
 
 A signature may list a finite set of calendars, `@X: session | base`; the
 rule is instantiated on each (calendar polymorphism over a listed finite set,

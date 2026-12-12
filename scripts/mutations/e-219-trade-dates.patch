@@ -1,0 +1,15 @@
+# proposition: ERRATA E-219: on a class that trades in sessions a civil calendar (days, weeks, months, years) keys a bar by its trade date
+# mutation: the kernel keys every civil period by the UTC date, as before E-219
+# test: cargo test -p abt-tests --test level_runs a_futures_day_week_and_month_are_of_trade_dates
+# Applied by scripts/mutate.sh; the test must fail under it.
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -3663,7 +3663,7 @@
+                 civil => {
+                     let mut last: BTreeMap<i64, i64> = BTreeMap::new();
+                     for &t in &base_bars {
+-                        let k = time::period_key_on(civil, t, prog.trade_dates);
++                        let k = time::period_key_on(civil, t, false);
+                         let e = last.entry(k).or_insert(t);
+                         if t > *e {
+                             *e = t;

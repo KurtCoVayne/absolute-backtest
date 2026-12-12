@@ -199,6 +199,69 @@ pub fn add_duration(t: i64, months: i64, days: i64, nanos: i64) -> i64 {
     add_months(t, months) + days * NANOS_PER_DAY + nanos
 }
 
+/// The days (since the epoch) New York's daylight time starts and ends in
+/// year `y` under the US rules: the second Sunday of March to the first
+/// Sunday of November since 2007, the first Sunday of April to the last of
+/// October from 1987, the last Sunday of April to the last of October from
+/// 1967 (from January 6 in 1974 and February 23 in 1975); none before.
+fn new_york_daylight(y: i64) -> Option<(i64, i64)> {
+    // The Sunday on or after a date; 1970-01-01 was a Thursday, so
+    // (x + 4) mod 7 is 0 on a Sunday.
+    let sunday_from = |m: u32, d: u32| {
+        let x = days_from_civil(y, m, d);
+        x + (7 - (x + 4).rem_euclid(7)) % 7
+    };
+    let last_sunday = |m: u32| sunday_from(m, days_in_month(y, m) - 6);
+    match y {
+        _ if y >= 2007 => Some((sunday_from(3, 8), sunday_from(11, 1))),
+        _ if y >= 1987 => Some((sunday_from(4, 1), last_sunday(10))),
+        1974 => Some((days_from_civil(1974, 1, 6), last_sunday(10))),
+        1975 => Some((days_from_civil(1975, 2, 23), last_sunday(10))),
+        _ if y >= 1967 => Some((last_sunday(4), last_sunday(10))),
+        _ => None,
+    }
+}
+
+/// How far New York's clock is behind UTC on a civil day (days since the
+/// epoch), in nanoseconds: four hours in daylight time, five otherwise, as
+/// it is from the day's 02:00 on (the hour the clock changes at). The
+/// futures adapter places its daily break with it (ERRATA E-176).
+pub fn new_york_offset_on(day: i64) -> i64 {
+    let (y, _, _) = civil_from_days(day);
+    match new_york_daylight(y) {
+        Some((start, end)) if start <= day && day < end => 4 * NANOS_PER_HOUR,
+        _ => 5 * NANOS_PER_HOUR,
+    }
+}
+
+/// How far New York's clock is behind UTC at the instant `t`: daylight time
+/// starts at 02:00 standard time (07:00 UTC) and ends at 02:00 daylight
+/// time (06:00 UTC).
+pub fn new_york_offset_at(t: i64) -> i64 {
+    let (y, _, _) = civil_from_days(t.div_euclid(NANOS_PER_DAY));
+    match new_york_daylight(y) {
+        Some((start, end)) if start * NANOS_PER_DAY + 7 * NANOS_PER_HOUR <= t && t < end * NANOS_PER_DAY + 6 * NANOS_PER_HOUR => 4 * NANOS_PER_HOUR,
+        _ => 5 * NANOS_PER_HOUR,
+    }
+}
+
+/// The session break a trade date turns at: 17:45 in New York, the
+/// futures adapter's default break (ERRATA E-108), inside CME Globex's
+/// daily pause.
+pub const TRADE_DATE_BREAK: i64 = 17 * NANOS_PER_HOUR + 45 * NANOS_PER_MINUTE;
+
+/// The trade date of a bar at `t` (ERRATA E-219), as days since the epoch:
+/// the New York date of `t` moved past the session break, `t + 6h15m`. A
+/// Globex session that opens at 18:00 New York is the next date's, and
+/// one that closes at 17:00 its own. A daily bar labelled at its date's
+/// 00:00 UTC has its UTC date, and so has a bar from 00:00 to 21:44 UTC.
+/// The key is monotone in `t`: New York's date never steps back (its clock
+/// repeats 01:00 to 02:00, inside one date).
+pub fn trade_day(t: i64) -> i64 {
+    let moved = t.saturating_add(NANOS_PER_DAY - TRADE_DATE_BREAK);
+    moved.saturating_sub(new_york_offset_at(moved)).div_euclid(NANOS_PER_DAY)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -214,5 +277,65 @@ mod tests {
         assert_eq!(Time::parse_iso("2024-01-08T09:30"), Some(Time::from_secs(1_704_706_200)));
         assert_eq!(Time::parse_iso("2024-02-30"), None);
         assert_eq!(Time::parse_iso("2024-01-08T09:30:00.5"), Some(Time(1_704_706_200 * NANOS_PER_SECOND + 500_000_000)));
+    }
+
+    fn day(s: &str) -> i64 {
+        parse_timestamp(s).unwrap().div_euclid(NANOS_PER_DAY)
+    }
+
+    #[test]
+    fn new_yorks_clock_follows_the_us_rules() {
+        let at = |s: &str| new_york_offset_at(parse_timestamp(s).unwrap()) / NANOS_PER_HOUR;
+        // 2024: from 2024-03-10 07:00 UTC to 2024-11-03 06:00 UTC.
+        assert_eq!((at("2024-03-10T06:59:59"), at("2024-03-10T07:00:00")), (5, 4));
+        assert_eq!((at("2024-11-03T05:59:59"), at("2024-11-03T06:00:00")), (4, 5));
+        // 2006: the first Sunday of April to the last of October.
+        assert_eq!((at("2006-04-02T06:00:00"), at("2006-04-02T08:00:00")), (5, 4));
+        assert_eq!((at("2006-10-29T05:00:00"), at("2006-10-29T07:00:00")), (4, 5));
+        assert_eq!((at("1980-04-27T08:00:00"), at("1980-04-20T08:00:00")), (4, 5));
+        assert_eq!(at("1960-07-01"), 5);
+        // A day's offset from its 02:00, for the adapter's break.
+        assert_eq!(new_york_offset_on(day("2024-03-10")) / NANOS_PER_HOUR, 4);
+        assert_eq!(new_york_offset_on(day("2024-03-09")) / NANOS_PER_HOUR, 5);
+        assert_eq!(new_york_offset_on(day("2024-11-03")) / NANOS_PER_HOUR, 5);
+    }
+
+    #[test]
+    fn a_trade_date_turns_at_the_session_break_in_new_york() {
+        let td = |s: &str| trade_day(parse_timestamp(s).unwrap());
+        // A Sunday-evening open is Monday's, in winter (23:00 UTC is 18:00
+        // New York) and in summer (22:00 UTC).
+        assert_eq!(td("2024-01-07T23:01:00"), day("2024-01-08"));
+        assert_eq!(td("2024-06-02T22:01:00"), day("2024-06-03"));
+        // The close is its own date's: 17:00 New York.
+        assert_eq!(td("2024-01-08T22:00:00"), day("2024-01-08"));
+        assert_eq!(td("2024-06-03T21:00:00"), day("2024-06-03"));
+        // 17:45 New York turns the date; a minute before does not.
+        assert_eq!(td("2024-01-08T22:44:00"), day("2024-01-08"));
+        assert_eq!(td("2024-01-08T22:45:00"), day("2024-01-09"));
+        assert_eq!(td("2024-06-03T21:45:00"), day("2024-06-04"));
+        // A month and a year turn inside a session.
+        assert_eq!(td("2024-03-31T22:01:00"), day("2024-04-01"));
+        assert_eq!(td("2023-12-31T23:01:00"), day("2024-01-01"));
+        // Equities keep their UTC dates: a daily bar at its date's 00:00
+        // UTC, and the minutes from 09:00 to 21:30 UTC, every day of
+        // thirty years, either side of every change of New York's clock.
+        for d in day("1995-01-01")..=day("2026-12-31") {
+            let midnight = d * NANOS_PER_DAY;
+            assert_eq!(trade_day(midnight), d);
+            for m in (9 * 60..=21 * 60 + 30).step_by(15) {
+                assert_eq!(trade_day(midnight + m * NANOS_PER_MINUTE), d, "{}", Time(midnight + m * NANOS_PER_MINUTE).iso());
+            }
+        }
+        // Monotone: never a step back, minute by minute across both
+        // changes of the clock.
+        let mut t = parse_timestamp("2024-03-08").unwrap();
+        let mut last = trade_day(t);
+        while t < parse_timestamp("2024-11-06").unwrap() {
+            t += NANOS_PER_MINUTE;
+            let k = trade_day(t);
+            assert!(k == last || k == last + 1, "{}", Time(t).iso());
+            last = k;
+        }
     }
 }

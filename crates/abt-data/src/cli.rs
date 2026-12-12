@@ -69,7 +69,7 @@ struct Args {
     flags: Vec<String>,
 }
 
-const FLAGS: [&str; 6] = ["json", "explain", "dry-run", "sources", "measure", "tails"];
+const FLAGS: [&str; 7] = ["json", "explain", "dry-run", "sources", "measure", "tails", "ticks"];
 
 fn parse(args: &[String]) -> Args {
     let mut out = Args {
@@ -1003,7 +1003,7 @@ fn vendor_ingest(a: &Args, adapter: &str) {
         "databento" => {
             // `--ticks` is `query`'s flag (E-88); given here it would be
             // taken and read by nothing (E-182).
-            if a.opts.contains_key("ticks") {
+            if a.flags.iter().any(|f| f == "ticks") {
                 fail("--ticks is a flag of `query`; an ingest states a root's tick size with --tick-sizes 'ROOT=V;...'");
             }
             let mut settings = BTreeMap::new();
@@ -1210,5 +1210,21 @@ mod tests {
         assert_eq!(rows_of("equity.close at 2022-01-12 for K1 where P > 100 r <= 2022-01-12"), 1);
         let refused = parse_query(&store, "equity.close latest at 2022-01-12 for K1 where P > 100");
         assert!(refused.as_ref().is_err_and(|e| e.contains("`latest` takes no `where`")), "{:?}", refused.err());
+    }
+
+    /// ERRATA E-236 (d1 audit): `--ticks` is a flag of `query`, so it takes
+    /// no value: before or after the query's text, the text stays the query
+    /// and the flag is set. It was missing from `FLAGS`, so given last it
+    /// was refused as an option without a value and given first it took the
+    /// text as its value.
+    #[test]
+    fn ticks_is_a_flag_wherever_it_is_given() {
+        use super::parse;
+        let text = "equity.close over 2022-01-03..2022-01-07 for E1";
+        for args in [["query", "--ticks", text], ["query", text, "--ticks"]] {
+            let a = parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            assert_eq!(a.positional, vec![text.to_string()], "{:?}", args);
+            assert!(a.flags.iter().any(|f| f == "ticks") && !a.opts.contains_key("ticks"), "{:?}", args);
+        }
     }
 }

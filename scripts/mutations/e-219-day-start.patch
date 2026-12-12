@@ -1,0 +1,15 @@
+# proposition: ERRATA E-219: day_start on a class that trades in sessions starts a trade date
+# mutation: day_start compares UTC dates, as before E-219
+# test: cargo test -p abt-tests --test level_runs day_start_and_month_start_on_futures_are_of_trade_dates
+# Applied by scripts/mutate.sh; the test must fail under it.
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -2298,7 +2298,7 @@
+                 Builtin::DayStart { t } => {
+                     let at = self.time_of(cr, t, env)?;
+                     let prev = self.domain_of_term(cr, t, env)?.range(..at).next_back().copied();
+-                    let day = |x: i64| time::civil_day(x, self.prog.trade_dates);
++                    let day = |x: i64| time::civil_day(x, false);
+                     if prev.map(|p| day(p) != day(at)).unwrap_or(true) {
+                         out.push_env(env);
+                     }

@@ -3663,10 +3663,15 @@ impl<'p> Kernel<'p> {
                     let sym = sessions_root(&securities, &symbols, root, as_of.unwrap_or(0));
                     sym.and_then(|s| sessions.get(&s)).map(|v| v.iter().map(|(_, l)| *l).collect()).unwrap_or_default()
                 }
+                // On a class that trades in sessions a civil period is one
+                // of trade dates (ERRATA E-219). The key is monotone in the
+                // bar, so a period is the bars after the label before its
+                // own, the bucket the kernel and the data layer's pass read
+                // at the label (`decision_bucket`, `bucket(C)`).
                 civil => {
                     let mut last: BTreeMap<i64, i64> = BTreeMap::new();
                     for &t in &base_bars {
-                        let k = time::period_key(civil, t);
+                        let k = time::period_key_on(civil, t, prog.trade_dates);
                         let e = last.entry(k).or_insert(t);
                         if t > *e {
                             *e = t;

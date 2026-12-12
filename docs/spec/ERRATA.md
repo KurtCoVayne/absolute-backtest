@@ -4476,6 +4476,214 @@ batch driver agree on every corpus program. Each bless since:
   relation's description and resolves its `where` there (2,484,733 bars
   a run); the rows are those computed before. Falsified by
   `scripts/mutations/e-167-quiet-bar.patch`.
+- **E-219 (language-v2 3.1 and Definition 3.2, A-D46, E-105, E-108, E-176,
+  08-levels L-6.1; the civil calendars of futures were UTC periods).**
+  Found by the data audit on the futures store. `days`, `weeks(n)`,
+  `months(n)` and `years(n)` keyed each base bar by the UTC date of its
+  label (`time::period_key`: `day_key`, a Monday-00:00-UTC week, the UTC
+  month), whatever the class, and the kernel made each calendar's labels
+  the last base bar of each key (`Kernel::build`, the civil domains). A CME
+  Globex session opens at 18:00 New York the evening before (22:00 or
+  23:00 UTC) and closes at 17:00, so on futures a `days` bar held two
+  sessions' parts and closed one to two hours into the next session,
+  with a stub "day" of Sunday evening every week; a `weeks(1)` bar took in
+  the next trading week's Sunday-evening open and closed at its Sunday
+  23:59 UTC price; a month took in its next month's first evening. A-D46
+  states futures days by trade date; E-105 had noted the UTC day for the
+  hot store's ladder alone. On ES 2018 to 2024, 361 of 366 engine weeks
+  ended on a Sunday and 357 of 364 weekly closes differed from the
+  trading week's close, by 10.8 points on average (USD 542 a contract),
+  141.75 at most (the week labelled 2020-03-08 23:59 closed at 3,641.50
+  against Friday 2020-03-06's 3,783.25), 19 of 363 weekly returns of the
+  wrong sign; 54 of 82 monthly closes differed (5.2 points on average, 32
+  at most); 37 of the store's 50 roots had a session cut by a UTC Monday
+  every week, and 3,905 of 8,459 root-months a session cut by the month's
+  end. Now a class that trades in sessions (the class has a `session`
+  relation: futures; `Program::trade_dates`, set by the checker) files a
+  bar of its civil calendars under its trade date, `trade_date(t) =` the
+  New York date of `t + 6h15m`, the date the bar's time falls on once
+  moved past the session break at 17:45 New York
+  (`abt_wire::scalar::trade_day`, `TRADE_DATE_BREAK`): a day is a trade
+  date, a week the Monday-based week of the trade date (the session that
+  opens on Sunday evening is Monday's, in Monday's week), a month or a
+  year that of the trade date (`time::period_key_on`, `time::civil_day`).
+  Years change with the rest because a month of trade dates is no union
+  of UTC years (Monday 2024-01-01's session opens on December 31's
+  evening), and `Cal::refines` says months refine years. `day_start(T)`
+  and `month_start(T)` compare the same keys, so that they agree with
+  `days` and `months(1)` (on a sessions calendar of a CME root nothing
+  moves: a session's label is on its trade date). It is one boundary for
+  every instrument, so the civil calendars stay shared, not per
+  instrument. For every CME root the trade date is the date of the bar's
+  own session's label (a session runs 18:00 to 17:00 New York, inside one
+  trade date, and the adapter cuts sessions at the same 17:45 break), so
+  `days` on futures is the sessions, labelled at each session's last bar;
+  a session longer than a day (BTC and ETH, around the clock since June
+  2026) is cut into its trade days, each 24 hours its own. The key is
+  monotone in time (New York's date never steps back; its clock repeats
+  01:00 to 02:00 inside one date), so a label is still the last base bar
+  of its key and a bucket the bars after the label before it. New York's
+  clock is one function of the workspace (`abt_wire::scalar`:
+  `new_york_offset_at`, `new_york_offset_on`), which the futures adapter
+  now reads for its break and its windows (E-176) in place of its own
+  copy; it applies the US rules since 1967 where the copy applied 2007's
+  to every year, which moves nothing the futures store holds (it starts in
+  2010). Equities keep their keys: a daily bar is labelled at its date's
+  00:00 UTC and a minute bar between 09:00 and 21:44 UTC, each on its own
+  date under either rule, and the rule is not applied to their class.
+  The data layer has no key of its own to change: the aggregate pass and
+  a bucket read alone (`agg.rs`: `bucket(C)`, `BucketSpan`) cut a
+  calendar's buckets at the labels the kernel puts under the run's
+  namespace (`kernel.<run>.calendar_label`, `bind::stream_spec`), `(ℓ_prev,
+  ℓ]`, as the kernel's own buckets are (`Kernel::decision_bucket`), so a
+  level and the rows it summarises share one key (L-6.1) by construction;
+  the store's partitions stay UTC days and months (`store::bucket_span`),
+  and a trade day crosses a UTC day and the last evening's session of a
+  month crosses a UTC month, which the pass reads across. Its cache key
+  holds the clock's version, so no answer cut at the old labels is read
+  again. Nesting (L-2.3a, L-9.2: a coarser level made of a finer one,
+  specified, not built): weeks, months and years of trade dates nest in
+  trade days, and trade days in sessions only where a session is at most
+  one trade day; over BTC's and ETH's 24-hour sessions a day level cannot
+  be made of session levels. Guard G6 (each instrument's sessions apart,
+  L-9.3) is about each instrument's own sessions and is unchanged.
+  What changes for existing results: futures programs that use `days`,
+  `weeks(n)`, `months(n)` or `years(n)` (as the clock, a view's calendar,
+  a rule's calendar or a window's), or `day_start` and `month_start` on a
+  futures base calendar: their labels, so their bars, decision times,
+  fills and returns. A daily futures book on `days` decides at each
+  session's last bar (17:00 New York) where it decided at the UTC day's
+  last bar (23:59 UTC, two hours into the next session) and on a Sunday
+  stub day besides; a weekly book decides at Friday's session close, not
+  at Sunday 23:59 UTC. The audit's ES week of 2024-03-04: its bar was
+  labelled 2024-03-10 23:59 (a Sunday) and closed at 5,795.75, the Sunday
+  evening's last price; it is now labelled 2024-03-08 22:00 and closes at
+  5,800.00, Friday's session close, and the week of 2024-03-11 has its
+  bar in a run that ends on Friday 2024-03-15, where it had none. Not
+  changed: `sessions` and `sessions of "ROOT"`, `minutes(n)` and
+  `hours(n)` (UTC periods by E-124), the base calendar, a clock at an
+  offset in the session, daily session bars (`need bars @1d`, E-105:
+  labelled at the session's close, on its trade date), and every equity
+  and option program. Open, outside this change: a run's report on
+  `days` that is not its decision calendar still groups a futures run's
+  bars by UTC date in the query layer (`metrics::grouped`), and its
+  sessions days map a bar to the first session day on or after the bar's
+  UTC date (E-186), which puts a bar after 18:00 New York in the session
+  before its own; the simulator's daily limits count UTC days
+  (`sim/limits.rs`). Tests: `abt-wire` `scalar::tests::{new_yorks_clock_follows_the_us_rules,
+  a_trade_date_turns_at_the_session_break_in_new_york}` (the break in
+  winter and summer, months and years turning inside a session, the
+  equities' dates kept every day of thirty years, the key monotone minute
+  by minute across both changes of the clock); `kernel/time.rs`
+  `tests::a_class_that_trades_in_sessions_keys_its_civil_periods_by_trade_date`;
+  `abt-tests/tests/level_runs.rs`: `a_futures_day_week_and_month_are_of_trade_dates`
+  (a Globex market of two roots, sessions 18:00 to 17:00 New York across
+  the change to daylight time: a day is a session, its open the Sunday
+  evening's first bar and its close the session's last; six weeks, each
+  from a Sunday evening to a Friday close; March from February 29's
+  evening, April from March 31's), `day_start_and_month_start_on_futures_are_of_trade_dates`,
+  `a_futures_run_on_trade_dates_reads_levels_as_the_rows` (books on
+  `days`, `weeks(1)` and `months(1)` on levels, on the rows and with no
+  pushdown, bit for bit, the minutes partitioned by UTC day; on `days`
+  also cut at April 1's label, whose session opened on March 31's
+  evening), `an_equity_run_keeps_its_civil_periods` (an equity book on
+  `days` reading weekly and monthly closes is the same run, byte for
+  byte, with the trade dates' keys). Falsified by
+  `scripts/mutations/e-219-trade-dates.patch` and
+  `e-219-day-start.patch`.
+- **E-232 (language-v2 3.5 and Proposition 3.4, compiler design 3.10; a
+  `lag` by a clock duration on a session label stepped whole sessions,
+  and nothing said so).** Found by the audit on real data (confirmed
+  findings 1, 5 and 97). `session_of(A, T, S)` binds the label of T's
+  session, its last traded bar, and the sessions calendar holds only the
+  labels, so `lag(S, d, S0)` binds the latest label at or before S − d
+  (`kernel/eval.rs`, `Builtin::Lag`): for a clock duration shorter than a
+  session, the session before, the same for `1min` as for `8h`. A
+  model-written study program, `breakout_check_moc`, wrote "the last 8
+  hours of the session" as `lag(S, 8h, Start), lag(S, 1h, End), T >=
+  Start, T < End`: on NQ at 2024-04-10 15:00, S is 2024-04-10 21:00 and
+  Start and End are both 2024-04-09 21:00, so the entry window held at
+  no bar, the program never traded, and it checked clean. The kernel
+  does what section 3.5 says of the sessions calendar (`prev`, `rows` and
+  windows step the instrument's own sessions); the documents did not say
+  it of `lag`, and nothing warned. The semantics are kept. [D] The
+  analysis warns A014 (`analysis/meaning.rs::session_lags`) on a `lag`
+  whose anchor `session_of` binds in the rule or the elaborator puts on a
+  sessions calendar (`Program::var_cals`: a key on `sessions` or
+  `sessions of "R"`, a label `prev` or `lag` steps from one), and whose
+  length has a clock part (`h`, `min`, `s`), written as a literal or a
+  parameter's default or range bound. A whole number of days or months
+  is not warned: on a session label it is the session a calendar day (a
+  month) back, which is what it says (`lag(S, 1d)` is the session
+  before, Friday's over a weekend); a clock part only picks which earlier
+  label the as-of rule lands on, and an author who writes one means a
+  time. The warning names the forms that mean a time: `T1 in session(T,
+  [a, b))`, offsets from the session's open, and `lag(T, d, T0),
+  session_of(A, T0, S0)`, the session of the bar d back. It changes no
+  plan and no result: it is in the analysed stage, among the verifier's
+  tier-1 obligations as a warning, and printed where `abt run` starts
+  (`cli.rs`) whatever the run's options. `language-v2.md` 3.5 now states
+  `lag` on a session label. No corpus program warns (R8L steps its label
+  with `prev`). Tests: `abt-tests/tests/analysis.rs::a_lag_by_a_clock_duration_on_a_session_label_warns`
+  (the audit's rule, a length through a parameter, a key on the sessions
+  calendar), `::the_forms_that_work_on_sessions_do_not_warn`,
+  `::the_corpus_programs_that_warn_a014_and_a015`. Falsified by
+  `scripts/mutations/e-232-session-lag.patch`. Not changed here: finding
+  97's other half, that `session_of` binds a session's label (the time
+  of its last traded bar, which on a root whose last trade often comes
+  before the scheduled close is not known until then) from the session's
+  first bar.
+- **E-236 (K-3.2, compiler design 3.10, E-88, E-182; an equity program
+  over a store's whole population trades future index members, and
+  nothing said so; the data CLI's `--ticks` could not be given).** (1)
+  Found by the audit on real data (confirmed findings 37, 48 and 79). The
+  equity store of the audit holds every name that was ever an S&P 500
+  member over its span, each with its whole history: its population is
+  chosen by later index entry, so `listed` and `traded` on it are a
+  universe that knows the future (756 names; 282,166 of 2,080,091 bars
+  fall before the name's first member day, 181 such names on
+  2014-01-02). An equal-weight book of every listed name returned
+  11.23%/yr against 9.08%/yr for the members of the signal day, 2.15
+  points a year from 2014 to 2026 and positive in every year; a 12-1
+  momentum top-50 book 23.5% against 11.5%. The preconditions of K-3.2
+  check membership rows only for a binding that reads them, and a
+  program that never reads `member` ran without a word. [D] The analysis
+  warns A015 (`analysis/meaning.rs::survivorship`) on a program of the
+  equity class whose universe ranges over what the store holds (no
+  instruments table, no ticker or root in the data block, not every
+  universe rule naming its instrument by `A = "SPY"`, `ticker(A, _,
+  "SPY")` or a ticker in its head, not every decision of a named ticker,
+  a literal or an `Equity` parameter's) when no rule the run derives (a
+  universe or decide rule, or one decide reaches) reads `member`, as a
+  gate or as an exclusion (`not member(A, T, "ETF")`). The warning is
+  about survivorship in general, not about one store: the program cannot
+  know how a store's population was chosen, and over a store whose
+  listed universe no index selected it is right as written; the warning
+  says what to add, `member(A, T, "SPX")` in the universe with `need lists
+  "SPX"`, or the instruments by name. A warning, never a refusal; no plan
+  and no result changes. It is in the analysed stage, among the
+  verifier's tier-1 obligations, and printed where `abt run` starts.
+  Corpus: 16 of the 24 strategy programs warn, every one whose universe
+  is the listed names and that reads no `member` (`breakout_52w`,
+  `cash_buffer`, `long_short_quantile`, `low_vol_portfolio`,
+  `mean_reversion_zscore`, `momentum_top_n`, `monthly_rebalance`,
+  `opening_gap`, `price_floor`, `regime_momentum`, `relative_strength`,
+  `resampled_momentum`, `scale_in`, `sma_crossover`, `trailing_stop`,
+  `volume_spike`); they are examples of the language over synthetic
+  markets and are left as written. The six that gate on `SPX`, the pair
+  and the volatility target (named tickers), MW14 (`not member(A, T,
+  "ETF")`, its `sp1500` gate) and R8L (futures) do not. Tests:
+  `abt-tests/tests/analysis.rs::an_equity_universe_that_never_reads_membership_warns`,
+  `::the_corpus_programs_that_warn_a014_and_a015`. Falsified by
+  `scripts/mutations/e-236-survivorship.patch`. (2) Found by the same
+  audit (finding 72): `abt data query ... --ticks`, in the usage and
+  E-88, could not be given: `ticks` was missing from the data CLI's
+  flags, so given last it was refused as an option with no value and
+  given first it took the query's text as its value. It is a flag, and
+  the databento ingest's refusal of `--ticks` (E-182) reads the flag.
+  Tests: `abt-data/src/cli.rs::tests::ticks_is_a_flag_wherever_it_is_given`,
+  `abt/tests/data_cli.rs::ingest_catalog_stats_and_query_a_store`;
+  falsified by `scripts/mutations/e-236-ticks-flag.patch`.
 - **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
   E-117, E-190; an observation's `where A = "TICKER"` named no
   instrument).** `Kernel::build` resolves the equity literals of the
