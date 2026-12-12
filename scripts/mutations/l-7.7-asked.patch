@@ -1,0 +1,15 @@
+# proposition: 08-levels L-7.7: the kernel asks a root's contracts as the rows at which they change
+# mutation: the roots' contracts are asked whole
+# test: cargo test -p abt-tests --test futures a_roots_contracts_are_read_at_their_changes
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/bind.rs b/crates/abt-kernel/src/kernel/bind.rs
+--- a/crates/abt-kernel/src/kernel/bind.rs
++++ b/crates/abt-kernel/src/kernel/bind.rs
+@@ -426,6 +426,7 @@
+     fn ask(&self, view: &View, form: QueryForm, changes: bool) -> Result<Vec<RecordBatch>, RunError> {
+         let (relation, detail) = form_detail(&form);
+         let detail = if changes { format!("changes:{}", detail) } else { detail };
++        let changes = false;
+         self.timed(
+             "query",
+             &relation,

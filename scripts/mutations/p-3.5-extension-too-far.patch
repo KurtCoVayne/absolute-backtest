@@ -1,0 +1,16 @@
+# proposition: 06-performance 3.5, Proposition 3.4: the extension below a state stops where the walk from the bar asked stops
+# mutation: the extension walks one anchored bar further than the walk
+# test: cargo test -p abt-tests --test rows_backward
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -3657,7 +3657,7 @@
+                 // No anchored bar held: the walk is made as a new group's.
+                 return Err((Some(st), RunError::Internal("a group behind its last bar holds no anchored bar".into())));
+             };
+-            let (bars, anchored, from_start) = match self.rows_walk_from(cr, plan, env, first - 1, need - held) {
++            let (bars, anchored, from_start) = match self.rows_walk_from(cr, plan, env, first - 1, need - held + 1) {
+                 Ok(w) => w,
+                 Err(e) => return Err((Some(st), e)),
+             };

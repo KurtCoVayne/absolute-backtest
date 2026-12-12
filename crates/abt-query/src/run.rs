@@ -152,6 +152,19 @@ fn texts(b: &RecordBatch, rel: &str, name: &str) -> Result<Vec<Option<String>>, 
 impl Run {
     /// The run's tables from the store.
     pub fn read(data: &Data, run: &str) -> Result<Run, Error> {
+        Run::read_parts(data, run, true)
+    }
+
+    /// `read` without the holdings: the report, the book, the fills, the
+    /// events and the count of decisions, which is all a reader of the
+    /// run's returns, trades or bars uses. The holdings are a row a bar
+    /// and instrument held, the run's largest relation, and only the
+    /// book's and the options' metrics read them (08-levels, L-8.2).
+    pub fn read_trading(data: &Data, run: &str) -> Result<Run, Error> {
+        Run::read_parts(data, run, false)
+    }
+
+    fn read_parts(data: &Data, run: &str, holdings: bool) -> Result<Run, Error> {
         let rel = |name: &str| format!("kernel.{}.{}", run, name);
         let mut out = Run {
             id: run.to_string(),
@@ -197,7 +210,8 @@ impl Run {
                 });
             }
         }
-        if let Some(b) = concat(data.scan(&rel("holdings"))?)? {
+        let held = if holdings { concat(data.scan(&rel("holdings"))?)? } else { None };
+        if let Some(b) = held {
             let r = rel("holdings");
             let (t, ins, q, mark) = (times(&b, &r, "t")?, ids(&b, &r, "instrument")?, nums(&b, &r, "position")?, nums(&b, &r, "mark")?);
             // An option program's columns (E-73).
@@ -267,7 +281,8 @@ impl Run {
             }
             out.fills.sort_by_key(|f| f.seq);
         }
-        out.decisions = concat(data.scan(&rel("decisions"))?)?.map(|b| b.num_rows()).unwrap_or(0);
+        // Counted where they are stored: no decision is read here.
+        out.decisions = data.count(&rel("decisions"))?;
         if let Some(b) = concat(data.scan(&rel("events"))?)? {
             let r = rel("events");
             let kinds = texts(&b, &r, "kind")?;

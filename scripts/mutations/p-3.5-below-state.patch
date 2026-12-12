@@ -1,0 +1,16 @@
+# proposition: 06-performance 3.5, guard: a request below the bars a group's state holds is served by the walk
+# mutation: a request below the state's held bars goes to the state
+# test: cargo test -p abt-tests --test rows_backward
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -3482,7 +3482,7 @@
+         // whose stores are trimmed, the walk is made as before.
+         // A request below the state's held bars (its first anchored bar,
+         // or the group's first bar where it reaches it) is the walk's.
+-        let held = original.as_ref().is_some_and(|st| st.from_start || st.anchors.front().is_some_and(|&first| first <= t));
++        let held = original.is_some();
+         if backward && held && self.cfg.rows_backward && !self.cfg.trim_stores && !(self.cfg.running_sums && moment_aggregate(agg)) {
+             let st = original.take().expect("a backward request has a state");
+             return match self.rows_serve_behind(cr, &plan, env, st, t, n, agg, f, args, min_count) {

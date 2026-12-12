@@ -335,13 +335,22 @@ fn a_delivered_aggregate_is_never_evaluated_locally_and_equals_the_local_run() {
         assert!(rows(head).is_some_and(|r| r > 0), "{}: {:?}", head, received);
     }
     assert_eq!(rows("traded@weekly"), None, "{:?}", received);
-    // The daily inputs stay in the stream, each with a reader beside the
+    // The daily close stays in the stream, with a reader beside the
     // answers (E-158): the membership test reads the name's last daily
     // close of the week as of the label (E-160; since E-144 the total
-    // return reads the weekly close), and every fill records its
-    // participation of the bar's volume.
+    // return reads the weekly close). The daily volume does not: every
+    // fill records its participation of the bar's volume, which the
+    // executor reads through `bar_volume`, and the week's summed volume
+    // comes as its level, a row a name and week (08-levels, L-5; E-222).
     let streamed = |name: &str| received.iter().any(|(n, r)| n == name && *r > 0);
-    assert!(streamed("close") && streamed("volume"), "{:?}", received);
+    assert!(streamed("close") && !streamed("volume") && streamed("level.volume.sum"), "{:?}", received);
+    // No order of the book fills at the open or on a limit or stop: the
+    // open, high and low have no reader and no level.
+    assert!(
+        !received.iter().any(|(n, _)| n.starts_with("level.open") || n.starts_with("level.high") || n.starts_with("level.low")),
+        "{:?}",
+        received
+    );
     // No window of them was solved: the daily dollar volume, which only the
     // weekly mean reads, was never derived.
     let calls_of = |c: &[(String, usize)], name: &str| c.iter().filter(|(n, _)| n.starts_with(name)).map(|(_, x)| *x).sum::<usize>();

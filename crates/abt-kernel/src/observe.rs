@@ -412,7 +412,16 @@ pub fn coverage_report(prog: &Program, coverage: &[RelationCoverage], bars: usiz
     }
     for node in g.nodes.iter().filter(|n| n.kind == "primitive" || n.kind == "executor" || n.kind == "kernel") {
         if let Some(c) = by_name.get(node.name.as_str()) {
-            let mark = if c.tuples == 0 { "   EMPTY: no tuple at all" } else { "" };
+            // A relation read through its levels alone has its tuples
+            // counted by the stream and not carried (08-levels, L-7.1): the
+            // kernel holds none, or the rows of the buckets no level
+            // answered, and neither says the data is empty.
+            let mark = match (c.on_levels, c.tuples) {
+                (true, 0) => "   read through its levels: the stream counts its tuples and carries none",
+                (true, _) => "   read through its levels: these are the rows of the buckets no level answered",
+                (false, 0) => "   EMPTY: no tuple at all",
+                (false, _) => "",
+            };
             let source = match node.kind {
                 "primitive" => "in the data",
                 "executor" => "from the executor",

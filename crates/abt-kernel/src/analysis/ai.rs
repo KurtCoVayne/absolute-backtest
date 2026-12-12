@@ -1082,6 +1082,7 @@ pub fn interpret(prog: &Program, st: Structure, stats: Option<&Statistics>, marg
         demanded: st.demanded.clone(),
         never_true: never,
         warnings,
+        levels: Default::default(),
         thresholds: interp.thresholds.clone(),
         statistics: stats.map(|s| s.source.clone()).unwrap_or_else(|| "defaults".into()),
         bundle_relative: stats.is_some(),

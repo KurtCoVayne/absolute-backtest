@@ -431,10 +431,20 @@ pub fn run_planned(prog: &Program, lowered: &abt_kernel::lower::Lowered, ds: &Da
 }
 
 /// A run that keeps the kernel at the end of the stream, on this thread.
+/// Its caller reads the kernel after the run by names the run is not told
+/// (a query, a ledger), so the run that keeps its stores says so, as the
+/// kernel service's held run does (`Replay::read_after_any`; ERRATA E-158,
+/// E-224): no stored relation is left out of the stream for its delivered
+/// answers or its levels. A trimmed run answers no such read and is the
+/// run it was.
 pub fn run_kernel<'p>(prog: &'p Program, ds: &Dataset, cfg: abt_kernel::kernel::ExecConfig) -> Result<(abt_kernel::kernel::RunResult, abt_kernel::kernel::Kernel<'p>), abt_kernel::kernel::RunError> {
     let c = client(prog, ds);
     let mut exec = abt_kernel::kernel::SimExecutor::new(cfg.clone());
-    abt_kernel::kernel::replay(prog, None, &c, cfg, &mut exec, &abt_kernel::kernel::Replay::default(), &mut |_| {})
+    let opts = abt_kernel::kernel::Replay {
+        read_after_any: !cfg.trim_stores,
+        ..Default::default()
+    };
+    abt_kernel::kernel::replay(prog, None, &c, cfg, &mut exec, &opts, &mut |_| {})
 }
 
 /// A kernel holding every tuple of the stream and every bucket, nothing

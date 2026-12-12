@@ -227,6 +227,7 @@ fn script(c: &Client) -> Vec<String> {
         with_seq: true,
         explain: false,
         ticks: false,
+        changes: false,
     };
     let (_, b) = c.request_table(Message::QueryRequest(Box::new(q.clone()))).unwrap();
     out.push(show(&b));
@@ -245,6 +246,7 @@ fn script(c: &Client) -> Vec<String> {
         with_seq: false,
         explain: false,
         ticks: false,
+        changes: false,
     };
     let (_, b) = c.request_table(Message::QueryRequest(Box::new(point))).unwrap();
     out.push(show(&b));
@@ -263,6 +265,9 @@ fn script(c: &Client) -> Vec<String> {
         entities: None,
         from: None,
         whole: None,
+        counted: None,
+        levels: None,
+        covers: None,
     };
     let mut reply = c
         .call(Message::SubscribeRequest(Box::new(SubscribeRequest {
@@ -369,6 +374,8 @@ fn script(c: &Client) -> Vec<String> {
         output: None,
         factor: None,
         entities: None,
+        ordered: None,
+        own_buckets: None,
     };
     let mut reply = c
         .call(Message::AggregateCall(Box::new(AggregateCall {
@@ -447,6 +454,7 @@ fn errors_carry_their_codes() {
         with_seq: false,
         explain: false,
         ticks: false,
+        changes: false,
     };
     match c.request_table(Message::QueryRequest(Box::new(q))) {
         Err(abt_wire::rpc::WireError::Remote(e)) => assert_eq!(e.code, abt_wire::ErrorCode::UnknownRelation),
@@ -468,6 +476,7 @@ fn errors_carry_their_codes() {
         with_seq: false,
         explain: false,
         ticks: false,
+        changes: false,
     };
     match c.request_table(Message::QueryRequest(Box::new(q))) {
         Err(abt_wire::rpc::WireError::Remote(e)) => assert_eq!(e.code, abt_wire::ErrorCode::NotFound),
@@ -549,6 +558,8 @@ fn an_answer_asked_without_its_table_names_a_version_a_stream_can_carry() {
         output: None,
         factor: None,
         entities: None,
+        ordered: None,
+        own_buckets: None,
     };
     let call = |answer: bool| {
         Message::AggregateCall(Box::new(AggregateCall {
@@ -593,6 +604,9 @@ fn an_answer_asked_without_its_table_names_a_version_a_stream_can_carry() {
         entities: None,
         from: None,
         whole: None,
+        counted: None,
+        levels: None,
+        covers: None,
     };
     let mut reply = c
         .call(Message::SubscribeRequest(Box::new(SubscribeRequest {
@@ -673,6 +687,8 @@ fn a_stream_holds_the_cache_object_it_carries_until_it_ends() {
         output: None,
         factor: None,
         entities: None,
+        ordered: None,
+        own_buckets: None,
     };
     let meta = || {
         let Message::AggregateResponse(m) = c
@@ -699,6 +715,9 @@ fn a_stream_holds_the_cache_object_it_carries_until_it_ends() {
         entities: None,
         from: None,
         whole: None,
+        counted: None,
+        levels: None,
+        covers: None,
     };
     let other = client(inproc(&svc));
     let mut reply = other

@@ -1,0 +1,16 @@
+# proposition: 08-levels L-10.3, Theorem L-10.2: a late row of a covered relation is logged with the seq it has in the stream of the rows
+# mutation: it is logged with its seq in the stream of the levels
+# test: cargo test -p abt-tests --test live_levels a_bar_received_after_its_buckets_barrier_is_logged_where_the_minutes_log_it
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
+--- a/crates/abt-kernel/src/kernel/fold.rs
++++ b/crates/abt-kernel/src/kernel/fold.rs
+@@ -612,7 +612,7 @@
+                             }
+                             let delivered = self.beside();
+                             self.result.late.push(super::LateRecord {
+-                                seq: seq - delivered,
++                                seq: seq - delivered + delivered,
+                                 relation: self.kernel.rels[rel].name.clone(),
+                                 entity,
+                                 t: key,

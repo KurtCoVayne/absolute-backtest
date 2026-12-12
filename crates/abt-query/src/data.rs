@@ -132,13 +132,79 @@ impl Data {
     /// Every row of a relation's current version, in the store's order (t,
     /// then identity); none when it has no row.
     pub fn scan(&self, relation: &str) -> Result<Vec<RecordBatch>, Error> {
-        let form = QueryForm::Scan(Box::new(Scan {
+        self.scan_span(relation, None, None)
+    }
+
+    /// The rows of a relation's current version whose event time lies in
+    /// `[t0, t1]`, an open end unbounded: what a reader that keeps only a
+    /// window of the relation asks for, so that the rows outside it are
+    /// not read, sent or parsed (08-levels, L-8.2: a reader's demand is its
+    /// request). The rows are those of `scan` with the event time in the
+    /// span, in the same order.
+    pub fn scan_span(&self, relation: &str, t0: Option<i64>, t1: Option<i64>) -> Result<Vec<RecordBatch>, Error> {
+        self.ask(
+            relation,
+            QueryForm::Scan(Box::new(Scan {
+                relation: relation.to_string(),
+                t0: t0.unwrap_or(i64::MIN),
+                t1: t1.unwrap_or(i64::MAX),
+                predicate: None,
+                columns: None,
+            })),
+        )
+    }
+
+    /// The number of rows of a relation's current version (`scan`'s row
+    /// count, with no row sent); zero when the store has no such relation.
+    pub fn count(&self, relation: &str) -> Result<usize, Error> {
+        use arrow::array::AsArray;
+        let form = QueryForm::CountRows(Box::new(abt_wire::generated::abt::wire::CountRows {
             relation: relation.to_string(),
             t0: i64::MIN,
             t1: i64::MAX,
             predicate: None,
-            columns: None,
         }));
+        let batches = match self.ask(relation, form) {
+            Ok(b) => b,
+            Err(Error::Missing(_)) => return Ok(0),
+            Err(e) => return Err(e),
+        };
+        let mut n = 0i64;
+        for b in &batches {
+            let c = b.column_by_name("count").ok_or_else(|| Error::Malformed(format!("a count of {} has no `count`", relation)))?;
+            n += c
+                .as_primitive_opt::<arrow::datatypes::Int64Type>()
+                .ok_or_else(|| Error::Malformed(format!("a count of {} is not an integer", relation)))?
+                .values()
+                .iter()
+                .sum::<i64>();
+        }
+        Ok(n.max(0) as usize)
+    }
+
+    /// The name of a relation's event-time column, when the registry holds
+    /// its schema; none for a relation it does not hold.
+    pub fn event_time(&self, relation: &str) -> Result<Option<String>, Error> {
+        let answer = match self.client.request(Message::SchemaRequest(Box::new(SchemaRequest {
+            class: None,
+            relation: Some(relation.to_string()),
+        }))) {
+            Ok(m) => m,
+            Err(WireError::Remote(r)) if matches!(r.code, abt_wire::ErrorCode::NotFound | abt_wire::ErrorCode::UnknownRelation) => return Ok(None),
+            Err(e) => return Err(wire(e)),
+        };
+        match answer {
+            Message::SchemaResponse(r) => Ok(r
+                .schemas
+                .unwrap_or_default()
+                .into_iter()
+                .find(|s| s.name == relation)
+                .and_then(|s| s.columns.into_iter().find(|c| c.role == abt_wire::generated::abt::wire::Role::EventTime).map(|c| c.name))),
+            _ => Err(Error::Wire("a schema request answered with another message".into())),
+        }
+    }
+
+    fn ask(&self, relation: &str, form: QueryForm) -> Result<Vec<RecordBatch>, Error> {
         let view = View {
             versions: None,
             binding: None,
@@ -152,6 +218,7 @@ impl Data {
                 with_seq: false,
                 explain: false,
                 ticks: false,
+                changes: false,
             })))
             .map(|(_, b)| b)
             .map_err(|e| match e {

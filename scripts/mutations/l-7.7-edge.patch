@@ -1,0 +1,16 @@
+# proposition: 08-levels L-7.7: an instrument's first row of a gather is held against its last row of the gather before
+# mutation: an instrument's first row of a gather is left out when it is later than the row before it, whatever its values
+# test: cargo test -p abt-data --test changes a_change_at_the_edge_of_a_gather_is_found
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/changes.rs b/crates/abt-data/src/changes.rs
+--- a/crates/abt-data/src/changes.rs
++++ b/crates/abt-data/src/changes.rs
+@@ -141,7 +141,7 @@
+                 if ts.value(i) < l.t {
+                     return Ok(parts);
+                 }
+-                if heads.row(k) == l.values.row() && receipt(i) >= l.r && ts.value(i) > l.t {
++                if receipt(i) >= l.r && ts.value(i) > l.t {
+                     keep[i] = false;
+                     left_out += 1;
+                 }

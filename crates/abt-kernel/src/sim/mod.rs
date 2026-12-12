@@ -64,6 +64,15 @@ pub trait Executor {
     fn reads_stores(&self, k: &Kernel) -> Vec<String> {
         k.rels.iter().take(k.prog.relations.len()).filter(|r| r.stored).map(|r| r.name.clone()).collect()
     }
+    /// Of `reads_stores`, the bar relations this executor reads through
+    /// the kernel's accessors alone (`bar_price`, `bar_volume`, `bar_open`,
+    /// `bar_high`, `bar_low`), and so only at decision bars: a run that
+    /// delivers such a relation's level need not carry its rows for the
+    /// executor (08-levels, L-5; ERRATA E-222). None unless the executor
+    /// can say so.
+    fn reads_bars(&self, _k: &Kernel) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// An order that does not execute at the next bar's close (section 6, order
@@ -126,6 +135,15 @@ pub struct SimExecutor {
     book: Book,
     /// Decision bars seen so far (what ADV and realized volatility look back over).
     bars: Vec<i64>,
+    /// The days of the first `days_upto` of `bars`, each with its last bar,
+    /// in their order: what `retention_floor` walked back over at every
+    /// barrier of a sub-daily base decided at its own bars, kept as the
+    /// bars come (`note_days`). No part of a checkpoint: read again from
+    /// `bars` at the next bar, and until then the floor is walked.
+    #[serde(skip)]
+    days: Vec<(i64, i64)>,
+    #[serde(skip)]
+    days_upto: usize,
     /// The orders of the last bar's decisions, to be filled at the next.
     pending: BTreeMap<Sym, Vec<(Decision, usize, OrderId)>>,
     pending_t: Option<i64>,
@@ -190,6 +208,8 @@ impl SimExecutor {
             book: Book::new(cfg.initial_cash),
             cfg,
             bars: Vec::new(),
+            days: Vec::new(),
+            days_upto: 0,
             pending: BTreeMap::new(),
             pending_t: None,
             open_targets: BTreeMap::new(),
@@ -1055,6 +1075,24 @@ impl SimExecutor {
 }
 
 impl SimExecutor {
+    /// The days of `bars` brought up to its last bar: a bar of the latest
+    /// day is that day's last bar, a bar of another day opens one. Read
+    /// from the first bar where the days are of more bars than there are.
+    fn note_days(&mut self) {
+        if self.days_upto > self.bars.len() {
+            self.days.clear();
+            self.days_upto = 0;
+        }
+        for &t in &self.bars[self.days_upto..] {
+            let d = time::day_key(t);
+            match self.days.last_mut() {
+                Some((day, last)) if *day == d => *last = t,
+                _ => self.days.push((d, t)),
+            }
+        }
+        self.days_upto = self.bars.len();
+    }
+
     /// The first half of `open_bar` (K-6.1): the bar's own events before
     /// its marks (corporate actions, delistings, option expiries and
     /// assignments, a future's roll, expiry and settlement); whether they
@@ -1066,6 +1104,7 @@ impl SimExecutor {
             k.stores[cash_rel].insert(t, smallvec::smallvec![Value::Time(t), Value::Num(self.book.cash)]);
         }
         self.bars.push(t);
+        self.note_days();
         result.bars.push(t);
         self.sync_terms(k);
         let mut changed = self.corporate_actions(k, t, result);
@@ -1259,26 +1298,40 @@ impl Executor for SimExecutor {
     fn retention_floor(&self, k: &Kernel) -> Option<i64> {
         let n = k.cfg.adv_window.max(k.cfg.vol_window) + 2;
         if k.prog.base.is_sub_daily() && k.prog.decision_cal == Cal::Base {
-            // `adv` walks back over whole days of this executor's bars.
-            let mut days = 0;
-            let mut last: Option<i64> = None;
-            for &t in self.bars.iter().rev() {
-                let d = time::day_key(t);
-                if last != Some(d) {
-                    days += 1;
-                    last = Some(d);
-                    if days > n {
-                        return Some(t);
+            // `adv` walks back over whole days of this executor's bars:
+            // the last bar of the day `n` days before the latest one. The
+            // days are kept as the bars come; where they are not those of
+            // `bars` (an executor read from a checkpoint, before its next
+            // bar) the bars are walked.
+            let walked = |bars: &[i64]| {
+                let mut days = 0;
+                let mut last: Option<i64> = None;
+                for &t in bars.iter().rev() {
+                    let d = time::day_key(t);
+                    if last != Some(d) {
+                        days += 1;
+                        last = Some(d);
+                        if days > n {
+                            return t;
+                        }
                     }
                 }
+                i64::MIN
+            };
+            if self.days_upto == self.bars.len() {
+                let kept = self.days.len().checked_sub(n + 1).map_or(i64::MIN, |i| self.days[i].1);
+                // Debug builds (the tests) walk the bars too.
+                debug_assert_eq!(kept, walked(&self.bars), "the retention floor kept by day is not the one walked");
+                return Some(kept);
             }
-            return Some(i64::MIN);
+            return Some(walked(&self.bars));
         }
         Some(self.bars.len().checked_sub(n).and_then(|i| self.bars.get(i).copied()).unwrap_or(i64::MIN))
     }
-    /// The stores the simulation reads by name (ERRATA E-158). Options and
-    /// futures read their quotes, settlements, contracts, chains' spots and
-    /// margins so: every stored relation, as the trait says. Otherwise:
+    /// The stores the simulation reads by name (ERRATA E-158). Options
+    /// read their quotes, contracts and chains' spots so: every stored
+    /// relation, as the trait says. Futures read their settlements, terms
+    /// and margins so: every stored relation but the bars. Of the bars:
     /// - the price relation when it is stored (a fill's and a mark's
     ///   price), and `session_last_bar`'s print, the price relation's or
     ///   else `close`'s, which a market-on-close order waits for on a
@@ -1291,20 +1344,54 @@ impl Executor for SimExecutor {
     /// - the splits and dividends the book applies (unless the price
     ///   carries them), the delistings, and the published margins.
     fn reads_stores(&self, k: &Kernel) -> Vec<String> {
-        if k.has_options || !k.contracts.is_empty() {
+        if k.has_options {
             return k.rels.iter().take(k.prog.relations.len()).filter(|r| r.stored).map(|r| r.name.clone()).collect();
         }
         let mut ids: Vec<Option<usize>> = vec![k.price_rel.filter(|&id| k.rels[id].stored), k.volume_rel, k.delisted_rel];
         if k.prog.base.is_sub_daily() && k.prog.decision_cal == Cal::Base {
             ids.push(k.price_rel.filter(|&id| k.rels[id].stored).or_else(|| k.rel_ids.get("close").copied()));
         }
-        if k.orders_read_companions() {
+        // A contract settles on prints the companions carry
+        // (`Kernel::relations_read`).
+        if k.orders_read_companions() || !k.contracts.is_empty() {
             ids.extend([k.open_rel, k.high_rel, k.low_rel].map(|c| c.map(|(id, _)| id)));
         }
         if !self.cfg.actions_in_prices {
             ids.extend([k.split_rel, k.dividend_rel]);
         }
         ids.push(k.rel_ids.get("margin").copied());
+        let mut names: Vec<String> = ids.into_iter().flatten().map(|id| k.rels[id].name.clone()).collect();
+        // A future's settlement, terms, rolls and margins are relations of
+        // their own, read by name: every stored relation but the bars,
+        // which the simulation reads through the accessors above and
+        // nowhere else (08-levels, L-5.2; ERRATA E-222).
+        if !k.contracts.is_empty() {
+            let bars = ["open", "high", "low", "close", "volume"];
+            names.extend(
+                k.rels
+                    .iter()
+                    .take(k.prog.relations.len())
+                    .filter(|r| r.stored && !bars.contains(&r.name.as_str()))
+                    .map(|r| r.name.clone()),
+            );
+        }
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+    /// The simulation reads a bar's price, volume, open, high and low
+    /// through the kernel's accessors and nowhere else, whatever it holds
+    /// (shares or futures: a future's settlement, margin and contract are
+    /// relations of their own, read by name). Options read their
+    /// underlyings' prices from the stores (`sim/option.rs`), so a run with
+    /// options names none. On the base calendar the accessors read the bar
+    /// itself and `session_last_bar` the prints: no level stands in.
+    fn reads_bars(&self, k: &Kernel) -> Vec<String> {
+        if k.has_options || k.prog.decision_cal == Cal::Base {
+            return Vec::new();
+        }
+        let mut ids: Vec<Option<usize>> = vec![k.price_rel.filter(|&id| k.rels[id].stored), k.volume_rel];
+        ids.extend([k.open_rel, k.high_rel, k.low_rel].map(|c| c.map(|(id, _)| id)));
         let mut names: Vec<String> = ids.into_iter().flatten().map(|id| k.rels[id].name.clone()).collect();
         names.sort_unstable();
         names.dedup();

@@ -198,6 +198,7 @@ fn availability_loads_from_parquet_and_truncation_follows_it() {
                 with_seq: false,
                 explain: false,
                 ticks: false,
+                changes: false,
             })))
             .unwrap();
         use arrow::array::AsArray;

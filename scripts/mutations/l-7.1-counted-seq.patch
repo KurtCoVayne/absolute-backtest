@@ -1,0 +1,16 @@
+# proposition: 08-levels L-7.1: a stream that counts relations numbers every other event as the stream that carries them does
+# mutation: a counted tuple at a barrier's own instant is not counted before the barrier
+# test: cargo test -p abt-data --test levels a_stream_that_counts_relations_sends_the_other_events_with_their_seqs
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/stream.rs b/crates/abt-data/src/stream.rs
+--- a/crates/abt-data/src/stream.rs
++++ b/crates/abt-data/src/stream.rs
+@@ -275,7 +275,7 @@
+         let ties = key.kind > 0 || self.order < key.order;
+         let mut n = self.passed;
+         for (instants, at) in self.open.iter_mut() {
+-            while *at < instants.len() && (instants[*at] < key.instant || (ties && instants[*at] == key.instant)) {
++            while *at < instants.len() && (instants[*at] < key.instant || (ties && instants[*at] < key.instant)) {
+                 *at += 1;
+             }
+             n += *at as u64;

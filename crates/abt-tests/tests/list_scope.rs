@@ -131,13 +131,17 @@ fn a_client_logs_every_call_a_binding_and_its_preconditions_make() {
         assert!(fields[5].starts_with("secs="));
     }
     // A list-gated universe's binding scans the membership for its lists'
-    // instruments, and reads its few members a series each.
+    // instruments, and asks the bars of its few members as their times, one
+    // scan that names the time column (08-levels L-7.5, ERRATA E-229):
+    // bind needs the labels of the base and no value, where it read each
+    // member's rows as a series.
     let mark = client.calls_made();
     bind_at(&gated, &client, &point_of(&gated, &[]), None).unwrap();
     let scoped = client.calls_since(mark);
     assert_eq!(client.calls_made(), mark + scoped.len() as u64);
     assert_eq!(asked(&scoped, "equity.member", "scan(A;where=List.in(1))"), 1);
-    assert!(scoped.iter().any(|c| c.relation == "equity.close" && c.detail.starts_with("series(")));
+    assert_eq!(asked(&scoped, "equity.close", "scan(T;where=A.in(4))"), 1, "{:?}", scoped.iter().map(|c| c.line()).collect::<Vec<_>>());
+    assert!(!scoped.iter().any(|c| c.relation == "equity.close" && c.detail.starts_with("series(")));
     assert_eq!(client.calls().len(), bind.len() + scoped.len());
     // The preconditions' calls follow the binding's on the same log.
     let mark = client.calls_made();

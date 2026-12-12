@@ -121,10 +121,19 @@ fn same_runs(label: &str, a: &Outcome, b: &Outcome) {
 }
 
 /// A run under a plan (the optimised one when given), keeping the kernel.
+/// The ledgers derive every derived relation again after the run, from
+/// inputs a delivered literal or a level may have read alone, so the run
+/// that keeps its stores says it is read after (ERRATA E-158, E-222), as
+/// `verify::tv::run_with_ledgers` does; a trimmed run's ledgers are not
+/// read.
 fn run_planned<'p>(p: &'p Program, lowered: Option<&'p Lowered>, ds: &Dataset, cfg: ExecConfig) -> Result<(RunResult, Kernel<'p>), RunError> {
     let c = abt_tests::client(p, ds);
     let mut exec = SimExecutor::new(cfg.clone());
-    abt_kernel::kernel::replay(p, lowered, &c, cfg, &mut exec, &Replay::default(), &mut |_| {})
+    let opts = Replay {
+        read_after_any: !cfg.trim_stores,
+        ..Replay::default()
+    };
+    abt_kernel::kernel::replay(p, lowered, &c, cfg, &mut exec, &opts, &mut |_| {})
 }
 
 /// Holes in a market's bars: a few names missing a bar every few days, and

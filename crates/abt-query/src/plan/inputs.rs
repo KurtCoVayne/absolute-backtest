@@ -26,7 +26,7 @@ fn table(time: Vec<i64>, entity: Option<Vec<u64>>, columns: BTreeMap<String, Vec
 /// E-185), as the series `returns`: a row per decision bar at its time, or
 /// per day at the day's first instant.
 pub fn returns(data: &Data, run: &str, keep: Keep) -> Result<Table, Error> {
-    let (t, x): (Vec<i64>, Vec<f64>) = period_returns(&Run::read(data, run)?, keep).into_iter().unzip();
+    let (t, x): (Vec<i64>, Vec<f64>) = period_returns(&Run::read_trading(data, run)?, keep).into_iter().unzip();
     Ok(table(t, None, BTreeMap::from([("returns".to_string(), x)])))
 }
 
@@ -45,7 +45,7 @@ pub fn trial_column(i: usize, n: usize) -> String {
 pub fn grid(data: &Data, runs: &[String], keep: Keep) -> Result<Table, Error> {
     let series: Vec<BTreeMap<i64, f64>> = runs
         .iter()
-        .map(|r| Run::read(data, r).map(|x| period_returns(&x, keep).into_iter().collect()))
+        .map(|r| Run::read_trading(data, r).map(|x| period_returns(&x, keep).into_iter().collect()))
         .collect::<Result<_, _>>()?;
     let Some(first) = series.first() else { return Ok(Table::default()) };
     let common: Vec<i64> = first.keys().filter(|t| series.iter().all(|s| s.contains_key(t))).copied().collect();
@@ -98,7 +98,7 @@ pub fn activations(data: &Data, run: &str, strategy: &str, keep: Keep) -> Result
 /// notional (`cost_realism`): a simulated fill realises the model's own
 /// slippage; a live one's comes with the fills of M-6 and M-10.
 pub fn fills(data: &Data, run: &str, keep: Keep) -> Result<Table, Error> {
-    let r = Run::read(data, run)?;
+    let r = Run::read_trading(data, run)?;
     let rows: Vec<_> = r.fills.iter().filter(|f| keep(f.t) && f.quantity != 0.0 && f.price > 0.0).collect();
     let per = |f: &crate::run::Fill| f.slippage / (f.quantity.abs() * f.price * f.multiplier);
     let slippage: Vec<f64> = rows.iter().map(|f| per(f)).collect();
@@ -211,6 +211,18 @@ pub fn feed(data: &Data, binding: &[(String, String)], rel: &str, filter: Option
     let common: Vec<i64> = by.first().map(|m| m.keys().filter(|t| by.iter().all(|s| s.contains_key(t))).copied().collect()).unwrap_or_default();
     let columns = names.iter().zip(&by).map(|((n, _), s)| (n.clone(), common.iter().map(|t| s[t]).collect())).collect();
     Ok(table(common, None, columns))
+}
+
+/// The price panel the forward returns of the rows `at` read: the rows of
+/// `rel` from the earliest of their times on. A forward return looks a row
+/// up at its own time and `horizon` of the instrument's bars later, so no
+/// earlier price is read (08-levels, L-8.2); the panel is `feed`'s from
+/// that time.
+pub fn prices_from(data: &Data, binding: &[(String, String)], rel: &str, at: &[(i64, u64)]) -> Result<Table, Error> {
+    let stored = crate::feed::stored(binding, rel).ok_or_else(|| Error::Missing(format!("the binding holds no relation `{}`", rel)))?;
+    let from = at.iter().map(|(t, _)| *t).min();
+    let x = crate::feed::class_rows_within(data, &stored, (from, None))?.ok_or_else(|| Error::Missing(format!("the store has no relation {}", stored)))?;
+    Ok(table(x.t, Some(x.entity), x.nums))
 }
 
 /// The forward return of each row's instrument over `horizon` of its

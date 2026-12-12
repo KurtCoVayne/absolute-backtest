@@ -195,8 +195,8 @@ pub fn tables(ctx: &Context, input: &Input, test: &dyn Test, params: &Params, ke
                     Some(Param::Int(h)) if *h > 0 => *h as usize,
                     _ => 1,
                 };
-                let prices = inputs::feed(ctx.data, ctx.binding, "close", None, &|_| true)?;
                 let at: Vec<(i64, u64)> = t.time.clone().unwrap_or_default().into_iter().zip(t.entity.clone().unwrap_or_default()).collect();
+                let prices = inputs::prices_from(ctx.data, ctx.binding, "close", &at)?;
                 t.columns.insert("forward".into(), inputs::forward_returns(&prices, horizon, &at));
             }
             (vec![t], vec![run])

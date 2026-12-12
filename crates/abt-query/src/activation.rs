@@ -47,7 +47,7 @@ fn autocorrelation(x: &[f64]) -> f64 {
 /// the rules' columns), the bootstrap seeded by `seed`.
 pub fn activation(data: &Data, run: &str, strategy: &str, seed: u64, threshold: f64) -> Result<Activation, Error> {
     let table = inputs::activations(data, run, strategy, &|_| true)?;
-    let bars: Vec<i64> = Run::read(data, run)?.book.iter().map(|b| b.t).collect();
+    let bars: Vec<i64> = Run::read_trading(data, run)?.book.iter().map(|b| b.t).collect();
     let time = table.time.clone().unwrap_or_default();
     let rules: Vec<String> = table.columns.keys().cloned().collect();
     // Per bar, whether each rule fired on any instance.

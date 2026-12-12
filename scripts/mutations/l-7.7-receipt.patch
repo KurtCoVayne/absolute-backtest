@@ -1,0 +1,16 @@
+# proposition: 08-levels L-7.7: a row is left out of an answer's changes only when the row before it was received no later
+# mutation: a row that repeats the row before it is left out whatever their receipts
+# test: cargo test -p abt-data --test changes a_relation_asked_for_its_changes
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/changes.rs b/crates/abt-data/src/changes.rs
+--- a/crates/abt-data/src/changes.rs
++++ b/crates/abt-data/src/changes.rs
+@@ -122,7 +122,7 @@
+                 if ts.value(i) < ts.value(p) {
+                     return Ok(parts);
+                 }
+-                if same.value(i) && receipt(i) >= receipt(p) && ts.value(i) > ts.value(p) {
++                if same.value(i) && ts.value(i) > ts.value(p) {
+                     keep[i] = false;
+                     left_out += 1;
+                 }

@@ -415,6 +415,67 @@ fn a_roll_between_barriers_is_charged_at_the_next() {
     assert_eq!(r.final_positions.get(&sym(&r, "ES.v.0")), Some(&2.0));
 }
 
+/// 08-levels L-7.7: a root's contracts are asked as the rows at which they
+/// change. Two roots over ten days, one rolling at d3 and one that never
+/// does: the kernel is answered three rows of `continuous`, not twenty,
+/// and the roll is the one the whole table gives
+/// (`a_roll_records_two_fills_and_two_commissions_and_carries_the_position`).
+#[test]
+fn a_roots_contracts_are_read_at_their_changes() {
+    let es = vec![5004.0, 5014.0, 4994.0, 5029.0, 5044.0, 5044.0, 5044.0, 5044.0, 5044.0, 5044.0];
+    let mut continuous: Vec<(&'static str, usize, &'static str, f64)> = Vec::new();
+    for i in 0..10 {
+        continuous.push(("ES.v.0", i, if i < 3 { "ESH4" } else { "ESM4" }, if i < 3 { 4.0 } else { 0.0 }));
+        continuous.push(("NQ.v.0", i, "NQH4", 0.0));
+    }
+    let m = Market {
+        instruments: vec![
+            ("ES.v.0", "ES", 50.0, es.clone()),
+            ("ESH4", "ESH4", 50.0, vec![5000.0, 5010.0, 4990.0]),
+            ("ESM4", "ESM4", 50.0, es),
+            ("NQ.v.0", "NQ", 20.0, vec![18000.0; 10]),
+            ("NQH4", "NQH4", 20.0, vec![18000.0; 10]),
+        ],
+        continuous,
+        specs: vec![("ESH4", "ES", 9, 9, true), ("ESM4", "ES", 9, 9, true), ("NQH4", "NQ", 9, 9, true)],
+        commission: 2.25,
+        ..Market::default()
+    };
+    let svc = serve(&m);
+    let prog = program(&buy_at_d0("ES"), &[("settlement", "none")]);
+    let client = DataClient::connect(inproc(&svc)).unwrap();
+    let cfg = ExecConfig::from_program(&prog);
+    let (r, contracts) = abt_kernel::kernel::run_keeping(&prog, None, &client, cfg, &Replay::default(), |r, k| {
+        let at = |k: &mut Kernel, t: i64, root: &str| {
+            let root = Value::Equity(sym(r, root));
+            k.query("contract", t, &[]).unwrap().into_iter().find(|tu| tu[2] == root).map(|tu| tu[0].clone())
+        };
+        Ok((at(k, d(2), "ES.v.0"), at(k, d(3), "ES.v.0"), at(k, d(9), "ES.v.0"), at(k, d(9), "NQ.v.0")))
+    })
+    .unwrap_or_else(|e| panic!("{}", e));
+    let asked: Vec<_> = client.calls().into_iter().filter(|c| c.relation == "continuous").collect();
+    assert!(!asked.is_empty() && asked.iter().all(|c| c.detail.starts_with("changes:")), "{:?}", asked);
+    assert_eq!(asked.iter().map(|c| c.rows).sum::<u64>(), 3, "{:?}", asked);
+    let rolls = events(&r, "roll");
+    assert_eq!(rolls.len(), 1, "{:#?}", r.events);
+    let EventKind::Roll {
+        from,
+        to,
+        quantity,
+        from_price,
+        to_price,
+        adjustment,
+        commissions,
+    } = &rolls[0].kind
+    else {
+        panic!()
+    };
+    assert_eq!((rolls[0].t, *from, *to, *quantity), (d(3), sym(&r, "ESH4"), sym(&r, "ESM4"), 2.0));
+    assert!(close(*from_price, 4990.0) && close(*to_price, 4994.0) && close(*adjustment, -4.0) && close(*commissions, 9.0));
+    let held = |name: &str| Some(Value::Equity(sym(&r, name)));
+    assert_eq!(contracts, (held("ESH4"), held("ESM4"), held("ESM4"), held("NQH4")));
+}
+
 #[test]
 fn a_cash_settled_contract_held_at_its_last_trade_expires_at_its_final_settlement() {
     // ESH4 itself, last trade at d3, its final settlement 5026.5.

@@ -1,0 +1,16 @@
+# proposition: 08-levels L-9.3, guard G6: where an instrument's sessions are not apart the kernel keeps the view as written
+# mutation: the sessions are not looked at
+# test: cargo test -p abt-tests --test universe_last_bar
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -3685,7 +3685,7 @@
+         // every bar of an instrument's session bucket is a bar of that
+         // session.
+         let sessions_apart = sessions.values().all(|v| v.iter().all(|(open, label)| open < label) && v.windows(2).all(|w| w[0].1 <= w[1].0));
+-        let last_bars: FxHashSet<usize> = crate::analysis::levels::last_bars(prog).into_iter().filter(|l| !l.sessions || sessions_apart).map(|l| l.rule).collect();
++        let last_bars: FxHashSet<usize> = crate::analysis::levels::last_bars(prog).into_iter().filter(|l| !l.sessions || sessions_apart || true).map(|l| l.rule).collect();
+         let mut compiled = Vec::new();
+         for (i, rule) in prog.rules.iter().enumerate() {
+             let mut slots: FxHashMap<String, usize> = FxHashMap::default();

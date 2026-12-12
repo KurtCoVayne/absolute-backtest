@@ -202,7 +202,7 @@ fn attempt(data: &Data, kernels: &[Kernel], library: &[SourceFile], brief: &str,
             None => failed("failed: the plan made no run".into()),
             Some(o) if o.status != "completed" => failed(format!("halted: {}", o.status.trim_start_matches("halted(").trim_end_matches(')'))),
             Some(o) => {
-                let bars = crate::run::Run::read(data, &o.run_id).map(|r| r.book.len()).unwrap_or(0);
+                let bars = crate::run::Run::read_trading(data, &o.run_id).map(|r| r.book.len()).unwrap_or(0);
                 let verdict = if o.trading.fills == 0 {
                     "does not trade"
                 } else if o.returns.cagr <= 0.0 {

@@ -4212,6 +4212,270 @@ batch driver agree on every corpus program. Each bless since:
   refused, since it answers a key's last row whatever its values
   (`cli.rs::tests::a_where_beside_a_key_filters_the_keys_rows`;
   `scripts/mutations/e-209-keyed-where.patch`).
+- **E-220 (D-5.1, D-5.3, E-157, E-158, 08-levels L-7.1; a relation the
+  run reads only through its levels was carried by the stream row by
+  row).** A program that asks bars finer than it decides on received
+  every base row of every bar relation, and the fold dropped at its door
+  those only delivered literals read (E-158). Protocol 1.5 adds
+  `StreamSpec.counted`: a relation named there takes its places in the
+  canonical order and is not sent, so every event the stream sends has
+  the seq it has in the stream that carries the relation, and a late
+  record, a checkpoint's cursor and a cut mean the same event in both.
+  The kernel names there every relation it leaves (`Kernel.left`). A
+  spec without the field has the canonical form it had (`canonical.rs`,
+  `ADDED`). The kernel holds no tuple of such a relation, so the run's
+  coverage entry carries `on_levels` (absent from its JSON when false)
+  and the coverage report says `read through its levels: the stream
+  counts its tuples and carries none` where it said `EMPTY: no tuple at
+  all`; `abt run` names the levels on its error stream where it starts
+  (A012; `cli_options.rs`,
+  `a_run_names_the_levels_it_reads_in_place_of_the_base_rows`).
+- **E-221 (D-6.1, E-177, 08-levels L-3 G5, L-7.2; a maximum the executor
+  folds from its first row, and a bucket that is each instrument's own).**
+  Protocol 1.5 adds two fields to `AggregateRequest`. `ordered`: a row
+  whose value the order leaves out, a NaN or the negative zero that
+  equals the positive one, is counted inexact, because over the others a
+  maximum or a minimum is one value wherever a fold starts and the
+  executor's accessor folds from the bucket's first row with
+  `f64::max`. `own_buckets`: the bucket calendar is each entity's own,
+  read from a relation of labels the view names, so that a session of
+  one instrument is its bucket whatever the others' labels. A request
+  without them keeps its cache key.
+- **E-222 (K-5, E-157, E-158, 08-levels L-4.3, L-5; the executor read
+  every bar of the decision bucket from its base rows).** The simulator's
+  accessors fold the decision bucket's rows: price `last`, volume `sum`,
+  open `first`, high `max`, low `min`. Each is now asked of the data
+  layer as a level on the decision calendar and kept in a store of the
+  kernel's (`level.<relation>.<function>`), shared with a rule's
+  delivered literal that asks the same request; the accessor reads the
+  store's row and, the fold of a sum starting at `0.0`, returns `0.0 +
+  level`. `Executor::reads_bars` names the relations read through the
+  accessors alone; for a future these are the five bars, the others
+  still read by name. A level read at an instant that is no decision bar
+  halts the run (`off_level_read`). The warm-up of derived relations
+  (`prepare_workers`) skips a rule that reads a relation left for its
+  levels: it derived a product whose factor E-158 dropped, which nothing
+  read before.
+- **E-223 (E-221, A-D56, 08-levels L-7.2; the labels of each instrument's
+  own buckets).** The kernel puts each instrument's sessions under the
+  run's namespace (`kernel.<run>.own_label`) and names the relation in
+  the view of a request that asks own buckets. E-177's rule that such a
+  bucket is delivered only when no label cuts a session is replaced by
+  it: the bucket asked is the session, and is delivered. E-177's two
+  guards on the answers read stay and can no longer fire in a replay
+  (the pass answers at an instrument's own labels only, and each answer
+  is its session's), so their mutation patches are retired;
+  `e-177-cut-session-delivered.patch` now takes the own buckets away and
+  the session test fails under it.
+- **E-224 (E-157, E-183, 08-levels L-6.2; a run with a cut delivered
+  nothing).** A cut the run finds is a decision barrier, which has a seq
+  in the stream with the answers as in the one without: the run reads
+  its levels and the cut's seq is found again in the stream it reads. A
+  cut the caller gives as a seq still reads every answer as a table. The
+  kernel service keeps every relation when its caller may read the
+  kernel after the run (`read_after_any` when the stores are not
+  trimmed), as E-158's contract asks; the tests' helpers declare it.
+- **E-225 (E-157, 08-levels L-4.2; a view on a calendar finer than the
+  decision calendar was answered as a table).** Where the calendar's
+  periods and bound labels are refined by the decision calendar's
+  (`Cal::refines`, `schedule[decision] ⊆ schedule[calendar]`), every
+  bucket a rule on it reads is closed at each decision barrier, and its
+  answers are delivered: five three-minute bars accumulated on a
+  fifteen-minute clock are read as three-minute rows.
+- **E-226 (E-69, D-5.4, D-5.5, K-4.4, 08-levels section 10; a live
+  session and the replay of its recording read every base row).** E-69
+  turned the pushed aggregates off for both runs of a session because a
+  pushed answer is the bucket's end's. Protocol 1.5 adds
+  `StreamSpec.levels` (`LiveLevel`) and `StreamSpec.covers`
+  (`LiveCover`): the live stream makes each level of the decision
+  calendar at that calendar's barrier, over the rows the session has
+  accepted, under the run's namespace and the session's source, and
+  counts the covered relations. A bucket no level answers exactly is put
+  as its rows; a row accepted after its bucket's barrier is sent where
+  it stands and its bucket's levels are made again, or withdrawn with
+  the bucket's rows following. The kernel reads a level's row where the
+  stream put one and solves the window over the rows it holds besides
+  (`ExecConfig::session_levels`, `SessionTuple`), and logs the late row
+  with the seq the run on rows gives it. With levels the live loop wakes
+  once a decision bar, and barriers due at one instant are one cycle. A
+  session's levels are those of the decision calendar over one relation;
+  a finer calendar, a product and each instrument's own sessions are
+  solved from rows as before, and a pushed answer read as a table stays
+  off (E-69 stands for it). A bucket whose decision barrier is emitted
+  before the base barrier of one of its own labels (the decision
+  calendar's grace the shorter) is put as its rows: a run on rows reads
+  a bucket at the labels its stream has closed (K-4.2), and its
+  accessors every row held, which no one level row is. As built: a
+  cycle's instant is past the cycle before's; a stream with covers has
+  the covered relations' columns in its events and another stream id,
+  in a replay too; a live stream that makes levels starts at the
+  session's first barrier (`from_seq` above 1 is refused, as is a level
+  relation that already holds rows under the session); the recorded
+  clock and the level relations are Parquet relations a put rewrites a
+  partition of, so a cycle's puts are still in the order of the session
+  so far (08-levels L-10.5); a run under the broker's executor names
+  every stored relation read and stays on rows. `abt-data` tests
+  `live_levels` (eight), `abt-tests` `live_levels` (five).
+- **E-227 (Q-3.1, 08-levels L-8.2; the query layer read whole relations
+  for a window, a count and a panel's tail).** A feed statistic's window
+  is asked as the scan's span where the scan's time is the one the
+  statistic keeps rows by; a run's decisions are counted where they are
+  stored; a run's holdings are read only by the metrics that use them
+  (`Run::read_trading` for the rest); a forward return's prices are read
+  from the first time one is taken at. Each is the whole read's rows
+  that its reader kept (`query_reads.rs`).
+- **E-228 (ST-9, S4, 08-levels L-7.3; a finding, not a change).** A hot
+  relation's ingest refuses a batch whose coarser ladder levels would
+  hold a row received after its bucket's end: a row of a hot bar relation
+  that arrives more than its bucket late is refused by the ladder's own
+  check. `abt-data/tests/levels.rs` therefore receives a hot relation's
+  rows within their day. Whether the refusal is the intended contract of
+  S4 or a defect of the hot ingest is not settled here; it is reported
+  to the engine's flaw review, and it is why a ladder is not yet a
+  source of levels (L-7.3).
+- **E-229 (D-5.3, E-99, E-138, ST-5, 08-levels L-7.4, L-7.5; a run on
+  levels still read every base row twice more).** Measured on the ES
+  template after E-220: tuples 214 times fewer, time a quarter less. Bind
+  read every row of each relation read at its own bars to make the set of
+  their times when the universe is a few named instruments (E-99's one
+  series each), and the stream read every row of a counted relation, a
+  partition at a time, to count it. Neither needs a value. (1) The count
+  reads instants: `Store::partition_instants`, for a published hot
+  version `HotVersion::instants` (the labels an instrument's presence
+  marks and the receipt residual, every revision at its own receipt, the
+  stream's cuts applied; no value lane decoded, no row made); a hot
+  version with appended rows and a Parquet version give their rows'
+  instants as before. (2) Bind asks a scan that names the time column
+  with the instruments as its predicate, and E-138's column read now
+  answers a published hot version's time and instrument from its
+  presence (`HotVersion::marked`), where E-138 declined every hot scan.
+  Each is held equal to the row read it stands in for
+  (`abt-data/tests/column_reads.rs`:
+  `the_instants_a_partition_is_counted_by_are_those_of_its_rows`,
+  `a_scan_of_a_hot_relations_times_is_answered_from_its_presence_as_the_row_read`);
+  falsified by `scripts/mutations/l-7.4-instants.patch` and
+  `l-7.5-presence.patch`. A census kept by the pass, with which the count
+  would read no row of a bucket no key falls inside, is specified and not
+  built (L-7.6). Found with it: eleven older mutation patches no longer
+  applied to the code E-220 to E-226 had moved (E-99, E-156, E-157,
+  E-158, E-177, Q-2.1). Nine are written again on the code as it is and
+  fail their tests as before; `e-158-companions` passed its test, the
+  executor reading the companions through levels (E-222), until
+  `fold.rs` gained the case it guards (a rule's delivered answer the
+  only rule reader of `high` while the executor's ordered maximum has an
+  inexact row); the two of E-177 are retired (E-223).
+- **E-230 (D-4.1, K-5.4, E-99, E-116, P-1.5, 08-levels L-7.7; the roots'
+  contracts were read a row a bar).** Measured after E-229 on the 26-root
+  futures template: of 19.7 s, 5.9 s were one answer, `continuous` whole
+  (33,249,167 rows, one a minute a root), and the table built of it was
+  most of the kernel's 4.8 GB; for ES alone 1,627,201 rows of a fact
+  that changes some seventy times. The simulator asks the table one
+  thing: the entry that holds at a bar as a barrier has received it. (1)
+  `Roll::changes` keeps a root's table at its changes: an entry is left
+  out when the one before it has its contract and adjustment, was
+  received no later and is of an earlier bar; Theorem L-7.7 shows the
+  entry that holds, the one a first barrier measures a roll against and
+  every roll of a walk of barriers to be the whole table's. (2) Protocol
+  1.5 gains `QueryRequest.changes`: a `series`, a `scan` or a `catalog`
+  answered without the rows that repeat the row before them of the same
+  instrument (`abt-data/src/changes.rs`), every column compared, an
+  answer out of time order or keyed by more than an instrument given
+  whole. Bind asks `continuous` so; a service without the field answers
+  every row and the kernel keeps the changes itself. `roll_at` is
+  `Roll::at`, unchanged. Tests: `abt-tests/tests/roll_changes.rs` (the
+  theorem on 4,000 generated tables, every bar and barrier, walks of
+  barriers), `abt-data/tests/changes.rs` (the answer against the
+  definition form by form and under receipt bounds, the edges of a
+  gather, the answers given whole), `abt-tests/tests/futures.rs`
+  (`a_roots_contracts_are_read_at_their_changes`: three rows asked of
+  twenty, the same roll). Falsified by `scripts/mutations/l-7.7-*.patch`
+  (seven).
+- **E-231 (language-v2 7.1, K-4.4, 06-performance 3.1, 08-levels L-9.3;
+  the universe on a coarser calendar was derived at every base bar).**
+  Found by sampling R8L's kernel after E-230 (08-levels, section 12): a
+  third of its CPU derived `universe@session`, which the checker writes
+  as the count of the bars of a session's bucket at which `universe`
+  holds, so `universe` and the instruments table were derived at each
+  of 2,484,727 minutes for an answer a session; and a quarter walked,
+  at every base barrier, two lookbacks whose answers move once a
+  session or a day. (1) Where the universe's rules show that an
+  instrument in it at a bar of a bucket is in it at every later bar of
+  the bucket (`analysis::levels::universe_holds_on`: constant tables,
+  `session_of` of the rule's own instrument and bar on the instruments'
+  own sessions, lower bounds on the bar), the view's bucket window
+  ranges over the bucket's last bar (`CompiledRule::last_bar`,
+  `Kernel::window_times`); Proposition L-9.3 shows the view to be the
+  same set at every instant it is derived at, inside an open bucket
+  too. Guard G6 (each instrument's sessions apart) is proved on the
+  kernel's sessions where a rule reads `session_of`; a universe the
+  guard does not admit, and every universe under `--no-pushdown`
+  (`ExecConfig::last_bar`), is evaluated as written. The compiler
+  states it: warning A013, rewrite R10. What changes is not a result:
+  the counts of derivations of `universe` and of the tables in the
+  coverage report, and the count `abt explain` shows for the view's
+  rule. (2) `Kernel::trim_stores` keeps each rows window's walk back
+  (`rows_back_from`) until the window's calendar, or an instrument's
+  own, has a label after the bar it was walked from
+  (`rows_back_until`, `Kernel::rows_back_trim`), as `evict_memo` keeps
+  its own since E-184. The walk from a bar reads the labels at or
+  before it of the calendar and of each instrument, so the walk kept is
+  the walk from a later bar when the calendar has the labels it had (it
+  only gains them, so the same count) and none of those known lies
+  between the two bars. Neither condition follows from the other: a
+  run's calendars gain their labels as their barriers come, and its
+  instruments' sessions, and every label of a kernel loaded whole, are
+  held ahead of the bar. `SimExecutor::retention_floor` reads the days of
+  the executor's bars from an index kept as the bars come
+  (`SimExecutor::note_days`) and walks them only where the index is not
+  of those bars (an executor read from a checkpoint, before its next
+  bar). Debug builds make both walks beside what is kept and compare.
+  (3) Bind asked the times of the five relations read at their own bars
+  one after another, and for a clock at an offset in the session read
+  `close` whole once more, a series an instrument, for the bars each
+  instrument printed at: 199.6 million rows for 2,484,733 labels. The
+  relations are asked together, each on a thread (`BASE_THREADS`), each
+  answer sorted and made a set as it comes and the sets merged in the
+  relations' order, a refusal being the first in that order; and the
+  scan of `close` names the instrument beside the time, so that its
+  answer is the prints too (L-7.5). Debug builds read the rows as
+  before and compare the prints.
+  Tests: `abt-tests/tests/universe_last_bar.rs` (R8L as written against
+  R8L at the last bar: the run, the view at every session's label and
+  inside an open session with the universe opening inside it; the
+  rules the guard refuses; sessions one inside another; a table's
+  universe on a shared calendar), `abt-tests/tests/retention.rs` (the
+  trimmed runs, with the walks compared at every bar; the kept walk's
+  two conditions each alone, `the_trims_walk_back_is_walked_again_*`);
+  the prints by
+  every test that binds a clock at an offset (`tv.rs`'s golden R8L,
+  `retention.rs`, `universe_last_bar.rs`). Falsified by
+  `scripts/mutations/l-9.3-*.patch` (five), `p-3.1-*.patch` (four) and
+  `l-7.5-prints.patch`.
+- **E-237 (06-performance 3.1, 3.5; a rows window asked behind its
+  group's last bar was walked afresh each time).** Found by MW14's
+  barriers' times on real history: its first trading week took 27.4 of
+  its 122 seconds. Before `first_trade` the book derives nothing; at its
+  first trading week the latch recurses over the year before, and
+  `clenow`, `ma` and `eligible`, whose groups that week had opened, were
+  asked one week lower each time, each request answered by a new walk
+  of 28 to 96 weeks made for it and dropped (262,598 walks). Such a
+  request is now served from the group's state where the walk from the
+  bar asked would solve only bars the state holds (Proposition 3.3), and
+  otherwise the state is extended below by exactly the part of that walk
+  it lacks, solved in the walk's orders, so that it halts where the walk
+  halts (Proposition 3.4); with the two-pass reduction and the whole
+  history only (the guard of 3.5), `ExecConfig::rows_backward` on.
+  Debug builds make the walk beside each request served from a state and
+  compare. What changes is not a result: the walk and solve counters and
+  the coverage counts of what a walk's solves call. Tests:
+  `abt-tests/tests/rows_backward.rs`. Falsified by
+  `scripts/mutations/p-3.5-*.patch` (four).
+  With it, from R8L's profile: a base bar at which no instrument's clock
+  strikes has no observed row of a relation on the decision calendar
+  (E-167), and `outputs::observe_from` no longer clones each observed
+  relation's description and resolves its `where` there (2,484,733 bars
+  a run); the rows are those computed before. Falsified by
+  `scripts/mutations/e-167-quiet-bar.patch`.
 - **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
   E-117, E-190; an observation's `where A = "TICKER"` named no
   instrument).** `Kernel::build` resolves the equity literals of the

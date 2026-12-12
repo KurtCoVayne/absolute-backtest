@@ -1,0 +1,16 @@
+# proposition: 08-levels L-10.3: a bucket closed before the barrier of one of the labels its levels walk has no level and is carried as its rows
+# mutation: such a bucket gets its levels
+# test: cargo test -p abt-data --test live_levels a_bucket_closed_before_the_barrier_of_one_of_its_labels_is_carried_as_its_rows
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/live_levels.rs b/crates/abt-data/src/live_levels.rs
+--- a/crates/abt-data/src/live_levels.rs
++++ b/crates/abt-data/src/live_levels.rs
+@@ -366,7 +366,7 @@
+         }
+         let mut inexact: Vec<u64> = Vec::new();
+         for (entity, made) in by_entity {
+-            if !walked || made.iter().any(|(_, level)| level.inexact > 0) {
++            if made.iter().any(|(_, level)| level.inexact > 0) {
+                 inexact.push(entity);
+                 self.on_rows.insert((c, entity, label));
+                 continue;

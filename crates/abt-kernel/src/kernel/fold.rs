@@ -99,6 +99,17 @@ pub enum Event {
     Tuple { seq: u64, rel: usize, key: i64, r: i64, tuple: Tuple },
     /// The close of bucket `label` of a calendar, emitted at `at`.
     Barrier { seq: u64, cal: Cal, label: i64, at: i64 },
+    /// A tuple only the stream of a session on levels carries (08-levels,
+    /// L-10.3; ERRATA E-226): a covered relation's late row, a row of a
+    /// bucket sent as rows, or a level's withdrawal.
+    Session {
+        seq: u64,
+        rel: usize,
+        key: i64,
+        r: i64,
+        kind: super::bind::SessionTuple,
+        tuple: Tuple,
+    },
 }
 
 impl From<super::bind::StreamEvent> for Event {
@@ -106,6 +117,7 @@ impl From<super::bind::StreamEvent> for Event {
         match e {
             super::bind::StreamEvent::Tuple { seq, rel, key, r, tuple } => Event::Tuple { seq, rel, key, r, tuple },
             super::bind::StreamEvent::Barrier { seq, cal, label, at } => Event::Barrier { seq, cal, label, at },
+            super::bind::StreamEvent::Session { seq, rel, key, r, kind, tuple } => Event::Session { seq, rel, key, r, kind, tuple },
         }
     }
 }
@@ -415,6 +427,8 @@ impl<'p, 'e> Fold<'p, 'e> {
             st.index_by(info.entity_positions.first().copied());
         }
         kernel.domains = cp.domains.into_iter().map(|(r, v)| (r, v.into_iter().collect::<BTreeSet<i64>>())).collect();
+        // The trim's walks were over the labels just replaced.
+        kernel.rows_back_trim.clear();
         kernel.last_price = cp.last_price.into_iter().collect();
         kernel.windows = cp.windows.into_iter().map(|(key, rows)| (key, rows.into_iter().collect())).collect();
         kernel.stats = cp.stats;
@@ -509,23 +523,7 @@ impl<'p, 'e> Fold<'p, 'e> {
                 if !self.kernel.read_rels.get(rel).copied().unwrap_or(true) {
                     return Ok(());
                 }
-                // A checkpoint at the end of a decision bar, before the next
-                // tuple is stored: the replay resumes at this tuple.
-                if self.ran_decision {
-                    let due = match (self.checkpoint_every, self.last_bar) {
-                        (Some(CheckpointEvery::Month), Some(last)) => time::month_key(last) != time::month_key(key),
-                        (Some(CheckpointEvery::Bars(n)), _) => self.bars_since_checkpoint >= n,
-                        _ => false,
-                    };
-                    if due || self.checkpoint_requested {
-                        let started = std::time::Instant::now();
-                        self.pending_checkpoint = Some(self.checkpoint(seq)?);
-                        self.outside_secs += started.elapsed().as_secs_f64();
-                        self.bars_since_checkpoint = 0;
-                        self.checkpoint_requested = false;
-                    }
-                }
-                self.ran_decision = false;
+                self.checkpoint_due(seq, key)?;
                 // A tuple whose decision bucket was decided arrived late
                 // (K-4.4): it is available from now on, and what was derived
                 // meanwhile is recomputed on demand. Its bucket is the first
@@ -534,18 +532,16 @@ impl<'p, 'e> Fold<'p, 'e> {
                 // schedule's the bucket was decided exactly when the key is
                 // at or before that label, and no label is looked up. A
                 // label the schedule does not hold is compared through it.
-                let late = match self.last_bar {
-                    Some(last) if self.last_scheduled => key <= last,
-                    Some(last) => {
-                        let prog = self.kernel.prog;
-                        self.kernel.label_on(&prog.decision_cal, key).is_some_and(|l| l <= last)
-                    }
-                    None => false,
-                };
+                let late = self.decided(key);
                 // A delivered answer is merged before its label's barrier,
                 // the pass having proved its rows received by then: one
-                // after it is the service's fault (ERRATA E-157).
-                if late && self.kernel.is_delivery_store(rel) {
+                // after it is the service's fault (ERRATA E-157). A
+                // session's level is made again after a late row of its
+                // bucket: the row it replaces was read, and what was
+                // derived from that bar on is made again as after the late
+                // row itself, which is what the log holds (L-10.3).
+                let level = self.kernel.is_delivery_store(rel);
+                if late && level && !self.kernel.session_levels {
                     return Err(RunError::Internal(format!(
                         "a delivered aggregate answer at {} arrived after its bar was decided (`{}`, seq {})",
                         time::format_timestamp(key),
@@ -579,14 +575,78 @@ impl<'p, 'e> Fold<'p, 'e> {
                     // as a run that reads its answers as tables numbers it:
                     // their rows are merged among the others by receipt, and
                     // each is held in its store (ERRATA E-157).
-                    let delivered: u64 = self.kernel.stores.iter().skip(self.kernel.prog.relations.len()).map(|s| s.inserted).sum();
-                    self.result.late.push(super::LateRecord {
-                        seq: seq - delivered,
-                        relation: self.kernel.rels[rel].name.clone(),
-                        entity,
-                        t: key,
-                        r,
-                    });
+                    if !level {
+                        let delivered = self.beside();
+                        self.result.late.push(super::LateRecord {
+                            seq: seq - delivered,
+                            relation: self.kernel.rels[rel].name.clone(),
+                            entity,
+                            t: key,
+                            r,
+                        });
+                    }
+                }
+                Ok(())
+            }
+            Event::Session { seq, rel, key, r, kind, tuple } => {
+                use super::bind::SessionTuple;
+                self.kernel.received_r = self.kernel.received_r.max(r);
+                self.kernel.stats.received_rows += 1;
+                if self.kernel.received.len() <= rel {
+                    self.kernel.received.resize(rel + 1, 0);
+                }
+                self.kernel.received[rel] += 1;
+                self.checkpoint_due(seq, key)?;
+                let late = self.decided(key);
+                match kind {
+                    // The late row of a covered relation, where the run on
+                    // rows meets it: logged with the seq it has there, and
+                    // what was derived from its bar on made again. It is
+                    // not kept: its bucket's level made again follows it,
+                    // or the bucket's rows.
+                    SessionTuple::Late => {
+                        if late {
+                            let entity = self.kernel.rels[rel].entity_positions.first().and_then(|&p| tuple.get(p)).and_then(|v| v.as_equity());
+                            if self.kernel.before_reach(rel, key) {
+                                self.kernel.stats.late_tuples += 1;
+                            } else {
+                                self.kernel.invalidate_from(key)?;
+                            }
+                            let delivered = self.beside();
+                            self.result.late.push(super::LateRecord {
+                                seq: seq - delivered,
+                                relation: self.kernel.rels[rel].name.clone(),
+                                entity,
+                                t: key,
+                                r,
+                            });
+                        }
+                    }
+                    // A row of a bucket no level answers: the relation's
+                    // own, kept as the run on rows keeps it.
+                    SessionTuple::Row => {
+                        self.kernel.session_extra += 1;
+                        if self.kernel.before_reach(rel, key) {
+                            self.kernel.stats.unreached_rows += 1;
+                            self.kernel.store_mut(rel).pass();
+                        } else {
+                            self.kernel.insert_fact(rel, tuple, r)?;
+                            if late {
+                                self.kernel.invalidate_from(key)?;
+                            }
+                        }
+                    }
+                    // A level withdrawn: its store's row at that bucket
+                    // answers nothing from now on, the rows following.
+                    SessionTuple::Gone => {
+                        self.kernel.session_extra += 1;
+                        if let Some(sym) = tuple.first().and_then(|v| v.as_equity()) {
+                            self.kernel.level_gone.insert((rel, key, sym));
+                        }
+                        if late {
+                            self.kernel.invalidate_from(key)?;
+                        }
+                    }
                 }
                 Ok(())
             }
@@ -607,6 +667,54 @@ impl<'p, 'e> Fold<'p, 'e> {
                 done
             }
         }
+    }
+
+    /// A checkpoint at the end of a decision bar, before the next tuple is
+    /// stored: the replay resumes at this tuple.
+    fn checkpoint_due(&mut self, seq: u64, key: i64) -> Result<(), RunError> {
+        if self.ran_decision {
+            let due = match (self.checkpoint_every, self.last_bar) {
+                (Some(CheckpointEvery::Month), Some(last)) => time::month_key(last) != time::month_key(key),
+                (Some(CheckpointEvery::Bars(n)), _) => self.bars_since_checkpoint >= n,
+                _ => false,
+            };
+            if due || self.checkpoint_requested {
+                let started = std::time::Instant::now();
+                self.pending_checkpoint = Some(self.checkpoint(seq)?);
+                self.outside_secs += started.elapsed().as_secs_f64();
+                self.bars_since_checkpoint = 0;
+                self.checkpoint_requested = false;
+            }
+        }
+        self.ran_decision = false;
+        Ok(())
+    }
+
+    /// Whether the decision bucket of a tuple keyed `key` was decided
+    /// (K-4.4). Its bucket is the first label of the decision calendar's
+    /// schedule at or after its key, so while the last decided label is one
+    /// of the schedule's the bucket was decided exactly when the key is at
+    /// or before that label, and no label is looked up. A label the
+    /// schedule does not hold is compared through it.
+    fn decided(&self, key: i64) -> bool {
+        match self.last_bar {
+            Some(last) if self.last_scheduled => key <= last,
+            Some(last) => {
+                let prog = self.kernel.prog;
+                self.kernel.label_on(&prog.decision_cal, key).is_some_and(|l| l <= last)
+            }
+            None => false,
+        }
+    }
+
+    /// The tuples the stream carried so far beside the ones the run on
+    /// rows reads: the delivered answers' rows (ERRATA E-157) and, in a
+    /// session on levels, the rows of the buckets sent as rows and the
+    /// withdrawals (L-10.3). An event's seq less them is its seq in the
+    /// stream that run reads.
+    fn beside(&self) -> u64 {
+        let delivered: u64 = self.kernel.stores.iter().skip(self.kernel.prog.relations.len()).map(|s| s.inserted).sum();
+        delivered + self.kernel.session_extra
     }
 
     /// A barrier, and what it recorded dropped again when the run halts in
@@ -729,6 +837,10 @@ impl<'p, 'e> Fold<'p, 'e> {
         // refused (a store's block, a halt a warm-up swallowed), halts the
         // run at the bar that made it (ERRATA E-183).
         if let Some(e) = self.kernel.behind_reach() {
+            return Err(e);
+        }
+        // A bar level read off its labels (ERRATA E-222).
+        if let Some(e) = self.kernel.off_level_read() {
             return Err(e);
         }
         self.decided_once = true;

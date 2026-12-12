@@ -119,7 +119,17 @@ impl<'p> Kernel<'p> {
                 }
                 if let Some(&rel) = self.rel_ids.get(name) {
                     let info = &self.rels[rel];
-                    if !info.stored && !info.rules.is_empty() && !info.rules.iter().all(|&ri| self.skip_rule.get(ri).copied().unwrap_or(false)) {
+                    // A product only delivered windows read is derived by
+                    // no decision, and its factors' rows are not held
+                    // (`unread_after_delivery`): warming it would read a
+                    // relation the stream does not carry (ERRATA E-222).
+                    let of_left = info.rules.iter().any(|&ri| {
+                        self.prog.rules[ri].body.iter().any(|l| match l {
+                            crate::ir::Literal::Atom(a) | crate::ir::Literal::Neg(a) => self.rel_ids.get(&a.name).is_some_and(|&id| self.left_for_delivery(id)),
+                            _ => false,
+                        })
+                    });
+                    if !info.stored && !of_left && !info.rules.is_empty() && !info.rules.iter().all(|&ri| self.skip_rule.get(ri).copied().unwrap_or(false)) {
                         warm.push(rel);
                     }
                 }

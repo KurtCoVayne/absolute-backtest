@@ -36,8 +36,10 @@ pub use scalar::{Entity, Label, Seq, Time};
 
 /// The protocol version a peer announces in `Hello` (P-2.3, P-7). 1.3 adds
 /// the fields the delivery of aggregate answers needs (ERRATA E-155); 1.4
-/// adds a run request's `history`, `threads` and `evaluator` (ERRATA E-180).
-pub const PROTOCOL: &str = "1.4";
+/// adds a run request's `history`, `threads` and `evaluator` (ERRATA E-180);
+/// 1.5 adds the fields levels need: a stream's `counted` relations and an
+/// aggregate request's `finite`, `own_buckets` and `session` (ERRATA E-220).
+pub const PROTOCOL: &str = "1.5";
 
 /// The words every halt of a run that keeps only its window (a run request's
 /// `history`, 1.4) carries when the run met what is behind that window: a

@@ -1,0 +1,17 @@
+# proposition: 08-levels L-9.3: a universe that stops holding inside a bucket (`T <= e`) does not hold on, and its view is kept as written
+# mutation: an upper bound on the bar is taken for a lower one
+# test: cargo test -p abt-tests --test universe_last_bar
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/analysis/levels.rs b/crates/abt-kernel/src/analysis/levels.rs
+--- a/crates/abt-kernel/src/analysis/levels.rs
++++ b/crates/abt-kernel/src/analysis/levels.rs
+@@ -592,8 +592,7 @@
+                 }
+                 Literal::Cmp { op, lhs, rhs, .. } => {
+                     let holds_on = match op {
+-                        CmpOp::Ge | CmpOp::Gt => bar(lhs) && constant(rhs),
+-                        CmpOp::Le | CmpOp::Lt => constant(lhs) && bar(rhs),
++                        CmpOp::Ge | CmpOp::Gt | CmpOp::Le | CmpOp::Lt => bar(lhs) && constant(rhs),
+                         CmpOp::Eq => false,
+                     };
+                     if !holds_on && !(constant(lhs) && constant(rhs)) {

@@ -41,12 +41,7 @@ impl Kernel<'_> {
     /// The contract a root's continuous series holds at `t`, received by the
     /// barrier, with the series' adjustment: its entry in `continuous`.
     fn roll_at(&self, root: Sym, t: i64) -> Option<(usize, &crate::kernel::bind::Roll)> {
-        let rolls = self.rolls.get(&root)?;
-        let now = self.now;
-        // The entries at or before `t` (sorted by t), the last received:
-        // a search, not a scan, over a minute store's row per bar.
-        let end = rolls.partition_point(|r| r.t <= t);
-        rolls[..end].iter().enumerate().rev().find(|(_, r)| r.r <= now)
+        crate::kernel::bind::Roll::at(self.rolls.get(&root)?, t, self.now)
     }
 }
 

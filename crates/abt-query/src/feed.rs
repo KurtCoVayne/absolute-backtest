@@ -38,7 +38,7 @@ impl ClassRows {
     }
 
     /// The rows within `[from, to]`.
-    fn within(self, w: Window) -> ClassRows {
+    pub fn within(self, w: Window) -> ClassRows {
         let idx: Vec<usize> = (0..self.t.len()).filter(|&i| w.0.is_none_or(|f| self.t[i] >= f) && w.1.is_none_or(|e| self.t[i] <= e)).collect();
         let take_u = |v: &Vec<u64>| idx.iter().map(|&i| v[i]).collect::<Vec<u64>>();
         ClassRows {
@@ -57,7 +57,41 @@ pub type Window = (Option<i64>, Option<i64>);
 
 /// The rows of a stored relation, none when the store has none.
 pub fn class_rows(data: &Data, stored: &str) -> Result<Option<ClassRows>, Error> {
-    let Some(b) = relation::read(data, stored)? else { return Ok(None) };
+    class_rows_of(relation::read(data, stored)?)
+}
+
+/// The rows of a stored relation within `window`: `class_rows` kept
+/// `within` it, asked of the data layer as the window (08-levels, L-8.2)
+/// where the time the rows are kept by is the relation's event time, the
+/// time a scan's span bounds; read whole and kept here otherwise.
+pub fn class_rows_within(data: &Data, stored: &str, window: Window) -> Result<Option<ClassRows>, Error> {
+    if window == (None, None) {
+        return class_rows(data, stored);
+    }
+    let Some(event) = data.event_time(stored)? else {
+        return Ok(class_rows(data, stored)?.map(|x| x.within(window)));
+    };
+    let Some(b) = relation::read_span(data, stored, window.0, window.1)? else {
+        // No row in the span, or no such relation: the whole read tells
+        // the two apart, as it did.
+        return Ok(class_rows(data, stored)?.map(|x| x.within(window)));
+    };
+    // The column `class_rows` keeps rows by: the first time that is not
+    // the receipt's.
+    let kept_by = b
+        .schema()
+        .fields()
+        .iter()
+        .find(|f| matches!(f.data_type(), DataType::Timestamp(_, _)) && f.name() != "r")
+        .map(|f| f.name().clone());
+    if kept_by.as_deref() != Some(event.as_str()) {
+        return Ok(class_rows(data, stored)?.map(|x| x.within(window)));
+    }
+    Ok(class_rows_of(Some(b))?.map(|x| x.within(window)))
+}
+
+fn class_rows_of(b: Option<arrow::record_batch::RecordBatch>) -> Result<Option<ClassRows>, Error> {
+    let Some(b) = b else { return Ok(None) };
     let mut out = ClassRows::default();
     let mut seen_time = false;
     for f in b.schema().fields() {
@@ -123,7 +157,7 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// is per relation and one is named), over `window`.
 pub fn statistic(data: &Data, binding: &[(String, String)], name: &str, relation: Option<&str>, window: Window) -> Result<Sheet, Error> {
     let rel_of = |r: &str| stored(binding, r).ok_or_else(|| Error::Missing(format!("the binding holds no relation `{}`", r)));
-    let read = |r: &str| -> Result<Option<ClassRows>, Error> { Ok(class_rows(data, r)?.map(|x| x.within(window))) };
+    let read = |r: &str| -> Result<Option<ClassRows>, Error> { class_rows_within(data, r, window) };
     let named: Vec<String> = match relation {
         Some(r) => vec![rel_of(r)?],
         None => market(binding),

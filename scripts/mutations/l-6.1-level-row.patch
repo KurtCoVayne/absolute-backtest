@@ -1,0 +1,16 @@
+# proposition: 08-levels L-6.1: the summary of a closed bucket is the row of its level at the bucket's own label
+# mutation: the executor's bar is read from the level's row of the bar before
+# test: cargo test -p abt-tests --test level_runs
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -5619,7 +5619,7 @@
+             return Some(None);
+         }
+         let key = Value::Equity(sym);
+-        Some(self.stores[store].by_time.get(&t).and_then(|tus| tus.iter().find(|tu| tu[0] == key)).and_then(|tu| tu[2].as_f64()))
++        Some(self.stores[store].by_time.range(..t).next_back().and_then(|(_, tus)| tus.iter().find(|tu| tu[0] == key)).and_then(|tu| tu[2].as_f64()))
+     }
+ 
+     /// What a tuple of a session's stream is besides a relation's own

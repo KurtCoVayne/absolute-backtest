@@ -879,6 +879,99 @@ impl HotVersion {
         Ok(out)
     }
 
+    /// The instants of the base's rows a filter admits, every revision of
+    /// each: what `read` gives the filter with `latest_only` off, less all
+    /// but each row's receipt (its time when `receipt` is off), in no
+    /// order. They are read from the labels an instrument's presence marks
+    /// and the receipt residual alone: no value is decoded and no row is
+    /// made (08-levels, L-7.4). `None` when the version holds appended
+    /// rows, which the read alone admits and places.
+    pub fn instants(&self, f: &RowFilter, receipt: bool) -> Option<Vec<i64>> {
+        if !self.overlay.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+            return None;
+        }
+        let presence = &self.levels[0].presence;
+        let (lo, hi) = presence.label_range(f.t0, f.t1);
+        let mut out = Vec::new();
+        if lo >= hi {
+            return Some(out);
+        }
+        let residual = self.residual_column(0);
+        let has_revisions = !self.manifest.revisions.is_empty();
+        for o in self.ordinals(0, f) {
+            let inst = &presence.instruments[o];
+            let (a, b) = inst.rows_in(lo, hi - 1);
+            if a >= b {
+                continue;
+            }
+            let (res, _) = self.values(0, residual, o, a, b);
+            let i0 = (lo.max(inst.first) - inst.first) as usize;
+            let i1 = (hi.min(inst.last + 1) - inst.first) as usize;
+            for (k, bit) in ones(inst.presence.words(), i0, i1).enumerate() {
+                let t = presence.labels[(inst.first + bit as u32) as usize];
+                let r = t + res[k];
+                if has_revisions {
+                    // The superseded rows admitted, then the current one.
+                    for x in self.revisions_at(inst.id, t) {
+                        if f.r_max.is_none_or(|m| x.r <= m) && f.as_of_seq.is_none_or(|n| x.seq <= n) {
+                            out.push(if receipt { x.r } else { t });
+                        }
+                    }
+                }
+                if f.r_max.is_none_or(|m| r <= m) && f.as_of_seq.is_none_or(|n| inst.seq_of(a + k as u64) <= n) {
+                    out.push(if receipt { r } else { t });
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// The time and the instrument of every row a `latest_only` filter
+    /// admits when it cuts by neither receipt nor sequence, in (t, id)
+    /// order, with no value read: one row for each label an instrument's
+    /// presence marks in the filter's window (a revised label still has its
+    /// one latest row), of the filter's instruments. `None` when the
+    /// version holds appended rows, which the read alone places.
+    pub fn marked(&self, f: &RowFilter) -> Option<(Vec<i64>, Vec<u64>)> {
+        if !self.overlay.lock().unwrap_or_else(|p| p.into_inner()).is_empty() {
+            return None;
+        }
+        let presence = &self.levels[0].presence;
+        let (lo, hi) = presence.label_range(f.t0, f.t1);
+        let mut count = vec![0usize; hi.saturating_sub(lo) as usize + 1];
+        // (label index from `lo`, ordinal), an instrument at a time.
+        let mut marks: Vec<(u32, u32)> = Vec::new();
+        if lo < hi {
+            for o in self.ordinals(0, f) {
+                let inst = &presence.instruments[o];
+                if hi <= inst.first || lo > inst.last {
+                    continue;
+                }
+                let i0 = (lo.max(inst.first) - inst.first) as usize;
+                let i1 = (hi.min(inst.last + 1) - inst.first) as usize;
+                for bit in ones(inst.presence.words(), i0, i1) {
+                    let l = inst.first + bit as u32 - lo;
+                    count[l as usize + 1] += 1;
+                    marks.push((l, o as u32));
+                }
+            }
+        }
+        for i in 1..count.len() {
+            count[i] += count[i - 1];
+        }
+        // Into (label, instrument) order: the instruments are in id order
+        // and each label's marks keep the order they were gathered in.
+        let mut t = vec![0i64; marks.len()];
+        let mut id = vec![0u64; marks.len()];
+        for &(l, o) in &marks {
+            let slot = &mut count[l as usize];
+            t[*slot] = presence.labels[(lo + l) as usize];
+            id[*slot] = presence.instruments[o as usize].id;
+            *slot += 1;
+        }
+        Some((t, id))
+    }
+
     /// The distinct times of the base's rows in `[t0, t1]`, ascending, with
     /// no row read: the published labels an instrument's presence marks,
     /// and the labels of the appended rows. It is the set of times `read`

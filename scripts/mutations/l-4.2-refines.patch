@@ -1,0 +1,16 @@
+# proposition: 08-levels L-4.2: a view on a calendar is read closed only where the decision calendar's labels are labels of it
+# mutation: every calendar but the base is taken as refined by the decision calendar
+# test: cargo test -p abt-tests --test level_analysis a_view_a_decision_bar_can_fall_inside_keeps_the_rows_and_the_note_names_it
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/pushdown.rs b/crates/abt-kernel/src/kernel/pushdown.rs
+--- a/crates/abt-kernel/src/kernel/pushdown.rs
++++ b/crates/abt-kernel/src/kernel/pushdown.rs
+@@ -427,7 +427,7 @@
+ /// barrier is closed at it: the decision calendar, or a calendar of its
+ /// own (not the base, whose bars are the rows themselves) that refines it.
+ pub fn closed_at_decisions(cal: &Cal, prog: &Program) -> bool {
+-    *cal == prog.decision_cal || (*cal != Cal::Base && cal.refines(&prog.decision_cal))
++    *cal == prog.decision_cal || *cal != Cal::Base
+ }
+ 
+ /// The instrument's session labelled `label`, of its sessions `own` (open

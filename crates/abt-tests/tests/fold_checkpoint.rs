@@ -142,7 +142,9 @@ fn a_checkpoint_of_another_program_or_configuration_is_refused() {
 fn a_resumed_run_reads_the_answers_its_checkpoint_held() {
     // The weekly book delivers its weekly last close, weekly bar count and
     // weekly mean dollar volume in the stream (ERRATA E-157), the count in
-    // the last close's answer (E-159), two objects: a checkpoint
+    // the last close's answer (E-159), two objects; and it leaves out
+    // `volume`, which the mean alone reads and the executor's orders do not
+    // (08-levels L-5.2, ERRATA E-220). A checkpoint names all three, and
     // holds the answers received so far in the kernel's stores, and a run
     // resumed from it reads the weeks before its cut from there (the
     // four-row mean of the weekly dollar volume reads three of them), and
@@ -164,7 +166,8 @@ fn a_resumed_run_reads_the_answers_its_checkpoint_held() {
         let (unbroken_block, _) = replayed(&p, &client, &block, &every)?;
         assert_eq!(digest(&unbroken), digest(&unbroken_block), "the block evaluator's unbroken run");
         for cp in &checkpoints {
-            assert_eq!(cp.delivered.len(), 2, "{:?}", cp.delivered);
+            let (objects, left_out): (Vec<&str>, Vec<&str>) = cp.delivered.iter().map(|d| d.as_str()).partition(|d| d.starts_with("cache."));
+            assert_eq!((objects.len(), left_out), (2, vec!["volume"]), "{:?}", cp.delivered);
             // The kernel's stores of the delivered answers follow the program's relations.
             let held: usize = cp.stores[p.relations.len()..].iter().map(|s| s.len()).sum();
             assert!(held > 0, "the checkpoint after {} holds no answer", format_timestamp(cp.last_bar));

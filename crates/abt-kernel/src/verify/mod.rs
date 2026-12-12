@@ -392,6 +392,9 @@ fn tier1(prog: &Program, analysis: &crate::analysis::Analysis) -> TierReport {
         k += 1;
         let verdict = match w.code.as_str() {
             "A005" => Verdict::Proved,
+            // The level demand is a fact of the program, not a hazard; so
+            // is the bar its universe's views are read at.
+            "A012" | "A013" => Verdict::Proved,
             "A006" | "A007" | "A009" => Verdict::Infeasible,
             _ => Verdict::Warning,
         };

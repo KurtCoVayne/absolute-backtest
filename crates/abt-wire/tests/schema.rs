@@ -47,7 +47,7 @@ fn a_damaged_payload_is_refused() {
 fn owned_types_have_a_canonical_form() {
     let h = hello();
     let text = h.canonical().unwrap();
-    assert_eq!(text, r#"{"capabilities":["query","contract"],"client":"abt test","layer":"Kernel","protocol":"1.4"}"#);
+    assert_eq!(text, r#"{"capabilities":["query","contract"],"client":"abt test","layer":"Kernel","protocol":"1.5"}"#);
     let json = serde_json::to_string(&h).unwrap();
     let back: Hello = serde_json::from_str(&json).unwrap();
     assert_eq!(back, h);
@@ -116,7 +116,7 @@ fn run_request_1_3() -> KernelRequest {
 /// canonical form and round trip through a control payload.
 #[test]
 fn a_1_3_run_request_keeps_its_canonical_bytes_and_1_4_adds_its_history_threads_and_evaluator() {
-    assert_eq!(PROTOCOL, "1.4");
+    assert_eq!(PROTOCOL, "1.5");
     const REQUEST: &str = r#"{"checkpoint_every":null,"deployment":null,"embargo_mask":null,"end":null,"from_checkpoint":null,"horizon":null,"memory_budget":null,"mode":null,"observe":["scale"],"op":"Run","plan_step":"{}","point":[{"name":"lookback","value":"60"}],"progress_every":null,"pushdown":true,"received_by":null,"run_id":null,"session":null,"sources":null,"start":-3,"strategy":"momentum","text":null,"to_seq":7,"what":null}"#;
     let old = run_request_1_3();
     assert_eq!(old.canonical().unwrap(), REQUEST);

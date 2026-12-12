@@ -411,7 +411,21 @@ impl DataClient {
     }
 
     pub fn query(&self, view: &View, form: QueryForm) -> Result<Vec<RecordBatch>, RunError> {
+        self.ask(view, form, false)
+    }
+
+    /// A `series`, a `scan` or a `catalog` asked for the rows at which each
+    /// instrument's values change (08-levels L-7.7): the data layer may
+    /// leave out a row that repeats the row before it. A service that does
+    /// not know the field answers every row, and the reader, which keeps
+    /// the changes alone (`Roll::changes`), reads the same from both.
+    pub fn query_changes(&self, view: &View, form: QueryForm) -> Result<Vec<RecordBatch>, RunError> {
+        self.ask(view, form, true)
+    }
+
+    fn ask(&self, view: &View, form: QueryForm, changes: bool) -> Result<Vec<RecordBatch>, RunError> {
         let (relation, detail) = form_detail(&form);
+        let detail = if changes { format!("changes:{}", detail) } else { detail };
         self.timed(
             "query",
             &relation,
@@ -425,6 +439,7 @@ impl DataClient {
                     with_seq: false,
                     explain: false,
                     ticks: false,
+                    changes,
                 })))
             },
         )
@@ -679,6 +694,39 @@ pub struct Roll {
     pub r: i64,
     pub contract: Sym,
     pub adjustment: f64,
+}
+
+impl Roll {
+    /// The entry of a root's table (sorted by bar) that holds at `t` as the
+    /// barrier `now` has received it: of the entries at or before `t`, the
+    /// last received. A search, not a scan, over a minute store's table.
+    pub fn at(rolls: &[Roll], t: i64, now: i64) -> Option<(usize, &Roll)> {
+        let end = rolls.partition_point(|r| r.t <= t);
+        rolls[..end].iter().enumerate().rev().find(|(_, r)| r.r <= now)
+    }
+
+    /// A root's table (sorted by bar) kept at its changes (08-levels
+    /// L-7.7): an entry is left out when the entry before it has its
+    /// contract and its adjustment (the same bits), was received no later
+    /// and is of an earlier bar. `at` then finds, at every bar and every
+    /// barrier, an entry of the same contract and adjustment as in the
+    /// whole table, at the bar itself only where the whole table's is, and
+    /// before it an entry of the values of the one before in the whole
+    /// (Theorem L-7.7): the simulator's rolls and the `contract` relation
+    /// are those of the whole table. The three conditions are each needed:
+    /// an entry received before its predecessor holds at a barrier the
+    /// predecessor does not, and an entry at its predecessor's bar is the
+    /// one a run's first barrier measures a roll against.
+    pub fn changes(rolls: &mut Vec<Roll>) {
+        let mut before: Option<Roll> = None;
+        rolls.retain(|x| {
+            let repeats = before
+                .as_ref()
+                .is_some_and(|b| b.contract == x.contract && b.adjustment.to_bits() == x.adjustment.to_bits() && x.r >= b.r && x.t > b.t);
+            before = Some(x.clone());
+            !repeats
+        });
+    }
 }
 
 impl Bound {
@@ -1228,77 +1276,157 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
     };
     // A relation's rows: every instrument's, or the named ones' (one series
     // each, which a hot version reads from their blocks only).
-    let rows_of = |stored_rel: &str| -> Result<Vec<RecordBatch>, RunError> {
+    // Asked for its changes (L-7.7), a row that repeats the one before it
+    // may be left out.
+    let rows_as = |stored_rel: &str, changes: bool| -> Result<Vec<RecordBatch>, RunError> {
+        let ask = |form: QueryForm| if changes { client.query_changes(&view, form) } else { client.query(&view, form) };
         match &named {
-            None => client.query(
-                &view,
-                QueryForm::Scan(Box::new(Scan {
-                    relation: stored_rel.to_string(),
-                    t0: i64::MIN,
-                    t1: i64::MAX,
-                    predicate: None,
-                    columns: None,
-                })),
-            ),
+            None => ask(QueryForm::Scan(Box::new(Scan {
+                relation: stored_rel.to_string(),
+                t0: i64::MIN,
+                t1: i64::MAX,
+                predicate: None,
+                columns: None,
+            }))),
             // Many instruments (a list's members): one scan, its entity
             // predicate the store's identity filter (E-120).
-            Some(ids) if ids.len() > NAMED_SERIES => client.query(
-                &view,
-                QueryForm::Scan(Box::new(Scan {
-                    relation: stored_rel.to_string(),
-                    t0: i64::MIN,
-                    t1: i64::MAX,
-                    predicate: by_name.get(stored_rel).and_then(|s| entity_in(s, ids)).map(Box::new),
-                    columns: None,
-                })),
-            ),
+            Some(ids) if ids.len() > NAMED_SERIES => ask(QueryForm::Scan(Box::new(Scan {
+                relation: stored_rel.to_string(),
+                t0: i64::MIN,
+                t1: i64::MAX,
+                predicate: by_name.get(stored_rel).and_then(|s| entity_in(s, ids)).map(Box::new),
+                columns: None,
+            }))),
             Some(ids) => {
                 let mut out = Vec::new();
                 for &id in ids {
-                    out.extend(client.query(
-                        &view,
-                        QueryForm::Series(Box::new(Series {
-                            relation: stored_rel.to_string(),
-                            identity: Some(Box::new(Identity {
-                                values: vec![Constant {
-                                    kind: ConstantKind::Entity,
-                                    num: 0.0,
-                                    int: id as i64,
-                                    text: None,
-                                }],
-                            })),
-                            t0: i64::MIN,
-                            t1: i64::MAX,
+                    out.extend(ask(QueryForm::Series(Box::new(Series {
+                        relation: stored_rel.to_string(),
+                        identity: Some(Box::new(Identity {
+                            values: vec![Constant {
+                                kind: ConstantKind::Entity,
+                                num: 0.0,
+                                int: id as i64,
+                                text: None,
+                            }],
                         })),
-                    )?);
+                        t0: i64::MIN,
+                        t1: i64::MAX,
+                    })))?);
                 }
                 Ok(out)
             }
         }
     };
-    let mut base_bars = BTreeSet::new();
-    for (name, (stored_rel, s)) in &stored {
-        let sig = &prog.relations[name];
-        if sig.cal != Cal::Base || sig.native.is_some() {
-            continue;
-        }
+    let rows_of = |stored_rel: &str| -> Result<Vec<RecordBatch>, RunError> { rows_as(stored_rel, false) };
+    // The base calendar's labels: the event times of the relations read at
+    // their own bars. Only the times are asked: of a few named instruments
+    // as a scan of their rows that names the time column, which the data
+    // layer answers from that column and the key's without reading a bar's
+    // value (08-levels, L-7.5); of any others as the relation's distinct
+    // times. The labels of one relation are mostly another's, so each
+    // answer is sorted and made a set as it comes, and the sets merged.
+    // The relations are asked together, each on a thread as the pushed
+    // aggregates are (E-168): the answers are put together in the order of
+    // the relations' names, whatever order they came in (E-231). Where the
+    // clock is at an offset in the session, the answer for `close` names
+    // the instrument too and is the clock's prints, the bars each
+    // instrument printed at, which were a second read of `close` whole.
+    let base_asks: Vec<(&String, &String, &RelationSchema)> = stored
+        .iter()
+        .filter(|(name, _)| {
+            let sig = &prog.relations[*name];
+            sig.cal == Cal::Base && sig.native.is_none()
+        })
+        .map(|(name, (stored_rel, s))| (name, stored_rel, s))
+        .collect();
+    type BaseTimes = (Vec<i64>, Option<Vec<(Sym, i64)>>);
+    let ask_times = |name: &str, stored_rel: &str, s: &RelationSchema| -> Result<BaseTimes, RunError> {
         let t = column_of(s, Role::EventTime).map(|c| c.name.clone()).unwrap_or_default();
-        if named.as_ref().is_some_and(|n| n.len() <= NAMED_SERIES) {
-            for b in rows_of(stored_rel)? {
-                base_bars.extend(times(col(&b, &t)?).into_iter().flatten());
+        let e = column_of(s, Role::Entity).map(|c| c.name.clone()).unwrap_or_default();
+        let mut out: Vec<i64> = Vec::new();
+        let mut printed: Option<Vec<(Sym, i64)>> = (prog.clock.offset.is_some() && name == "close").then(Vec::new);
+        if let Some(ids) = named.as_ref().filter(|n| n.len() <= NAMED_SERIES) {
+            let batches = match entity_in(s, ids) {
+                Some(p) => client.query(
+                    &view,
+                    QueryForm::Scan(Box::new(Scan {
+                        relation: stored_rel.to_string(),
+                        t0: i64::MIN,
+                        t1: i64::MAX,
+                        predicate: Some(Box::new(p)),
+                        columns: Some(if printed.is_some() { vec![e.clone(), t.clone()] } else { vec![t.clone()] }),
+                    })),
+                )?,
+                None => rows_of(stored_rel)?,
+            };
+            for b in batches {
+                let ts = times(col(&b, &t)?);
+                if let Some(printed) = printed.as_mut() {
+                    for (i, x) in ts.iter().enumerate() {
+                        if let (Some(sym), Some(x)) = (entity_sym(&b, &e, i), *x) {
+                            printed.push((sym, x));
+                        }
+                    }
+                }
+                out.extend(ts.into_iter().flatten());
             }
-            continue;
+        } else {
+            // The distinct times name no instrument: the prints are read
+            // of the rows below.
+            printed = None;
+            let form = QueryForm::Distinct(Box::new(Distinct {
+                relation: stored_rel.to_string(),
+                column: t,
+                t0: i64::MIN,
+                t1: i64::MAX,
+            }));
+            for b in client.query(&view, form)? {
+                out.extend(times(b.column(0)).into_iter().flatten());
+            }
         }
-        let form = QueryForm::Distinct(Box::new(Distinct {
-            relation: stored_rel.clone(),
-            column: t,
-            t0: i64::MIN,
-            t1: i64::MAX,
-        }));
-        for b in client.query(&view, form)? {
-            base_bars.extend(times(b.column(0)).into_iter().flatten());
+        out.sort_unstable();
+        out.dedup();
+        if let Some(printed) = printed.as_mut() {
+            printed.sort_unstable();
+            printed.dedup();
+        }
+        Ok((out, printed))
+    };
+    let mut answers: Vec<Option<Result<BaseTimes, RunError>>> = Vec::new();
+    answers.resize_with(base_asks.len(), || None);
+    if base_asks.len() > 1 {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let slots = std::sync::Mutex::new(&mut answers);
+        std::thread::scope(|sc| {
+            for _ in 0..base_asks.len().min(BASE_THREADS) {
+                sc.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let Some(&(name, stored_rel, schema)) = base_asks.get(i) else { break };
+                    let answer = ask_times(name, stored_rel, schema);
+                    slots.lock().unwrap_or_else(|p| p.into_inner())[i] = Some(answer);
+                });
+            }
+        });
+    } else {
+        for (i, &(name, stored_rel, schema)) in base_asks.iter().enumerate() {
+            answers[i] = Some(ask_times(name, stored_rel, schema));
         }
     }
+    let mut base_times: Vec<i64> = Vec::new();
+    let mut printed: Option<Vec<(Sym, i64)>> = None;
+    // The first refusal in the relations' order is the bind's, as when they
+    // were asked in turn.
+    for answer in answers {
+        let (times_of, prints_of) = answer.ok_or_else(|| RunError::Internal("a relation's times were not asked".into()))??;
+        base_times.extend(times_of);
+        if prints_of.is_some() {
+            printed = prints_of;
+        }
+    }
+    base_times.sort_unstable();
+    base_times.dedup();
+    let base_bars: BTreeSet<i64> = base_times.into_iter().collect();
     let scan = |stored_rel: &str| -> Result<Vec<RecordBatch>, RunError> { rows_of(stored_rel) };
     let mut sessions = Vec::new();
     if let Some((stored_rel, s)) = stored.get("session") {
@@ -1324,8 +1452,12 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
             }
         }
     }
-    let mut prints: BTreeMap<Sym, BTreeSet<i64>> = BTreeMap::new();
-    if prog.clock.offset.is_some() {
+    // The clock's prints (a clock at an offset in the session): the bars
+    // each instrument has a `close` at. From the answer that gave the base
+    // calendar its labels where that named the instrument (above), else
+    // read of the rows.
+    let prints_of_rows = || -> Result<BTreeMap<Sym, BTreeSet<i64>>, RunError> {
+        let mut prints: BTreeMap<Sym, BTreeSet<i64>> = BTreeMap::new();
         if let Some((stored_rel, s)) = stored.get("close") {
             let e = column_of(s, Role::Entity).map(|c| c.name.clone()).unwrap_or_default();
             let t = column_of(s, Role::EventTime).map(|c| c.name.clone()).unwrap_or_default();
@@ -1337,6 +1469,22 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
                     }
                 }
             }
+        }
+        Ok(prints)
+    };
+    let mut prints: BTreeMap<Sym, BTreeSet<i64>> = BTreeMap::new();
+    if prog.clock.offset.is_some() {
+        match printed {
+            Some(pairs) => {
+                // Sorted by instrument, then bar: each instrument's set is
+                // built of its run.
+                for run in pairs.chunk_by(|a, b| a.0 == b.0) {
+                    prints.insert(run[0].0, run.iter().map(|(_, t)| *t).collect());
+                }
+                // Debug builds (the tests) read the rows too.
+                debug_assert_eq!(prints, prints_of_rows()?, "the prints of the scan of `close`'s times are not those of its rows");
+            }
+            None => prints = prints_of_rows()?,
         }
     }
     // The registry's contract terms (D-2.4): an option's from
@@ -1429,10 +1577,21 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
             });
         }
     }
+    // A root's contracts, asked as the rows at which they change (08-levels
+    // L-7.7): `continuous` holds a row a bar of the series and its contract
+    // changes at a roll, some seventy times in the sixteen years of a
+    // minute store's 1.6 million bars.
     let mut rolls: BTreeMap<Sym, Vec<Roll>> = BTreeMap::new();
     let continuous = match &named {
-        Some(_) if pairs.contains_key("continuous") => rows_of("continuous")?,
-        _ => catalog("continuous")?,
+        _ if !pairs.contains_key("continuous") => Vec::new(),
+        Some(_) => rows_as("continuous", true)?,
+        None => client.query_changes(
+            &view,
+            QueryForm::Catalog(Box::new(Catalog {
+                relation: "continuous".into(),
+                predicate: None,
+            })),
+        )?,
     };
     for b in continuous {
         let (roots, cons) = (ids_of(&b, "root_id")?, ids_of(&b, "contract_id")?);
@@ -1451,6 +1610,7 @@ pub fn bind_at(prog: &Program, client: &DataClient, point: &[ParamValue], source
     }
     for v in rolls.values_mut() {
         v.sort_by_key(|r| r.t);
+        Roll::changes(v);
     }
     // `greeks data` (K-5.5.6): the binding's rows, read whole.
     let mut greeks: BTreeMap<Sym, Vec<(i64, i64, [f64; 6])>> = BTreeMap::new();
@@ -1683,6 +1843,10 @@ fn shared_answer(asks: &[Ask], a: &Ask) -> Option<usize> {
 /// The pushed aggregates a run asks of the data layer at once.
 const PUSH_THREADS: usize = 4;
 
+/// How many of the relations read at their own bars are asked their times
+/// at once at bind.
+const BASE_THREADS: usize = 4;
+
 /// The pushed aggregate literals (K-4.5) asked of the data layer's pass. A
 /// literal the stream can deliver (`pushdown::deliverable`) is asked for
 /// its cache object first: when the pass proves no input row late, the
@@ -1698,19 +1862,44 @@ const PUSH_THREADS: usize = 4;
 /// the stored relations only delivered literals read are dropped at the
 /// fold's door (`Kernel::unread_after_delivery`, E-158); `keep` names those
 /// read by name outside the rules.
-pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut StreamSpec, keep: &[String]) -> Result<Vec<String>, RunError> {
+///
+/// The executor's bar levels are asked with the literals (08-levels, L-5;
+/// ERRATA E-222): for each bar relation of `bars` (`Executor::reads_bars`)
+/// the summary of its decision buckets the accessors fold, delivered where
+/// the pass proves its guards and read at the bar in place of the bucket's
+/// rows. A relation whose every reader then reads a level is dropped, and
+/// the stream counts its tuples without carrying them (`StreamSpec.counted`,
+/// E-220): every event the run receives keeps its seq.
+pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut StreamSpec, keep: &[String], bars: &[String], session: Option<&SessionLevels>) -> Result<Vec<String>, RunError> {
     let mut notes = Vec::new();
+    k.left = vec![false; k.rels.len()];
+    k.bar_levels = [None; 5];
+    k.level_objects.clear();
+    k.session_levels = false;
+    k.covered = vec![false; k.rels.len()];
+    k.covered_stored.clear();
+    k.rows_objects.clear();
+    k.level_gone.clear();
+    k.session_extra = 0;
+    // A session's run asks no answer of the pass: its stream makes the
+    // levels of the decision calendar's buckets as their barriers are
+    // emitted, and every other window is solved here (08-levels, L-10;
+    // ERRATA E-69, E-226). Each instrument's own sessions are no calendar
+    // a session's stream closes buckets of.
+    let session = session.filter(|_| k.cfg.session_levels && !k.prog.decision_cal.per_entity());
+    let delivering = k.cfg.deliver || session.is_some();
     // A scoped run keeps the answers of its instruments only, as its stream
     // carries their tuples only (E-99).
     let scope: Option<BTreeSet<u64>> = spec.entities.as_ref().map(|e| e.iter().copied().collect());
-    if !k.cfg.pushdown {
+    if !k.cfg.pushdown && session.is_none() {
         return Ok(notes);
     }
-    let Some(clock) = spec.relations.iter().flatten().find(|v| v.relation.ends_with(".calendar_label")).cloned() else {
+    let clock = spec.relations.iter().flatten().find(|v| v.relation.ends_with(".calendar_label")).cloned();
+    if clock.is_none() && session.is_none() {
         return Ok(notes);
-    };
-    let view = View {
-        versions: Some(vec![clock]),
+    }
+    let mut view = View {
+        versions: clock.map(|c| vec![c]),
         binding: bound.binding.id.clone(),
         as_of_seq: None,
     };
@@ -1726,9 +1915,25 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
     // instrument is the pass's bucket at its label (ERRATA E-177).
     let session_labels: BTreeSet<i64> = k.schedule.get(&Cal::Sessions).cloned().unwrap_or_default();
     let sessions_whole = k.sessions.values().all(|own| own.iter().all(|&s| super::pushdown::whole_session(s, &session_labels)));
+    let eligibilities = super::pushdown::eligibilities(k.prog);
+    // Where a label of one instrument's cuts another's session the pass
+    // is asked each instrument's own buckets (protocol 1.5, ERRATA E-221):
+    // the sessions are put under the run's namespace for it to read, and a
+    // bucket of the sessions calendar is then the session whatever the
+    // other instruments' labels (E-223).
+    let own_buckets = session.is_none()
+        && !sessions_whole
+        && eligibilities
+            .iter()
+            .any(|(_, e)| matches!(e, Ok(s) if matches!(&s.window, crate::ir::WindowKind::Bucket(c) if c.per_entity())));
+    if own_buckets {
+        let labels = own_labels(k, bound, client)?;
+        view.versions.get_or_insert_with(Vec::new).push(labels);
+    }
+    let view = view;
     // Every pushed literal's request, in the program's order.
     let mut asks: Vec<Ask> = Vec::new();
-    for ((ri, li), e) in super::pushdown::eligibilities(k.prog) {
+    for ((ri, li), e) in eligibilities {
         let Ok(shape) = e else { continue };
         let Some((stored_rel, schema)) = bound.stored.get(&shape.relation) else { continue };
         // A stored relation's column at an argument position.
@@ -1798,6 +2003,8 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
             output: None,
             factor,
             entities: spec.entities.clone(),
+            ordered: None,
+            own_buckets: (own_buckets && matches!(&shape.window, crate::ir::WindowKind::Bucket(c) if c.per_entity())).then_some(true),
         };
         // Delivered: the pass proved every answer row at a label computed
         // from rows received by that label's barrier, so the stream merges
@@ -1807,9 +2014,19 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
         // (a bucket's always is).
         let hidden = super::pushdown::delivered_name(k.prog, ri, li);
         // A bucket of the sessions calendar is delivered when every session
-        // is the pass's bucket: a delivered answer is read with no test.
-        let own_sessions = matches!(&shape.window, crate::ir::WindowKind::Bucket(c) if c.per_entity());
-        let store = (k.cfg.deliver && (sessions_whole || !own_sessions) && min.is_some_and(|m| m >= 1) && super::pushdown::deliverable(&shape, k.prog).is_ok())
+        // is the pass's bucket, as it is of each instrument's own buckets
+        // or where no label cuts a session: a delivered answer is read
+        // with no test.
+        // A finer calendar's answers are delivered where the bound labels
+        // nest as its periods do (`pushdown::closed_at_decisions`): every
+        // decision bar a label of it. Where they do not, the window is
+        // answered from the table.
+        let nested = shape.cal == k.prog.decision_cal
+            || match (k.schedule.get(&k.prog.decision_cal), k.schedule.get(&shape.cal)) {
+                (Some(decisions), Some(labels)) => decisions.is_subset(labels),
+                _ => false,
+            };
+        let store = (delivering && nested && min.is_some_and(|m| m >= 1) && super::pushdown::deliverable(&shape, k.prog).is_ok())
             .then(|| (k.prog.relations.len()..k.rels.len()).find(|&r| k.rels[r].name == hidden))
             .flatten();
         asks.push(Ask {
@@ -1821,6 +2038,65 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
             min,
             store,
         });
+    }
+    // The executor's bar levels (08-levels, L-5; ERRATA E-222): the role's
+    // function over the decision calendar's buckets of the relation's
+    // column, per instrument, as a rule's view of the bucket asks it, so
+    // that the two share one answer. A maximum or a minimum is asked over
+    // ordered values (L-3, G5).
+    let mut level_asks: Vec<(super::levels::Role, usize, AggregateRequest)> = Vec::new();
+    if delivering && !k.has_options {
+        // The companions are read by an order at the open or on a limit or
+        // stop, and by a contract's settlement (`Kernel::relations_read`).
+        let companions = k.orders_read_companions() || !k.contracts.is_empty();
+        for &(role, rel, store) in &k.level_stores {
+            let name = k.rels[rel].name.as_str();
+            if !bars.iter().any(|b| b == name) || !k.read_rels[rel] {
+                continue;
+            }
+            if !companions && matches!(role, super::levels::Role::Open | super::levels::Role::High | super::levels::Role::Low) {
+                continue;
+            }
+            let Some((stored_rel, schema)) = bound.stored.get(name) else { continue };
+            let position = match role {
+                super::levels::Role::Price => k.price_rel.filter(|&id| id == rel).map(|_| k.price_col),
+                super::levels::Role::Volume => k.volume_rel.filter(|&id| id == rel).map(|_| k.volume_col),
+                super::levels::Role::Open => k.open_rel.filter(|&(id, _)| id == rel).map(|(_, c)| c),
+                super::levels::Role::High => k.high_rel.filter(|&(id, _)| id == rel).map(|(_, c)| c),
+                super::levels::Role::Low => k.low_rel.filter(|&(id, _)| id == rel).map(|(_, c)| c),
+            };
+            let Some(column) = position.and_then(|p| schema.columns.iter().filter(|c| c.role != Role::ReceiptTime).nth(p)).map(|c| c.name.clone()) else {
+                continue;
+            };
+            level_asks.push((
+                role,
+                store,
+                AggregateRequest {
+                    relation: stored_rel.clone(),
+                    column,
+                    second_column: None,
+                    function: role.function().to_string(),
+                    level: None,
+                    window: abt_wire::generated::abt::wire::WindowKind::Bucket,
+                    n: 0,
+                    min: Some(1),
+                    span: None,
+                    bucket: Some(k.prog.decision_cal.to_string()),
+                    group: abt_wire::generated::abt::wire::Grouping::PerEntity,
+                    group_column: None,
+                    receipt_filter: None,
+                    numerics,
+                    calendar: Some(Cal::Base.to_string()),
+                    t0: None,
+                    t1: None,
+                    output: None,
+                    factor: None,
+                    entities: spec.entities.clone(),
+                    ordered: role.ordered().then_some(true),
+                    own_buckets: None,
+                },
+            ));
+        }
     }
     // A count that shares a sibling's answer is asked after the others,
     // and only if the sibling's answer is not delivered.
@@ -1837,7 +2113,12 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
             together.push(&asks[ix].request);
         }
     }
-    if together.len() > 1 {
+    for (_, _, request) in &level_asks {
+        if !together.contains(&request) {
+            together.push(request);
+        }
+    }
+    if together.len() > 1 && session.is_none() {
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..together.len().min(PUSH_THREADS) {
@@ -1857,6 +2138,9 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
     let mut carried: BTreeMap<String, usize> = BTreeMap::new();
     // The delivered answers, by ask: their store and object.
     let mut delivered: BTreeMap<usize, (usize, String)> = BTreeMap::new();
+    // A session's levels: each request, the relation its stream puts the
+    // level's rows in, and the kernel's store they go to.
+    let mut made: Vec<(AggregateRequest, String, usize)> = Vec::new();
     for ix in order {
         let a = &asks[ix];
         let label = k.prog.rule_label(a.at.0);
@@ -1886,6 +2170,32 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
                     }),
                 ),
             );
+            continue;
+        }
+        if let Some(mode) = session {
+            // A bucket of the decision calendar over one relation is a
+            // level the session's stream makes (L-10.1); any other window
+            // is solved here.
+            if let Some(rel) = a
+                .store
+                .filter(|_| a.shape.cal == k.prog.decision_cal && a.request.factor.is_none() && a.request.own_buckets != Some(true))
+            {
+                let (rel, relation) = session_level(&mut made, &a.request, rel, mode);
+                k.read_rels[rel] = true;
+                delivered.insert(ix, (rel, relation.clone()));
+                k.pushed.insert(
+                    a.at,
+                    entry(
+                        Default::default(),
+                        Some(super::pushdown::Delivered {
+                            rel,
+                            relation,
+                            column: 2,
+                            min: at_least,
+                        }),
+                    ),
+                );
+            }
             continue;
         }
         if let Some(rel) = a.store {
@@ -1990,7 +2300,9 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
                     let Some(session) = k.sessions.get(sym).and_then(|own| super::pushdown::own_session(own, *t)) else {
                         return false;
                     };
-                    answer.error |= !super::pushdown::whole_session(session, &session_labels);
+                    // The pass over each instrument's own buckets answered
+                    // the session itself.
+                    answer.error |= a.request.own_buckets != Some(true) && !super::pushdown::whole_session(session, &session_labels);
                     true
                 });
             }
@@ -2000,15 +2312,305 @@ pub fn push_down(k: &mut Kernel, bound: &Bound, client: &DataClient, spec: &mut 
     }
     noted.sort_by_key(|(at, _)| *at);
     notes.extend(noted.into_iter().map(|(_, m)| m));
-    // The stored relations only the delivered literals read are dropped at
-    // the fold's door (ERRATA E-158). They stay in the stream's
-    // specification: a seq of the stream, which a late record and a
-    // checkpoint's cursor hold, is then the one the run without delivery
-    // gives the same event but for the answers' rows.
-    for r in k.unread_after_delivery(keep) {
+    // The executor's bar levels: delivered where the pass found no inexact
+    // row, into the store of a literal that asked the same request or the
+    // role's own. Any other is left to the accessor's fold of the rows.
+    for (role, store, request) in level_asks {
+        if let Some(mode) = session {
+            let shared = made.iter().any(|(r, _, _)| *r == request);
+            let (rel, into) = session_level(&mut made, &request, store, mode);
+            if !shared {
+                k.read_rels[rel] = true;
+                k.level_objects.push((into, rel));
+            }
+            k.bar_levels[role.index()] = Some(rel);
+            continue;
+        }
+        let Ok(meta) = client.aggregate_meta(&view, request) else { continue };
+        let (Some(0), Some(relation), Some(version)) = (meta.inexact_rows, meta.relation, meta.version) else {
+            continue;
+        };
+        let rel = match carried.get(&relation) {
+            Some(&first) => first,
+            None => {
+                spec.relations.get_or_insert_with(Vec::new).push(VersionRef { relation: relation.clone(), version });
+                carried.insert(relation.clone(), store);
+                k.read_rels[store] = true;
+                k.level_objects.push((relation, store));
+                store
+            }
+        };
+        k.bar_levels[role.index()] = Some(rel);
+    }
+    if let Some(mode) = session {
+        session_spec(k, bound, client, spec, keep, bars, mode, made)?;
+        return Ok(notes);
+    }
+    // The stored relations only the delivered literals and the levels read
+    // are dropped at the fold's door (ERRATA E-158), and the stream counts
+    // them without carrying them (E-220): a seq of the stream, which a late
+    // record and a checkpoint's cursor hold, is then the one the run
+    // without delivery gives the same event but for the answers' rows. A
+    // stored relation another relation of the program is read from stays.
+    for r in k.unread_after_delivery(keep, bars) {
         k.read_rels[r] = false;
+        k.left[r] = true;
+    }
+    let counted: Vec<String> = (0..k.prog.relations.len())
+        .filter(|&r| k.left[r])
+        .filter_map(|r| bound.stored.get(&k.rels[r].name).map(|(stored_rel, _)| stored_rel.clone()))
+        .filter(|stored_rel| {
+            bound
+                .stored
+                .iter()
+                .filter(|(_, (s, _))| s == stored_rel)
+                .all(|(name, _)| k.rel_ids.get(name).is_some_and(|&id| k.left[id]))
+        })
+        .collect();
+    if let Some(relations) = spec.relations.as_mut() {
+        let mut moved = Vec::new();
+        relations.retain(|v| {
+            let counts = counted.contains(&v.relation);
+            if counts {
+                moved.push(v.clone());
+            }
+            !counts
+        });
+        if !moved.is_empty() {
+            spec.counted.get_or_insert_with(Vec::new).extend(moved);
+        }
     }
     Ok(notes)
+}
+
+/// The relation a session's stream puts a level's rows in and the store
+/// they go to: one a request, whoever asks it (08-levels, L-10.1).
+fn session_level(made: &mut Vec<(AggregateRequest, String, usize)>, request: &AggregateRequest, store: usize, mode: &SessionLevels) -> (usize, String) {
+    if let Some((_, into, first)) = made.iter().find(|(r, _, _)| r == request) {
+        return (*first, into.clone());
+    }
+    let into = format!("kernel.{}.level.{}", mode.run(), made.len());
+    made.push((request.clone(), into.clone(), store));
+    (store, into)
+}
+
+/// What a session's run names in its stream's spec for the levels it reads
+/// (08-levels, L-10; ERRATA E-226). A relation is covered when its only
+/// readers are its levels: the delivered literals that aggregate it and
+/// the executor's accessors. Its rows are then counted, the stream
+/// answering each instrument's bucket with the levels or with the rows
+/// (L-10.3), which the fold keeps apart: a literal reads a level's row and
+/// solves its window over the rows the stream sent, and the two never hold
+/// one bucket. A relation with another reader keeps its rows, and its
+/// levels are not asked: the window over the whole rows would answer every
+/// bucket a second time. So does a relation a delivered literal's window
+/// reads beside the one it aggregates, which the window solved here joins.
+/// A live run asks its stream to make the levels; a replay of a recording
+/// names the relations that stream put, and reads rows where the recorded
+/// run made none.
+#[allow(clippy::too_many_arguments)]
+fn session_spec(
+    k: &mut Kernel,
+    bound: &Bound,
+    client: &DataClient,
+    spec: &mut StreamSpec,
+    keep: &[String],
+    bars: &[String],
+    mode: &SessionLevels,
+    mut made: Vec<(AggregateRequest, String, usize)>,
+) -> Result<(), RunError> {
+    use abt_wire::generated::abt::wire::{LiveCover, LiveLevel};
+    let withdraw = |k: &mut Kernel| {
+        k.pushed.clear();
+        k.bar_levels = [None; 5];
+        k.level_objects.clear();
+    };
+    // The relations a delivered literal's window reads beside its own.
+    let mut beside: BTreeSet<usize> = BTreeSet::new();
+    for (&(ri, li), p) in k.pushed.iter().filter(|(_, p)| p.delivered.is_some()) {
+        let mut stack: Vec<&Literal> = k.prog.rules.get(ri).and_then(|r| r.body.get(li)).into_iter().collect();
+        while let Some(lit) = stack.pop() {
+            let atom = match lit {
+                Literal::Atom(a) | Literal::Neg(a) => Some(a),
+                Literal::AsOf { atom, .. } | Literal::Top { atom, .. } => Some(atom),
+                Literal::Agg { conj, .. } => {
+                    stack.extend(conj.iter());
+                    None
+                }
+                Literal::Case { branches, .. } => {
+                    stack.extend(branches.iter().flat_map(|b| b.guard.iter()));
+                    None
+                }
+                _ => None,
+            };
+            if let Some(id) = atom.filter(|a| a.name != p.shape.relation).and_then(|a| k.rel_ids.get(&a.name)) {
+                beside.insert(*id);
+            }
+        }
+    }
+    let unread: Vec<usize> = k.unread_after_delivery(keep, bars).into_iter().filter(|r| !beside.contains(r)).collect();
+    let stored_of = |k: &Kernel, r: usize| bound.stored.get(&k.rels[r].name).map(|(stored_rel, _)| stored_rel.clone());
+    // A stored relation bound to several of the program's is covered when
+    // every one of them is, and when a level of it is asked.
+    let mut counted: Vec<(String, String)> = Vec::new();
+    for &r in &unread {
+        let Some(stored_rel) = stored_of(k, r) else { continue };
+        let every = bound
+            .stored
+            .iter()
+            .filter(|(_, (s, _))| *s == stored_rel)
+            .all(|(name, _)| k.rel_ids.get(name).is_some_and(|id| unread.contains(id)));
+        if every && made.iter().any(|(request, _, _)| request.relation == stored_rel) && !counted.iter().any(|(s, _)| *s == stored_rel) {
+            counted.push((stored_rel, k.rels[r].name.clone()));
+        }
+    }
+    // The levels of a relation that keeps its rows are not asked.
+    let dropped: Vec<String> = made
+        .iter()
+        .filter(|(request, _, _)| !counted.iter().any(|(s, _)| *s == request.relation))
+        .map(|(_, into, _)| into.clone())
+        .collect();
+    if !dropped.is_empty() {
+        let stores: Vec<usize> = made.iter().filter(|(_, into, _)| dropped.contains(into)).map(|(_, _, store)| *store).collect();
+        k.pushed.retain(|_, p| !p.delivered.as_ref().is_some_and(|d| dropped.contains(&d.relation)));
+        k.level_objects.retain(|(object, _)| !dropped.contains(object));
+        for level in k.bar_levels.iter_mut() {
+            if level.is_some_and(|store| stores.contains(&store)) {
+                *level = None;
+            }
+        }
+        made.retain(|(_, into, _)| !dropped.contains(into));
+    }
+    if made.is_empty() {
+        withdraw(k);
+        return Ok(());
+    }
+    let rows_name = |i: usize| format!("kernel.{}.rows.{}", mode.run(), i);
+    // A replay reads what the recorded run's stream put: a recording made
+    // on rows holds no level, and is replayed on rows.
+    let mut versions: BTreeMap<String, String> = BTreeMap::new();
+    if matches!(mode, SessionLevels::Recorded(_)) {
+        let names = made.iter().map(|(_, into, _)| into.clone()).chain((0..counted.len()).map(rows_name));
+        for name in names {
+            match current_version(client, &name)? {
+                Some(version) => {
+                    versions.insert(name, version);
+                }
+                None => {
+                    withdraw(k);
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let version_of = |name: &str| versions.get(name).cloned().unwrap_or_default();
+    let relations = spec.relations.get_or_insert_with(Vec::new);
+    let mut moved = Vec::new();
+    relations.retain(|v| {
+        let counts = counted.iter().any(|(s, _)| *s == v.relation);
+        if counts {
+            moved.push(v.clone());
+        }
+        !counts
+    });
+    spec.counted.get_or_insert_with(Vec::new).extend(moved);
+    for (_, into, _) in &made {
+        relations.push(VersionRef {
+            relation: into.clone(),
+            version: version_of(into),
+        });
+    }
+    let mut covers = Vec::new();
+    for (i, (stored_rel, name)) in counted.iter().enumerate() {
+        let rows = rows_name(i);
+        relations.push(VersionRef {
+            relation: rows.clone(),
+            version: version_of(&rows),
+        });
+        k.rows_objects.push((rows.clone(), name.clone()));
+        covers.push(LiveCover {
+            relation: stored_rel.clone(),
+            calendar: k.prog.decision_cal.to_string(),
+            rows,
+        });
+    }
+    spec.covers = Some(covers);
+    if matches!(mode, SessionLevels::Live(_)) {
+        spec.levels = Some(
+            made.iter()
+                .map(|(request, into, _)| LiveLevel {
+                    request: Box::new(request.clone()),
+                    into: into.clone(),
+                })
+                .collect(),
+        );
+    }
+    for (stored_rel, _) in &counted {
+        for (name, _) in bound.stored.iter().filter(|(_, (s, _))| s == stored_rel) {
+            if let Some(&id) = k.rel_ids.get(name) {
+                k.covered[id] = true;
+            }
+        }
+    }
+    k.covered_stored = counted.into_iter().map(|(stored_rel, _)| stored_rel).collect();
+    k.session_levels = true;
+    Ok(())
+}
+
+/// Each instrument's sessions put under the run's namespace as
+/// `kernel.<run>.own_label` (calendar, entity, label, open): what the pass
+/// over each entity's own buckets reads (protocol 1.5, ERRATA E-221,
+/// E-223), named in its view beside the calendars' labels.
+fn own_labels(k: &Kernel, bound: &Bound, client: &DataClient) -> Result<VersionRef, RunError> {
+    let col = |name: &str, ty: ColumnType, role: Role| ColumnSpec {
+        name: name.to_string(),
+        ty,
+        role,
+        dimension: None,
+    };
+    let schema = RelationSchema {
+        name: format!("kernel.{}.own_label", k.identity.run_id),
+        class: "kernel".to_string(),
+        columns: vec![
+            col("calendar", ColumnType::Label, Role::Entity),
+            col("entity", ColumnType::Entity, Role::Entity),
+            col("label", ColumnType::Time, Role::EventTime),
+            col("open", ColumnType::Time, Role::Value),
+            col("r", ColumnType::Time, Role::ReceiptTime),
+        ],
+        calendar: None,
+        constraints: None,
+        attributes: None,
+        schema_version: Some("1.0".to_string()),
+    };
+    let name = Cal::Sessions.to_string();
+    let (mut c_col, mut e_col, mut l_col, mut o_col) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (bound_sym, &id) in bound.ids.iter().enumerate() {
+        let Some(own) = k.remap_syms.get(bound_sym).and_then(|sym| k.sessions.get(sym)) else { continue };
+        for &(open, label) in own.iter() {
+            c_col.push(name.clone());
+            e_col.push(id);
+            l_col.push(label);
+            o_col.push(open);
+        }
+    }
+    let batch = RecordBatch::try_new(
+        Arc::new(Schema::new(vec![
+            Field::new("calendar", DataType::Utf8, false),
+            Field::new("entity", DataType::UInt64, false),
+            Field::new("label", DataType::Timestamp(TimeUnit::Nanosecond, None), false),
+            Field::new("open", DataType::Timestamp(TimeUnit::Nanosecond, None), false),
+        ])),
+        vec![
+            Arc::new(StringArray::from(c_col)) as ArrayRef,
+            Arc::new(arrow::array::UInt64Array::from(e_col)),
+            Arc::new(TimestampNanosecondArray::from(l_col)),
+            Arc::new(TimestampNanosecondArray::from(o_col)),
+        ],
+    )
+    .map_err(|e| RunError::Internal(e.to_string()))?;
+    let version = client.put(schema.clone(), &[batch])?;
+    Ok(VersionRef { relation: schema.name, version })
 }
 
 /// The store's name of a relation a class reads from another class (D-2.3,
@@ -2363,6 +2965,9 @@ pub fn stream_spec(k: &Kernel, bound: &Bound, client: &DataClient, run: &str) ->
             entities: scope_entities(k.prog, bound),
             from: None,
             whole: None,
+            counted: None,
+            levels: None,
+            covers: None,
         },
         cal_of,
     ))
@@ -2467,8 +3072,64 @@ struct Converter {
 /// in a live stream, after the grace).
 #[derive(Clone, Debug)]
 pub enum StreamEvent {
-    Tuple { seq: u64, rel: usize, key: i64, r: i64, tuple: Tuple },
-    Barrier { seq: u64, cal: Cal, label: i64, at: i64 },
+    Tuple {
+        seq: u64,
+        rel: usize,
+        key: i64,
+        r: i64,
+        tuple: Tuple,
+    },
+    Barrier {
+        seq: u64,
+        cal: Cal,
+        label: i64,
+        at: i64,
+    },
+    /// A tuple only the stream of a session on levels carries (08-levels,
+    /// L-10; ERRATA E-226), of the relation `rel` it belongs to.
+    Session {
+        seq: u64,
+        rel: usize,
+        key: i64,
+        r: i64,
+        kind: SessionTuple,
+        tuple: Tuple,
+    },
+}
+
+/// What a session's stream carries besides a relation's own tuples and
+/// its levels' rows (08-levels, L-10.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionTuple {
+    /// A covered relation's row received after its bucket's barrier: the
+    /// late row itself, where it stands in the order. It is logged and
+    /// what was derived from its bar on is made again; the fold keeps it
+    /// not, its bucket's level or rows following it.
+    Late,
+    /// A row of a bucket the stream answers with its rows, no level being
+    /// exact for it: kept as the relation's own.
+    Row,
+    /// A level's row without a value: the level of that instrument's
+    /// bucket is withdrawn (`tuple` holds the instrument), its rows
+    /// following.
+    Gone,
+}
+
+/// The levels a session's run reads (08-levels, L-10): those its live
+/// stream makes under the run's namespace, or those the stream of the run
+/// it replays made, under that run's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionLevels {
+    Live(String),
+    Recorded(String),
+}
+
+impl SessionLevels {
+    fn run(&self) -> &str {
+        match self {
+            SessionLevels::Live(run) | SessionLevels::Recorded(run) => run,
+        }
+    }
 }
 
 /// Turns event batches into the fold's events: relation columns into the
@@ -2592,7 +3253,29 @@ impl Decoder {
                 );
                 return self.converters.get(stored_rel);
             }
-            let name = bound.stored.iter().find(|(_, (s, _))| s == stored_rel).map(|(n, _)| n.clone())?;
+            // A bar level's answer no literal reads (ERRATA E-222): its
+            // instrument, its label as the key, and its value.
+            if let Some(&(_, rel)) = k.level_objects.iter().find(|(object, _)| object == stored_rel) {
+                let schema = batch.schema();
+                let index = |column: &str| schema.index_of(&format!("{}.{}", stored_rel, column)).ok();
+                let (entity, value) = (index("entity")?, index("value")?);
+                self.converters.insert(
+                    stored_rel.to_string(),
+                    Converter {
+                        rel,
+                        args: vec![Some((entity, Ty::Entity)), None, Some((value, Ty::scalar()))],
+                        required: Some(value),
+                    },
+                );
+                return self.converters.get(stored_rel);
+            }
+            // The rows of a session's bucket without a level are the
+            // covered relation's own, under the name the stream put them
+            // (08-levels, L-10.3).
+            let name = match k.rows_objects.iter().find(|(object, _)| object == stored_rel) {
+                Some((_, name)) => name.clone(),
+                None => bound.stored.iter().find(|(_, (s, _))| s == stored_rel).map(|(n, _)| n.clone())?,
+            };
             let rel = k.relation_id(&name)?;
             let sig = &k.prog.relations[&name];
             let key = sig.key_pos()?;
@@ -2666,18 +3349,32 @@ impl Decoder {
                     };
                     let Some(plan) = plan else { continue };
                     if plan.required.is_some_and(|c| c.is_null(i)) {
+                        // A session's level row without a value withdraws
+                        // the level of its instrument's bucket (L-10.3).
+                        if k.session_levels {
+                            let mut tuple: Tuple = smallvec::SmallVec::with_capacity(1);
+                            if let Some(cell) = plan.cells.first_mut() {
+                                tuple.push(self.cell(k, cell, i, key)?);
+                            }
+                            out.push(StreamEvent::Session {
+                                seq: s,
+                                rel: plan.rel,
+                                key,
+                                r: rt,
+                                kind: SessionTuple::Gone,
+                                tuple,
+                            });
+                        }
                         continue;
                     }
                     let mut tuple: Tuple = smallvec::SmallVec::with_capacity(plan.cells.len());
                     for cell in &mut plan.cells {
                         tuple.push(self.cell(k, cell, i, key)?);
                     }
-                    out.push(StreamEvent::Tuple {
-                        seq: s,
-                        rel: plan.rel,
-                        key,
-                        r: rt,
-                        tuple,
+                    let rel = plan.rel;
+                    out.push(match k.session_levels.then(|| k.session_kind(stored_rel)).flatten() {
+                        Some(kind) => StreamEvent::Session { seq: s, rel, key, r: rt, kind, tuple },
+                        None => StreamEvent::Tuple { seq: s, rel, key, r: rt, tuple },
                     });
                 }
                 Some(false) => {
@@ -2794,11 +3491,27 @@ impl Decoder {
                     };
                     let (key, rt) = (t[i].ok_or_else(|| bad("tuple without t"))?, r[i].unwrap_or(i64::MIN));
                     let Some(conv) = self.converter(k, bound, b, &stored_rel) else { continue };
-                    if conv.required.is_some_and(|c| b.column(c).is_null(i)) {
+                    let withdrawn = conv.required.is_some_and(|c| b.column(c).is_null(i));
+                    if withdrawn && !k.session_levels {
                         continue;
                     }
                     let rel = conv.rel;
                     let args = conv.args.clone();
+                    if withdrawn {
+                        let mut tuple: Tuple = smallvec::SmallVec::with_capacity(1);
+                        if let Some(Some((c, ty))) = args.first() {
+                            tuple.push(self.value(k, b.column(*c), i, ty)?);
+                        }
+                        out.push(StreamEvent::Session {
+                            seq: s,
+                            rel,
+                            key,
+                            r: rt,
+                            kind: SessionTuple::Gone,
+                            tuple,
+                        });
+                        continue;
+                    }
                     let mut tuple: Tuple = smallvec::SmallVec::with_capacity(args.len());
                     for a in &args {
                         let v = match a {
@@ -2807,7 +3520,10 @@ impl Decoder {
                         };
                         tuple.push(v);
                     }
-                    out.push(StreamEvent::Tuple { seq: s, rel, key, r: rt, tuple });
+                    out.push(match k.session_levels.then(|| k.session_kind(&stored_rel)).flatten() {
+                        Some(kind) => StreamEvent::Session { seq: s, rel, key, r: rt, kind, tuple },
+                        None => StreamEvent::Tuple { seq: s, rel, key, r: rt, tuple },
+                    });
                 }
                 Some("barrier") => {
                     let name = cal_names.get(calendar.keys().value(i) as usize).cloned().flatten().ok_or_else(|| bad("barrier without a calendar"))?;

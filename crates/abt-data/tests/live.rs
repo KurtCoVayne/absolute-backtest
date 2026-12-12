@@ -117,6 +117,9 @@ fn live_spec(svc: &DataService, clock: VersionRef) -> StreamSpec {
         entities: None,
         from: None,
         whole: None,
+        counted: None,
+        levels: None,
+        covers: None,
     }
 }
 
@@ -175,6 +178,9 @@ fn a_live_stream_emits_its_barriers_after_the_bars_accepted_within_grace_and_rep
             entities: None,
             from: None,
             whole: None,
+            counted: None,
+            levels: None,
+            covers: None,
         }
     };
     // Proposition D-5.4: the replay is the live stream, seq for seq.

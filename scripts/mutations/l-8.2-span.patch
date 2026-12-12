@@ -1,0 +1,16 @@
+# proposition: 08-levels L-8.2: a window of a relation is asked of the data layer as the window
+# mutation: the scan's span has no end
+# test: cargo test -p abt-tests --test query_reads a_window_of_a_relation_asked_as_the_window_is_the_whole_reads_rows_within_it
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-query/src/data.rs b/crates/abt-query/src/data.rs
+--- a/crates/abt-query/src/data.rs
++++ b/crates/abt-query/src/data.rs
+@@ -147,7 +147,7 @@
+             QueryForm::Scan(Box::new(Scan {
+                 relation: relation.to_string(),
+                 t0: t0.unwrap_or(i64::MIN),
+-                t1: t1.unwrap_or(i64::MAX),
++                t1: t1.map_or(i64::MAX, |_| i64::MAX),
+                 predicate: None,
+                 columns: None,
+             })),

@@ -1,16 +1,16 @@
-# proposition: E-177 (a bucket of the sessions calendar is delivered only when every session of every instrument is the pass's bucket)
-# mutation: a session bucket is delivered whatever the instruments' sessions
+# proposition: E-177, E-223 (a bucket of the sessions calendar the pass answers is its instrument's own session: where a label of one instrument cuts another's session the pass is asked each instrument's own buckets)
+# mutation: where a label of one instrument cuts another's session the pass is still asked the calendar's shared buckets, and its answers are delivered
 # test: cargo test -p abt-tests --test session_level a_session_aggregate_is_its_instruments_own_session_beside_one_that_closes_earlier
 # Applied by scripts/mutate.sh; the test must fail under it.
 diff --git a/crates/abt-kernel/src/kernel/bind.rs b/crates/abt-kernel/src/kernel/bind.rs
 --- a/crates/abt-kernel/src/kernel/bind.rs
 +++ b/crates/abt-kernel/src/kernel/bind.rs
-@@ -1737,7 +1737,7 @@
-         // A bucket of the sessions calendar is delivered when every session
-         // is the pass's bucket: a delivered answer is read with no test.
-         let own_sessions = matches!(&shape.window, crate::ir::WindowKind::Bucket(c) if c.per_entity());
--        let store = (k.cfg.deliver && (sessions_whole || !own_sessions) && min.is_some_and(|m| m >= 1) && super::pushdown::deliverable(&shape, k.prog).is_ok())
-+        let store = (k.cfg.deliver && (sessions_whole || !own_sessions || true) && min.is_some_and(|m| m >= 1) && super::pushdown::deliverable(&shape, k.prog).is_ok())
-             .then(|| (k.prog.relations.len()..k.rels.len()).find(|&r| k.rels[r].name == hidden))
-             .flatten();
-         asks.push(Ask {
+@@ -1781,7 +1781,7 @@
+     // bucket of the sessions calendar is then the session whatever the
+     // other instruments' labels (E-223).
+     let own_buckets = session.is_none()
+-        && !sessions_whole
++        && sessions_whole
+         && eligibilities
+             .iter()
+             .any(|(_, e)| matches!(e, Ok(s) if matches!(&s.window, crate::ir::WindowKind::Bucket(c) if c.per_entity())));

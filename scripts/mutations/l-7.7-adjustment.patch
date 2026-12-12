@@ -1,0 +1,16 @@
+# proposition: 08-levels L-7.7 (Theorem): an entry of a root's table whose adjustment is another is kept
+# mutation: an entry of the contract of the one before it is left out whatever its adjustment
+# test: cargo test -p abt-tests --test roll_changes
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/bind.rs b/crates/abt-kernel/src/kernel/bind.rs
+--- a/crates/abt-kernel/src/kernel/bind.rs
++++ b/crates/abt-kernel/src/kernel/bind.rs
+@@ -722,7 +722,7 @@
+         rolls.retain(|x| {
+             let repeats = before
+                 .as_ref()
+-                .is_some_and(|b| b.contract == x.contract && b.adjustment.to_bits() == x.adjustment.to_bits() && x.r >= b.r && x.t > b.t);
++                .is_some_and(|b| b.contract == x.contract && x.r >= b.r && x.t > b.t);
+             before = Some(x.clone());
+             !repeats
+         });

@@ -481,16 +481,28 @@ fn from_columns(store: &Store, version: &str, schema: &RelationSchema, filter: &
 /// Answers a query: its schema and batches; `ticks` asks for a hot
 /// relation's tick columns as `Decimal128(18, s)` (ST-10.4).
 pub fn execute(store: &Store, view: &ResolvedView, form: &QueryForm, r_max: Option<i64>, with_seq: bool, ticks: bool) -> Result<Answered, DataError> {
-    answer(store, view, form, r_max, with_seq, ticks, true)
+    answer(store, view, form, r_max, with_seq, ticks, true, false)
+}
+
+/// `execute` of a `series`, a `scan` or a `catalog` asked for its changes
+/// (D-4.1 `changes`, 08-levels L-7.7): the rows at which an instrument's
+/// values change, the rows that repeat the row before them left out
+/// (`changes::of`). Another form has no rows to leave out and is refused.
+pub fn execute_changes(store: &Store, view: &ResolvedView, form: &QueryForm, r_max: Option<i64>, with_seq: bool, ticks: bool) -> Result<Answered, DataError> {
+    if !matches!(form, QueryForm::Series(_) | QueryForm::Scan(_) | QueryForm::Catalog(_)) {
+        return Err(DataError::Malformed("`changes` is asked of a `series`, a `scan` or a `catalog`".into()));
+    }
+    answer(store, view, form, r_max, with_seq, ticks, true, true)
 }
 
 /// `execute` with every answer made from the relation's rows as they are
 /// read, no column read taken: what `shortcut`'s answers are held equal to.
 pub fn execute_rows(store: &Store, view: &ResolvedView, form: &QueryForm, r_max: Option<i64>, with_seq: bool, ticks: bool) -> Result<Answered, DataError> {
-    answer(store, view, form, r_max, with_seq, ticks, false)
+    answer(store, view, form, r_max, with_seq, ticks, false, false)
 }
 
-fn answer(store: &Store, view: &ResolvedView, form: &QueryForm, r_max: Option<i64>, with_seq: bool, ticks: bool, columns: bool) -> Result<Answered, DataError> {
+#[allow(clippy::too_many_arguments)]
+fn answer(store: &Store, view: &ResolvedView, form: &QueryForm, r_max: Option<i64>, with_seq: bool, ticks: bool, columns: bool, changes: bool) -> Result<Answered, DataError> {
     if let QueryForm::Chain(c) = form {
         let (schema, batches, _) = crate::options::chain(store, view, c, r_max)?;
         return Ok((schema, batches));
@@ -503,7 +515,8 @@ fn answer(store: &Store, view: &ResolvedView, form: &QueryForm, r_max: Option<i6
     }
     let version = view.version(store, &relation)?;
     let schema = store.manifest(&version)?.schema;
-    if columns {
+    // An answer made from columns has not the rows `changes` compares.
+    if columns && !changes {
         if let Some(answered) = from_columns(store, &version, &schema, &filter, form, with_seq, ticks && store.is_hot(&version))? {
             return Ok(answered);
         }
@@ -531,6 +544,9 @@ fn answer(store: &Store, view: &ResolvedView, form: &QueryForm, r_max: Option<i6
             .iter()
             .map(|b| Ok(arrow::compute::filter_record_batch(b, &predicate_mask(store, &schema, b, p)?)?))
             .collect::<Result<_, DataError>>()?;
+    }
+    if changes {
+        parts = crate::changes::of(&schema, &lay, parts)?;
     }
     made_of(store, &schema, &lay, form, parts, with_seq)
 }

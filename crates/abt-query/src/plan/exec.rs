@@ -443,7 +443,7 @@ impl<'a> Executor<'a> {
             ));
         }
         if ran.status == "completed" {
-            let run = Run::read(self.ends.data, &ran.run_id)?;
+            let run = Run::read_trading(self.ends.data, &ran.run_id)?;
             let ppy = run.periods_per_year();
             // The run's report periods over the bars kept (E-185): its bars
             // when the report calendar is the decision calendar, else its

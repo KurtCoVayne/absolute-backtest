@@ -1,0 +1,17 @@
+# proposition: 08-levels L-4.3: a level answers at the decision calendar's labels alone, and a read off them halts the run
+# mutation: a read off the labels answers absent without a note
+# test: cargo test -p abt-tests --test level_runs
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -5609,9 +5609,6 @@
+     fn bar_level(&self, role: levels::Role, sym: Sym, t: i64) -> Option<Option<f64>> {
+         let store = self.bar_levels[role.index()]?;
+         if !self.domains.get(&self.prog.decision_cal).is_some_and(|d| d.contains(&t)) {
+-            if let Ok(mut first) = self.off_level.lock() {
+-                first.get_or_insert((store, t));
+-            }
+             return Some(None);
+         }
+         // A level the session's stream withdrew answers nothing (L-10.3).

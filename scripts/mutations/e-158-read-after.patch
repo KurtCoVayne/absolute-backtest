@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
 --- a/crates/abt-kernel/src/kernel/mod.rs
 +++ b/crates/abt-kernel/src/kernel/mod.rs
-@@ -5349,7 +5349,7 @@
-             // so a run with one keeps every relation, as a run that keeps every
-             // relation does.
-             let pushing = std::time::Instant::now();
--            let keep: Vec<String> = if opts.keep_unread || opts.read_after_any || !opts.read_after.is_empty() {
-+            let keep: Vec<String> = if opts.keep_unread || !opts.read_after.is_empty() {
-                 prog.relations.keys().cloned().collect()
+@@ -6792,7 +6792,7 @@
+             // A relation the executor reads through the accessors alone is
+             // read from its level where one is delivered (E-222), unless a
+             // command reads the kernel after the run.
+-            let (keep, bars): (Vec<String>, Vec<String>) = if opts.keep_unread || opts.read_after_any || !opts.read_after.is_empty() {
++            let (keep, bars): (Vec<String>, Vec<String>) = if opts.keep_unread || !opts.read_after.is_empty() {
+                 (prog.relations.keys().cloned().collect(), Vec::new())
              } else {
-                 exec.reads_stores(&kernel)
+                 (exec.reads_stores(&kernel), exec.reads_bars(&kernel))

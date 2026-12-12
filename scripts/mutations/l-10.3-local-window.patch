@@ -1,0 +1,16 @@
+# proposition: 08-levels L-10.3: in a session a delivered literal answers from its level and, for a bucket that came as rows, from the rows
+# mutation: a delivered literal answers from its level alone
+# test: cargo test -p abt-tests --test live_levels a_bar_emitted_before_its_last_minutes_barrier_is_read_from_its_minutes
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -2595,7 +2595,7 @@
+             // level or with its rows, never both (08-levels, L-10.3): the
+             // window is solved here besides, over the rows the stream sent,
+             // and gives the instruments no level answers.
+-            return !self.session_levels;
++            return true;
+         }
+         let Some(section) = p.by_time.get(t) else { return false };
+         // A count's answer is the window's row count, as the window gives it.

@@ -1,0 +1,16 @@
+# proposition: 06-performance 3.1: the bar the trim walks back to is walked again at the next label of an instrument's own calendar
+# mutation: the walk kept is used past the next label of the calendar or of an instrument
+# test: cargo test -p abt-tests --test retention the_trims_walk
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -5166,7 +5166,7 @@
+             // loaded whole, are held ahead of the bar).
+             let labels = self.domains.get(res).map_or(0, |d| d.len());
+             let back = match self.rows_back_trim.get(i) {
+-                Some(w) if w.labels == labels && w.from <= t && t < w.until => {
++                Some(w) if w.labels == labels && w.from <= t => {
+                     // Debug builds (the tests) walk it too: the walk kept
+                     // is the walk from this bar.
+                     debug_assert_eq!(

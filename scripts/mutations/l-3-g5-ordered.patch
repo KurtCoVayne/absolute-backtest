@@ -1,0 +1,16 @@
+# proposition: 08-levels L-3 (G5): a maximum or a minimum asked over ordered values marks a row the order leaves out
+# mutation: a NaN or a negative zero is not marked
+# test: cargo test -p abt-data --test levels a_value_the_order_leaves_out_is_inexact_when_the_request_asks
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/agg.rs b/crates/abt-data/src/agg.rs
+--- a/crates/abt-data/src/agg.rs
++++ b/crates/abt-data/src/agg.rs
+@@ -863,7 +863,7 @@
+                 } else {
+                     let x = [value(b, vc, i), wc.map(|w| value(b, w, i)).unwrap_or(0.0)];
+                     if ordered && (x[0].is_nan() || (x[0] == 0.0 && x[0].is_sign_negative())) {
+-                        series.inexact += 1;
++                        series.inexact += 0;
+                     }
+                     series.rows.push((t, x));
+                 }

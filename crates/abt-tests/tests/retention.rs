@@ -348,6 +348,11 @@ fn a_read_behind_what_the_window_kept_halts_the_run() {
 /// short without a word. A program that reads its half-hour bars in no
 /// other way runs under its window's bound, and with every reach taken ten
 /// minutes short it halts at its first bar.
+///
+/// The run is the one that keeps the minutes (`keep_unread`). The run on
+/// levels (08-levels; ERRATA E-222) reads the half-hour's closes and
+/// volumes as one row a bar and no minute, so it has no range to read
+/// short: it is the whole run with nothing behind its window.
 #[test]
 fn a_bucket_read_behind_what_the_window_kept_halts_the_run() {
     let src = abt_tests::StrategyParts {
@@ -369,13 +374,20 @@ fn a_bucket_read_behind_what_the_window_kept_halts_the_run() {
     cfg.start = Some(all.bars[all.bars.len() / 2]);
     let (whole, _) = replayed(&p, &ds, cfg.clone(), &whole_stream()).unwrap();
     cfg.trim_stores = true;
-    let (kept, k) = replayed(&p, &ds, cfg.clone(), &Replay::default()).unwrap();
+    let (on_levels, k) = replayed(&p, &ds, cfg.clone(), &Replay::default()).unwrap();
+    assert_eq!(tv::digest(&whole), tv::digest(&on_levels));
+    assert_eq!(k.stats().unreached_rows, 0, "no minute is carried, so none is behind the window");
+    let minutes = Replay {
+        keep_unread: true,
+        ..Default::default()
+    };
+    let (kept, k) = replayed(&p, &ds, cfg.clone(), &minutes).unwrap();
     assert_eq!(tv::digest(&whole), tv::digest(&kept));
     assert!(k.window_floors_named().iter().any(|(n, _)| n == "close"), "`close` is bounded: {:?}", k.window_floors_named());
     assert!(k.stats().unreached_rows > 0);
     let short = Replay {
         shorten_reach: Some(10 * 60_000_000_000),
-        ..Default::default()
+        ..minutes
     };
     let halt = replayed(&p, &ds, cfg, &short).err().expect("the run halts").to_string();
     assert!(
@@ -2693,4 +2705,87 @@ fn a_recursion_over_prev_on_each_roots_own_sessions_reads_across_an_absence_from
         }
     }
     kept_equals_whole(&p, &ds, "sess_rec with KC away for 80 days", &[(1, false), (4, false), (1, true), (4, true)], 1);
+}
+
+/// A book that decides at every minute and reads a `rows` window of half
+/// hours: the trim runs at each minute and its walk back over the window
+/// moves at each half hour.
+fn half_hour_means() -> Program {
+    let src = abt_tests::StrategyParts {
+        name: "half_hour_means".into(),
+        needs: "need bars @1m   need listing".into(),
+        calendars: Some("m30 = minutes(30)".into()),
+        clock: "decide on base".into(),
+        universe: "universe(A, T) :- close(A, T, _).".into(),
+        params: "    qty : Quantity<Shares> = 1 shares".into(),
+        rules: "    rel avg30(A: Equity, @T: m30, V: Price<USD>)\n    avg30(A, T, V) :- close@m30(A, T, _), V = mean(C) over (T1 in rows[3], close@m30(A, T1, C)).".into(),
+        decides: "    decide(T, trade(A, qty)) :- universe(A, T), avg30(A, S1, V) asof T, close(A, T, C), C > V, flat(A, T).\n    decide(T, trade(A, Q)) :- avg30(A, S1, V) asof T, close(A, T, C), C < V, held(A, T, Q0), Q = -Q0.".into(),
+        ..Default::default()
+    }
+    .render();
+    abt_tests::program(&src, "half_hour_means")
+}
+
+/// The bar the trim walks back to over a `rows` window is kept from one
+/// barrier to the next (06-performance 3.1, ERRATA E-231) only while the
+/// window's calendar has the labels it had: a run that trims at every
+/// minute goes on dropping rows as its half hours close, so over a market
+/// several times its lookback it holds a fraction of the rows, and it is
+/// the whole run.
+#[test]
+fn the_trims_walk_back_is_walked_again_when_its_calendar_has_another_label() {
+    let p = half_hour_means();
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB"], (2022, 1, 3), 120, 11);
+    let (whole, k0) = run_kernel(&p, &ds, ExecConfig::from_program(&p)).unwrap();
+    assert!(whole.fills.len() > 20, "{} fills", whole.fills.len());
+    let mut cfg = ExecConfig::from_program(&p);
+    cfg.trim_stores = true;
+    let (r, k) = run_kernel(&p, &ds, cfg).unwrap();
+    assert_eq!(tv::digest(&whole), tv::digest(&r), "the trimmed run is not the whole run");
+    assert!(
+        k.stats().trimmed_rows > 0 && 2 * k.store_rows() < k0.store_rows(),
+        "the trim stopped following the run: {} rows held of {}",
+        k.store_rows(),
+        k0.store_rows()
+    );
+}
+
+/// And only up to the next label the kernel already holds: a kernel loaded
+/// whole holds its calendars' labels ahead of the bar it trims at, and a
+/// trim inside a half hour followed by a trim at its label drops what the
+/// trim at the label alone drops, which is more than the trim inside it.
+#[test]
+fn the_trims_walk_back_is_walked_again_at_a_label_the_kernel_already_holds() {
+    const MIN: i64 = 60_000_000_000;
+    let p = half_hour_means();
+    let ds = abt_kernel::data::synthetic_for_program(&p, &["AAA", "XYZ", "BBB"], (2022, 1, 3), 60, 11);
+    let loaded = || {
+        let mut cfg = ExecConfig::from_program(&p);
+        cfg.trim_stores = true;
+        common::loaded_kernel(&p, &ds, cfg)
+    };
+    let whole = loaded();
+    let labels = whole.labels_of("m30");
+    assert!(labels.len() > 100, "{} half hours", labels.len());
+    let label = labels[labels.len() - 4];
+    let inside = label - 10 * MIN;
+    assert!(labels[labels.len() - 5] < inside, "the bar is not inside the half hour");
+    // The executor's floor is given as the bar itself: the window's walk
+    // back is what bounds the cutoff.
+    let trimmed = |at: &[i64]| {
+        let mut k = loaded();
+        for &t in at {
+            k.trim_stores(t, t);
+        }
+        k.store_rows()
+    };
+    let (in_it, at_it, both) = (trimmed(&[inside]), trimmed(&[label]), trimmed(&[inside, label]));
+    assert!(
+        at_it < in_it && in_it < whole.store_rows(),
+        "{} rows held at the label, {} inside it, {} whole",
+        at_it,
+        in_it,
+        whole.store_rows()
+    );
+    assert_eq!(both, at_it, "the walk kept inside the half hour was used at its label");
 }
