@@ -3,9 +3,10 @@
 # test: cargo test -p abt-tests --test session_level sessions_of_a_root_are_those_of_the_instrument_carrying_its_ticker
 # Applied by scripts/mutate.sh; the test must fail under it.
 diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+index d289416..82d1317 100644
 --- a/crates/abt-kernel/src/kernel/mod.rs
 +++ b/crates/abt-kernel/src/kernel/mod.rs
-@@ -3174,7 +3174,7 @@
+@@ -3664,7 +3664,7 @@ impl<'p> Kernel<'p> {
                  Cal::Base => base_bars.clone(),
                  Cal::Sessions => sessions.values().flat_map(|v| v.iter().map(|(_, l)| *l)).collect(),
                  Cal::SessionsOf(root) => {
@@ -13,4 +14,4 @@ diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/
 +                    let sym = symbols.get(root);
                      sym.and_then(|s| sessions.get(&s)).map(|v| v.iter().map(|(_, l)| *l).collect()).unwrap_or_default()
                  }
-                 civil => {
+                 // On a class that trades in sessions a civil period is one
