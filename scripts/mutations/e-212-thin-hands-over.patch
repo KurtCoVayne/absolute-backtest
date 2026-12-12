@@ -1,0 +1,16 @@
+# proposition: E-212 (a thin contract does not hand over on one session)
+# mutation: a thin contract hands over on one session's volume, as by volume
+# test: cargo test -p abt-data --test databento a_far_month_that_out_trades_a_thin_contract_in_one_session_does_not_take_the_series
+# Applied by scripts/mutate.sh; the test must fail under it (the series rolls to the far month).
+diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
+--- a/crates/abt-data/src/adapters/databento.rs
++++ b/crates/abt-data/src/adapters/databento.rs
+@@ -1244,7 +1244,7 @@
+                             // from 6LU1 to 6LZ5 in 2011-07, for four years.
+                             let thin = per[k].get(&p).map_or(0, |v| v.len()) < THIN_BARS;
+                             let pick = match by_volume {
+-                                Some(c) if c != p && thin => challenger(false).or(Some(p)),
++                                Some(c) if c != p && thin => Some(c),
+                                 pick => pick,
+                             };
+                             // The way back: a series that stays returns to

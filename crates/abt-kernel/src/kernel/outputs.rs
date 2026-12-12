@@ -313,6 +313,11 @@ pub fn growing(run: &str, prog: &Program, ids: &Ids, result: &RunResult, from: W
                     commission[i] = Some(*commissions);
                     detail[i] = Some(serde_json::json!({"from": id_of(*from), "to": id_of(*to), "from_price": from_price, "to_price": to_price, "adjustment": adjustment}).to_string());
                 }
+                EventKind::PointValue { quantity: q, price: p, from, to } => {
+                    quantity[i] = Some(*q);
+                    price[i] = Some(*p);
+                    detail[i] = Some(serde_json::json!({"from": from, "to": to}).to_string());
+                }
                 EventKind::ContractExpiry { quantity: q, price: p, cash_settled } => {
                     quantity[i] = Some(*q);
                     price[i] = Some(*p);
@@ -793,19 +798,28 @@ pub fn observe_again(prog: &Program, k: &mut Kernel, decided: &[i64], from: i64,
 fn observe_from(prog: &Program, k: &mut Kernel, prev: Option<i64>, t: i64, from: i64, acc: &mut LedgerAcc) -> Result<(), RunError> {
     let mask = k.cfg.embargo_mask.clone();
     let masked = |b: i64| mask.iter().any(|&(a, z)| a <= b && b < z);
+    // Under a session-offset clock a base bar at which no instrument's clock
+    // strikes has no row of a relation on the decision calendar
+    // (`observed_at`): asked once for the bar, not once an observation.
+    let mut quiet: Option<bool> = None;
     for (i, o) in prog.observes.iter().enumerate() {
         let (Some(sig), Some(rel)) = (prog.relations.get(&o.rel), k.relation_id(&o.rel)) else { continue };
-        let info = k.rels[rel].clone();
-        if !info.inputs.is_empty() {
+        if !k.rels[rel].inputs.is_empty() {
             continue;
         }
+        let at_clock = sig.cal == prog.decision_cal;
+        let mut bars: Vec<i64> = if at_clock { vec![t] } else { k.bars_between(&sig.cal, prev, t) };
+        bars.retain(|&b| !masked(b) && b >= from);
+        // No bar to read, or a clock bar no clock strikes at: no row, and
+        // nothing below is read for it (what follows reads, and writes
+        // only rows).
+        if bars.is_empty() || (at_clock && *quiet.get_or_insert_with(|| k.clock_syms_at(t).is_some_and(|syms| syms.is_empty()))) {
+            continue;
+        }
+        let info = k.rels[rel].clone();
         let Some(mut pattern) = where_pattern(k, sig, &o.wheres) else { continue };
-        let bars: Vec<i64> = if sig.cal == prog.decision_cal { vec![t] } else { k.bars_between(&sig.cal, prev, t) };
         for b in bars {
-            if masked(b) || b < from {
-                continue;
-            }
-            let (live, stuck) = observed_at(k, rel, &info, &mut pattern, b, sig.cal == prog.decision_cal)?;
+            let (live, stuck) = observed_at(k, rel, &info, &mut pattern, b, at_clock)?;
             let rows = &mut acc.rows[i];
             rows.extend(live.into_iter().map(|tu| (b, tu.into_iter().map(Some).collect(), None)));
             rows.extend(stuck.into_iter().map(|(p, e)| (b, p, Some(e))));

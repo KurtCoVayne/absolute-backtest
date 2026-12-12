@@ -324,20 +324,45 @@ impl Store {
     /// `columns` alone (positions of the stored layout, ascending, the
     /// event time and the key among them) under their stored fields: what
     /// `read` gives a `latest_only` filter, less the other columns, in the
-    /// same order. `None` for a hot version, for a filter that keeps every
-    /// revision, or under a cut by receipt or sequence, whose columns the
-    /// read would need.
+    /// same order. `None` for a filter that keeps every revision, or under
+    /// a cut by receipt or sequence, whose columns the read would need; and
+    /// for a hot version unless the columns are its time and its one entity
+    /// column, which its presence answers.
     pub fn read_columns(&self, version: &str, f: &RowFilter, columns: &[usize]) -> Result<Option<RecordBatch>, DataError> {
         let m = self.manifest(version)?;
         let lay = layout(&m.schema);
         let at = |c: usize| columns.iter().position(|&x| x == c);
         let key: Option<Vec<usize>> = lay.key.iter().map(|&c| at(c)).collect();
         let (Some(t), Some(key)) = (at(lay.t), key) else { return Ok(None) };
-        if m.hot || !f.latest_only || f.r_max.is_some() || f.as_of_seq.is_some() || !columns.windows(2).all(|w| w[0] < w[1]) {
+        if !f.latest_only || f.r_max.is_some() || f.as_of_seq.is_some() || !columns.windows(2).all(|w| w[0] < w[1]) {
             return Ok(None);
         }
         let stored = stored_schema(&m.schema);
         let narrow: SchemaRef = std::sync::Arc::new(Schema::new(columns.iter().map(|&c| stored.field(c).clone()).collect::<Vec<_>>()));
+        if m.hot {
+            // The time and the instrument are what a hot version's presence
+            // holds (08-levels, L-7.5): asked for alone, they are answered
+            // from it, no block decoded.
+            let entity = match lay.identity.as_slice() {
+                [i] if m.schema.columns[*i].ty == ColumnType::Entity => *i,
+                _ => return Ok(None),
+            };
+            if lay.key != [entity] || !columns.iter().all(|&c| c == lay.t || c == entity) {
+                return Ok(None);
+            }
+            let Some((times, ids)) = self.hot(version)?.marked(f) else { return Ok(None) };
+            let cols: Vec<arrow::array::ArrayRef> = columns
+                .iter()
+                .map(|&c| -> arrow::array::ArrayRef {
+                    if c == lay.t {
+                        std::sync::Arc::new(arrow::array::TimestampNanosecondArray::from(times.clone()).with_timezone("UTC"))
+                    } else {
+                        std::sync::Arc::new(arrow::array::UInt64Array::from(ids.clone()))
+                    }
+                })
+                .collect();
+            return Ok(Some(RecordBatch::try_new(narrow, cols)?));
+        }
         // The identity a filter names is read through the partition's index
         // and then checked on the rows, as the row read does: with more
         // than one entity column, or another kind of one, it keeps no row.

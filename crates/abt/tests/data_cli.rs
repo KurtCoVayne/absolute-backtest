@@ -60,6 +60,13 @@ fn ingest_catalog_stats_and_query_a_store() {
     assert!(text(&o).0.lines().nth(2).unwrap().contains("2022-01-05"), "{}", text(&o).0);
     let o = abt(&["data", "query", "--store", &store, "equity.close at 2022-01-03", "--explain"]);
     assert!(text(&o).0.contains("partitions 1"), "{}", text(&o).0);
+    // `--ticks` is a flag (E-236): before the text or after it, one answer.
+    let series = "equity.close over 2022-01-03..2022-01-07 for E1";
+    let last = abt(&["data", "query", "--store", &store, series, "--ticks"]);
+    let first = abt(&["data", "query", "--store", &store, "--ticks", series]);
+    assert_eq!((last.status.code(), first.status.code()), (Some(0), Some(0)), "{}\n{}", text(&last).1, text(&first).1);
+    assert_eq!(text(&last).0, text(&first).0);
+    assert_eq!(text(&last).0.lines().count(), 2 + 5, "{}", text(&last).0);
     let o = abt(&["data", "query", "--store", &store, "equity.close at nonsense"]);
     assert_eq!(o.status.code(), Some(2));
     let _ = std::fs::remove_dir_all(&dir);

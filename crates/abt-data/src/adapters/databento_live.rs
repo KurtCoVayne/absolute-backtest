@@ -282,7 +282,9 @@ impl Session {
             batch("close", "P", &px[3])?,
             batch("volume", "V", &px[4])?,
         ];
-        let keys_rule = if class == "equity" { Keys::Ticker } else { Keys::Vendor };
+        // A contract is its `instrument_id` over its listing (E-211): a bar's
+        // contract is the one whose span in the store holds the bar.
+        let keys_rule = if class == "equity" { Keys::Ticker } else { Keys::Listed };
         if class == "future" {
             relations.push((
                 "continuous".into(),

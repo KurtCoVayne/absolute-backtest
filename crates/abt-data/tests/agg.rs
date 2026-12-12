@@ -107,6 +107,8 @@ fn request(function: &str, window: WindowKind) -> AggregateRequest {
         output: None,
         factor: None,
         entities: None,
+        ordered: None,
+        own_buckets: None,
     }
 }
 
@@ -602,6 +604,9 @@ fn streamed(s: &Store, relation: &str, column: &str) -> BTreeMap<(u64, i64), f64
         entities: None,
         from: None,
         whole: None,
+        counted: None,
+        levels: None,
+        covers: None,
     };
     let mut stream = abt_data::stream::Stream::open(s, abt_data::stream::resolve(s, &spec).unwrap()).unwrap();
     let mut out = BTreeMap::new();

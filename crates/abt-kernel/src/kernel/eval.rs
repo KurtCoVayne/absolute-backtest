@@ -377,6 +377,13 @@ impl Default for RowsState {
     }
 }
 
+/// The anchored bars a rows window group of `n` rows keeps, and a new
+/// group's walk back reaches: N plus a checkpoint's span plus slack (N′ of
+/// 06-performance 3.5).
+pub(crate) fn rows_kept(n: usize) -> usize {
+    n + abt_agg::checkpoint_period(n) + ROWS_SLACK
+}
+
 impl RowsState {
     /// A group no call has fed: the first call walks back for it.
     pub(crate) fn is_new(&self) -> bool {
@@ -448,7 +455,7 @@ impl RowsState {
     /// few bars back, and the rebuild at the checkpoint before any bar,
     /// are served from the buffer), and the rows from the oldest on.
     pub(crate) fn trim(&mut self, n: usize) {
-        while self.anchors.len() > n + abt_agg::checkpoint_period(n) + ROWS_SLACK {
+        while self.anchors.len() > rows_kept(n) {
             self.anchors.pop_front();
             self.from_start = false;
         }
@@ -501,6 +508,24 @@ impl FlatRows {
         self.times.push(t);
         for (c, v) in self.cols.iter_mut().zip(vals) {
             c.push(*v);
+        }
+    }
+
+    /// `other`'s rows after these (`other`'s bars all after these'): the
+    /// buffer of a state extended below its first bar (06-performance 3.5).
+    fn extend_from(&mut self, other: &FlatRows) {
+        if other.is_empty() {
+            return;
+        }
+        if self.is_empty() && self.cols.len() != other.cols.len() {
+            self.times.clear();
+            self.start = 0;
+            self.cols = vec![Vec::new(); other.cols.len()];
+        }
+        debug_assert_eq!(self.cols.len(), other.cols.len(), "a group's rows have one width");
+        self.times.extend_from_slice(&other.times[other.start..]);
+        for (c, o) in self.cols.iter_mut().zip(&other.cols) {
+            c.extend_from_slice(&o[other.start..]);
         }
     }
 
@@ -2131,6 +2156,11 @@ impl<'p> Kernel<'p> {
             }
             WindowKind::Bucket(c) => {
                 let entity = cr.entity_slot.and_then(|s| env.get(s)).and_then(|v| v.as_ref()).and_then(|v| v.as_equity());
+                // The universe's view on a coarser calendar (08-levels
+                // L-9.3, R10): the bucket's last bar of those so far, at
+                // which a universe that holds on holds when it holds at
+                // any. As written under `--no-pushdown`.
+                let last_bar = cr.last_bar && self.cfg.last_bar;
                 if c.per_entity() {
                     // The instrument's session labelled t.
                     let Some(sym) = entity else { return Ok(vec![]) };
@@ -2140,9 +2170,15 @@ impl<'p> Kernel<'p> {
                     }) else {
                         return Ok(vec![]);
                     };
+                    if last_bar {
+                        return Ok(self.domains.get(&Cal::Base).and_then(|d| d.range(open + 1..=label).next_back().copied()).into_iter().collect());
+                    }
                     return Ok(self.domains.get(&Cal::Base).map(|d| d.range(open + 1..=label).copied().collect()).unwrap_or_default());
                 }
                 let start = self.domain_for(c, entity)?.range(..t).next_back().map(|p| p + 1).unwrap_or(i64::MIN);
+                if last_bar {
+                    return Ok(self.domains.get(&Cal::Base).and_then(|d| d.range(start..=t).next_back().copied()).into_iter().collect());
+                }
                 Ok(self.domains.get(&Cal::Base).map(|d| d.range(start..=t).copied().collect()).unwrap_or_default())
             }
             WindowKind::Session => {
@@ -2277,14 +2313,18 @@ impl<'p> Kernel<'p> {
                 Builtin::MonthStart { t } => {
                     let at = self.time_of(cr, t, env)?;
                     let prev = self.domain_of_term(cr, t, env)?.range(..at).next_back().copied();
-                    if prev.map(|p| time::month_key(p) != time::month_key(at)).unwrap_or(true) {
+                    // A month of trade dates on a class that trades in
+                    // sessions, as `months(1)` (ERRATA E-219).
+                    let month = |x: i64| time::period_key_on(&Cal::Months(1), x, self.prog.trade_dates);
+                    if prev.map(|p| month(p) != month(at)).unwrap_or(true) {
                         out.push_env(env);
                     }
                 }
                 Builtin::DayStart { t } => {
                     let at = self.time_of(cr, t, env)?;
                     let prev = self.domain_of_term(cr, t, env)?.range(..at).next_back().copied();
-                    if prev.map(|p| time::day_key(p) != time::day_key(at)).unwrap_or(true) {
+                    let day = |x: i64| time::civil_day(x, self.prog.trade_dates);
+                    if prev.map(|p| day(p) != day(at)).unwrap_or(true) {
                         out.push_env(env);
                     }
                 }
@@ -2626,7 +2666,11 @@ impl<'p> Kernel<'p> {
         if let Some(d) = &p.delivered {
             self.delivered_answers(&p, d, *t, vslot, env, out);
             self.stats.pushed_answers += 1;
-            return true;
+            // A session's stream answers each instrument's bucket with a
+            // level or with its rows, never both (08-levels, L-10.3): the
+            // window is solved here besides, over the rows the stream sent,
+            // and gives the instruments no level answers.
+            return !self.session_levels;
         }
         let Some(section) = p.by_time.get(t) else { return false };
         // A count's answer is the window's row count, as the window gives it.
@@ -2669,13 +2713,19 @@ impl<'p> Kernel<'p> {
         match env.get(p.entity_slot) {
             Some(Some(a @ Value::Equity(_))) => {
                 let a = a.clone();
+                if self.withdrawn(d.rel, t, &a) {
+                    return;
+                }
                 let found = self.store_lookup(d.rel, t, Some(&a)).iter().find(|tu| tu[0] == a).and_then(|tu| d.answer(tu));
                 if let Some(v) = found {
                     out.push_with(env, vslot, Some(v));
                 }
             }
             Some(None) => {
-                let rows: Vec<(Value, Value)> = self.store_lookup(d.rel, t, None).iter().filter_map(|tu| d.answer(tu).map(|v| (tu[0].clone(), v))).collect();
+                let mut rows: Vec<(Value, Value)> = self.store_lookup(d.rel, t, None).iter().filter_map(|tu| d.answer(tu).map(|v| (tu[0].clone(), v))).collect();
+                if !self.level_gone.is_empty() {
+                    rows.retain(|(a, _)| !self.withdrawn(d.rel, t, a));
+                }
                 for (a, v) in rows {
                     out.push_env(env);
                     let e = out.last_row().expect("a row was pushed");
@@ -2715,9 +2765,18 @@ impl<'p> Kernel<'p> {
         Some((ids, values))
     }
 
-    /// Whether an aggregate literal of a rule is delivered (ERRATA E-157).
+    /// Whether an aggregate literal of a rule is delivered (ERRATA E-157)
+    /// and so solves no window. A session's delivered literal solves its
+    /// window too, over the rows of the buckets its stream sent as rows
+    /// (08-levels, L-10.3).
     fn is_delivered(&self, cr: &CompiledRule, lit: &Literal) -> bool {
-        !self.pushed.is_empty() && self.body_position(cr, lit).and_then(|pos| self.pushed.get(&(cr.idx, pos))).is_some_and(|p| p.delivered.is_some())
+        !self.session_levels && !self.pushed.is_empty() && self.body_position(cr, lit).and_then(|pos| self.pushed.get(&(cr.idx, pos))).is_some_and(|p| p.delivered.is_some())
+    }
+
+    /// Whether the session's stream withdrew the level of an instrument's
+    /// bucket: the row its store holds there answers nothing.
+    fn withdrawn(&self, rel: usize, t: i64, a: &Value) -> bool {
+        !self.level_gone.is_empty() && a.as_equity().is_some_and(|sym| self.level_gone.contains(&(rel, t, sym)))
     }
 
     /// A window's length or minimum, which only parameters and literals
@@ -3500,10 +3559,48 @@ impl<'p> Kernel<'p> {
         let at = self.group_claim(cr, &plan, env);
         let mut original = self.group_take(&at);
         let backward = original.as_ref().map(|s| s.upto != i64::MIN && t < s.upto).unwrap_or(false);
-        let mut st = if backward { Box::default() } else { original.take().unwrap_or_default() };
         if backward {
             self.stats.window_backward += 1;
         }
+        // A request behind the group's last bar served from the group's own
+        // state where the walk a new group makes from `t` would solve only
+        // bars the state solved (06-performance 3.5): the same rows, so
+        // the same two-pass reduction. Under running sums, or in a run
+        // whose stores are trimmed, the walk is made as before.
+        // A request below the state's held bars (its first anchored bar,
+        // or the group's first bar where it reaches it) is the walk's.
+        let held = original.as_ref().is_some_and(|st| st.from_start || st.anchors.front().is_some_and(|&first| first <= t));
+        if backward && held && self.cfg.rows_backward && !self.cfg.trim_stores && !(self.cfg.running_sums && moment_aggregate(agg)) {
+            let st = original.take().expect("a backward request has a state");
+            return match self.rows_serve_behind(cr, &plan, env, st, t, n, agg, f, args, min_count) {
+                Ok((st, served)) => {
+                    self.group_put(at, st);
+                    if cfg!(debug_assertions) {
+                        // Debug builds (the tests) make the walk too and
+                        // compare: what the state serves is the walk's.
+                        let walked = self.rows_served_walking(cr, &plan, env, t, n, agg, f, args, min_count);
+                        assert_eq!(walked.as_ref().ok(), Some(&served), "the window behind its group's last bar at {} differs from the walk's", t);
+                    }
+                    Ok(served)
+                }
+                Err((st, e)) => {
+                    if let Some(st) = st {
+                        self.group_put(at, st);
+                    }
+                    if cfg!(debug_assertions) {
+                        let walked = self.rows_served_walking(cr, &plan, env, t, n, agg, f, args, min_count);
+                        assert_eq!(
+                            walked.err().map(|w| w.to_string()),
+                            Some(e.to_string()),
+                            "the window behind its group's last bar at {} halts where the walk's does not",
+                            t
+                        );
+                    }
+                    Err(e)
+                }
+            };
+        }
+        let mut st = if backward { Box::default() } else { original.take().unwrap_or_default() };
         // Bring the group up to t: a new group walks back to N (plus slack)
         // anchored bars; a known one solves only the bars since its last call.
         let (fresh, walked) = if st.is_new() {
@@ -3613,6 +3710,109 @@ impl<'p> Kernel<'p> {
         self.group_at(cr, plan, env)
     }
 
+    /// A request at `t` behind the group's last bar, served from its state
+    /// `st` (06-performance 3.5, Propositions 3.3 and 3.4). The walk a
+    /// new group makes from `t` reaches down to the `N′`-th anchored bar at
+    /// or before `t`, or the domain's first bar. Where the state holds that
+    /// many anchored bars at or before `t`, or reaches the first bar, every
+    /// bar of the walk is one the state solved without a halt, and the
+    /// window at `t` is a slice of its rows. Otherwise the state is extended
+    /// below its first bar by the walk's missing part, solved in the walk's
+    /// orders (anchors down, then the conjunction up), so that it halts
+    /// where the walk halts. The state is not trimmed here: the requests of
+    /// a recursion reaching back come one bar lower each time, and the next
+    /// request at or after its last bar trims it. On a halt the state is
+    /// returned unchanged, when it still is.
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn rows_serve_behind(
+        &mut self,
+        cr: &Arc<CompiledRule>,
+        plan: &RowsPlan,
+        env: &[Option<Value>],
+        mut st: Box<RowsState>,
+        t: i64,
+        n: usize,
+        agg: &str,
+        f: Option<Function>,
+        args: &[Expr],
+        min_count: i64,
+    ) -> Result<(Box<RowsState>, Option<Served>), (Option<Box<RowsState>>, RunError)> {
+        let need = rows_kept(n);
+        let held = st.anchors.partition_point(|a| *a <= t);
+        if held < need && !st.from_start {
+            let Some(&first) = st.anchors.front() else {
+                // No anchored bar held: the walk is made as a new group's.
+                return Err((Some(st), RunError::Internal("a group behind its last bar holds no anchored bar".into())));
+            };
+            let (bars, anchored, from_start) = match self.rows_walk_from(cr, plan, env, first - 1, need - held) {
+                Ok(w) => w,
+                Err(e) => return Err((Some(st), e)),
+            };
+            let mut below: Box<RowsState> = Box::default();
+            for (i, &t1) in bars.iter().enumerate() {
+                let solved = match self.rows_solve_bar(cr, plan, env, t1, Some(anchored[i])) {
+                    Ok(s) => s,
+                    Err(e) => return Err((Some(st), e)),
+                };
+                match self.rows_feed_solved(cr, args, agg, &mut below, t1, solved) {
+                    Ok(true) => {}
+                    // A bar with more than one solution: the general path's.
+                    Ok(false) => return Ok((st, None)),
+                    Err(e) => return Err((Some(st), e)),
+                }
+            }
+            below.anchors.extend(st.anchors.iter().copied());
+            below.rows.extend_from(&st.rows);
+            below.from_start = from_start;
+            below.upto = st.upto;
+            below.base_id = st.base_id.saturating_sub(below.rows.len() as u64 - st.rows.len() as u64);
+            below.sums = None;
+            st = below;
+        }
+        let served = match self.rows_serve(cr, plan, &mut st, env, t, n, agg, f, args.len(), min_count) {
+            Ok(s) => s,
+            Err(e) => return Err((Some(st), e)),
+        };
+        Ok((st, served))
+    }
+
+    /// The window at `t` as a group first asked there is served: a walk
+    /// back from `t` into a new state, fed in time order. What a request
+    /// behind a group's last bar was served by before 06-performance 3.5,
+    /// and what debug builds compare `rows_serve_behind` with; the run's
+    /// counters, coverage and summary rows are left as they were.
+    #[allow(clippy::too_many_arguments)]
+    fn rows_served_walking(
+        &mut self,
+        cr: &Arc<CompiledRule>,
+        plan: &RowsPlan,
+        env: &[Option<Value>],
+        t: i64,
+        n: usize,
+        agg: &str,
+        f: Option<Function>,
+        args: &[Expr],
+        min_count: i64,
+    ) -> Result<Option<Served>, RunError> {
+        let (stats, coverage, recording) = (self.stats.clone(), self.coverage.clone(), self.recording);
+        self.recording = false;
+        let out = (|| {
+            let mut st: Box<RowsState> = Box::default();
+            let (bars, anchored, from_start) = self.rows_walk(cr, plan, env, t, n)?;
+            st.from_start = from_start;
+            for (i, &t1) in bars.iter().enumerate() {
+                let solved = self.rows_solve_bar(cr, plan, env, t1, Some(anchored[i]))?;
+                if !self.rows_feed_solved(cr, args, agg, &mut st, t1, solved)? {
+                    return Ok(None);
+                }
+            }
+            st.upto = st.upto.max(t);
+            self.rows_serve(cr, plan, &mut st, env, t, n, agg, f, args.len(), min_count)
+        })();
+        (self.stats, self.coverage, self.recording) = (stats, coverage, recording);
+        out
+    }
+
     /// A new group's walk back from `t`: the domain's bars from the latest
     /// back until N plus a checkpoint's span plus slack of them are
     /// anchored, or the domain's first bar, in time order with whether each
@@ -3621,6 +3821,14 @@ impl<'p> Kernel<'p> {
     /// fed bar takes the walk's answer: read as `call` reads it where that
     /// is a lookup (`anchor_holds`), solved otherwise.
     pub(crate) fn rows_walk(&mut self, cr: &Arc<CompiledRule>, plan: &RowsPlan, env: &[Option<Value>], t: i64, n: usize) -> Result<(Vec<i64>, Vec<bool>, bool), RunError> {
+        self.rows_walk_from(cr, plan, env, t, rows_kept(n))
+    }
+
+    /// The walk of `rows_walk` from the bar `t` down until `need` of its
+    /// bars are anchored, or the domain's first bar: a new group's walk
+    /// (`need` the anchors a group keeps), or the part below a group's
+    /// first bar a request behind it lacks (06-performance 3.5).
+    pub(crate) fn rows_walk_from(&mut self, cr: &Arc<CompiledRule>, plan: &RowsPlan, env: &[Option<Value>], t: i64, need: usize) -> Result<(Vec<i64>, Vec<bool>, bool), RunError> {
         let mut bars: Vec<i64> = Vec::new();
         let mut flags: Vec<bool> = Vec::new();
         let mut anchors = 0usize;
@@ -3685,7 +3893,7 @@ impl<'p> Kernel<'p> {
                 }
                 bars.push(t1);
                 flags.push(anchored);
-                if anchors >= n + abt_agg::checkpoint_period(n) + ROWS_SLACK {
+                if anchors >= need {
                     from_start = false;
                     break 'walk;
                 }

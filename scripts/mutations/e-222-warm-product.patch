@@ -1,0 +1,16 @@
+# proposition: 08-levels L-5.2 (ERRATA E-222): the warm-up derives no relation from one the run leaves for its levels
+# mutation: a relation whose rule reads a left relation is warmed
+# test: cargo test -p abt-tests --test retention
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/parallel.rs b/crates/abt-kernel/src/kernel/parallel.rs
+--- a/crates/abt-kernel/src/kernel/parallel.rs
++++ b/crates/abt-kernel/src/kernel/parallel.rs
+@@ -129,7 +129,7 @@
+                             _ => false,
+                         })
+                     });
+-                    if !info.stored && !of_left && !info.rules.is_empty() && !info.rules.iter().all(|&ri| self.skip_rule.get(ri).copied().unwrap_or(false)) {
++                    if !info.stored && !info.rules.is_empty() && !info.rules.iter().all(|&ri| self.skip_rule.get(ri).copied().unwrap_or(false)) {
+                         warm.push(rel);
+                     }
+                 }

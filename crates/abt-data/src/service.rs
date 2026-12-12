@@ -12,7 +12,10 @@
 //! the session's name; a live stream follows a session's versions and emits
 //! its barriers on the service's clock (D-5.2 live), recording them so that
 //! the session replays (D-5.5); a paced replay sends each barrier when the
-//! clock reaches its instant, relative to the first.
+//! clock reaches its instant, relative to the first. A live stream whose
+//! spec names levels makes them at each cycle (crate::live_levels, 08-levels
+//! L-10, ERRATA E-226), and a cycle reads what the session accepted since
+//! the one before, not the session again.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -30,10 +33,11 @@ use crate::adapters::{Feed, Fetched};
 use crate::agg;
 use crate::error::DataError;
 use crate::live::{self, Clock, Session, Sessions, WallClock};
+use crate::live_levels;
 use crate::query::{self, ResolvedView};
 use crate::resolver::{Resolution, Sources};
 use crate::store::Store;
-use crate::stream::{self, Resolved, Stream, BATCH_EVENTS, SUBSCRIPTION_WINDOW};
+use crate::stream::{self, After, Resolved, Stream, BATCH_EVENTS, SUBSCRIPTION_WINDOW};
 
 /// Frames in flight per direction of an in-process connection.
 const INPROC_BOUND: usize = 64;
@@ -212,6 +216,16 @@ impl DataService {
                     let r = svc.clock.now().max(state.last_r).max(state.last_at + 1);
                     live::stamp(&mut f, r)?;
                     let rows: usize = f.relations.iter().map(|(_, b)| b.num_rows()).sum();
+                    // What the batch holds of each relation, told to the
+                    // live streams that follow the session before any of it
+                    // is written: a stream reads a relation it was told of,
+                    // whatever part of the batch the store took (ERRATA
+                    // E-226).
+                    let accepted = {
+                        let st = svc.store();
+                        live::accepted(&f, |rel| st.registry.schema(rel).map(|s| s.columns[crate::rows::layout(&s).t].name.clone()))
+                    };
+                    session.accept(&accepted);
                     f.ingest(&mut svc.store_mut(), &vendor, &name, &BTreeMap::new())?;
                     state.last_r = r;
                     state.batches += 1;
@@ -397,7 +411,7 @@ impl DataService {
             // The stream opens its versions' partitions as it goes: a
             // derived one (a cache object, ERRATA E-157) is kept from the
             // pruning of later derived writes until the stream ends.
-            let versions: Vec<String> = res.relations.iter().map(|(_, v)| v.clone()).chain(res.clocks.iter().cloned()).collect();
+            let versions: Vec<String> = res.relations.iter().chain(&res.counted).map(|(_, v)| v.clone()).chain(res.clocks.iter().cloned()).collect();
             st.hold(&versions);
             (res, s, Held { service: self, versions })
         };
@@ -476,16 +490,38 @@ impl DataService {
     /// session's versions of the spec's relations as they grow. The barriers
     /// are recorded as `<namespace>.clock` (live::recorded_clock), so the
     /// merge of the session's versions with them is the same stream.
+    ///
+    /// The stream goes by cycles (08-levels, L-10; ERRATA E-226). A cycle
+    /// emits every barrier due by its wake at one instant, past the cycle
+    /// before and at or after every row accepted so far; under the
+    /// session's lock it makes the spec's levels and records its barriers,
+    /// and then sends the events after the cycle before, which are the rows
+    /// received since and the cycle's barriers. A stream that makes levels
+    /// wakes at the barriers of its covers' calendars and of its last
+    /// calendar, the others' riding with them; any other wakes at every
+    /// barrier's due instant.
     fn subscribe_live(&self, r: &SubscribeRequest, out: &Responder) -> Result<(), ErrorMessage> {
         let name = r.spec.session.clone().ok_or_else(|| error(ErrorCode::Malformed, "a live stream names the session it follows"))?;
         let session = self.sessions.get(&name).ok_or_else(|| error(ErrorCode::NotFound, format!("no live session `{}`", name)))?;
         let calendars = r.spec.calendars.clone().unwrap_or_default();
+        // In a live spec a relation is named for the session's version of
+        // it, a counted one too (ERRATA E-220): the versions it gives are
+        // not read.
+        let mut counted: Vec<String> = Vec::new();
+        for v in r.spec.counted.iter().flatten() {
+            if stream::is_clock(&v.relation) {
+                return Err(error(ErrorCode::Malformed, format!("`{}` is a clock: a stream counts tuples, not barriers", v.relation)));
+            }
+            counted.push(v.relation.clone());
+        }
+        counted.sort();
+        counted.dedup();
         let mut relations: Vec<String> = Vec::new();
         let mut planned_rel: Option<(String, String)> = None;
         for v in r.spec.relations.iter().flatten() {
             if stream::is_clock(&v.relation) {
                 planned_rel = Some((v.relation.clone(), v.version.clone()));
-            } else {
+            } else if !counted.contains(&v.relation) {
                 relations.push(v.relation.clone());
             }
         }
@@ -493,8 +529,10 @@ impl DataService {
         relations.dedup();
         let (planned_name, planned_version) = planned_rel.ok_or_else(|| error(ErrorCode::Malformed, "a live stream names the clock relation of its labels"))?;
         // The barriers due, in the order they are emitted: by the instant
-        // they are due, then in the spec's order of calendars.
+        // they are due, then in the spec's order of calendars; and every
+        // calendar's planned labels, in order.
         let mut due: Vec<(i64, usize, i64)> = Vec::new();
+        let mut planned: BTreeMap<String, Vec<i64>> = BTreeMap::new();
         {
             let st = self.store();
             let rows = st.read_all(&planned_version).map_err(data)?;
@@ -504,70 +542,145 @@ impl DataService {
             let labels = rows.column(lc).as_primitive::<arrow::datatypes::TimestampNanosecondType>();
             for i in 0..rows.num_rows() {
                 let cal = st.registry.label_text(cals.value(i)).unwrap_or("");
+                planned.entry(cal.to_string()).or_default().push(labels.value(i));
                 if let Some(k) = calendars.iter().position(|c| c == cal) {
                     due.push((labels.value(i) + self.grace(cal), k, labels.value(i)));
                 }
             }
-            for rel in &relations {
+        }
+        for labels in planned.values_mut() {
+            labels.sort_unstable();
+            labels.dedup();
+        }
+        due.sort();
+        due.dedup();
+        // The levels the stream makes: their relations exist, empty, before
+        // the stream's relations are looked up and its schema fixed.
+        let mut plan = live_levels::Plan::new(&self.store(), &r.spec, &name, planned).map_err(data)?;
+        if let Some(p) = &plan {
+            if r.from_seq > 1 {
+                return Err(error(
+                    ErrorCode::Malformed,
+                    "a live stream that makes levels starts at the session's first barrier: it is not resumed from a seq (ERRATA E-226)",
+                ));
+            }
+            p.create(&mut self.store_mut()).map_err(data)?;
+        }
+        {
+            let st = self.store();
+            for rel in relations.iter().chain(&counted) {
                 if st.registry.current(rel, Some(&name)).is_none() {
                     return Err(error(ErrorCode::NotFound, format!("the session `{}` records no `{}`", name, rel)));
                 }
             }
         }
-        due.sort();
+        let covers = stream::covers_of(&r.spec, |rel| counted.iter().any(|c| c == rel)).map_err(data)?;
         let recorded = live::recorded_clock(&planned_name);
         let clock_schema = live::clock_schema(&recorded, "kernel");
         out.respond(Message::SubscribeResponse(Box::new(SubscribeResponse {
             stream: format!("live:{}:{}", name, recorded),
         })))
         .map_err(wire)?;
+        // The stream over the session's versions as they stand, with the
+        // clock's versions given and the receipts through `r_max`.
+        let current = |st: &Store, names: &[String]| -> Vec<(String, String)> { names.iter().filter_map(|rel| st.registry.current(rel, Some(&name)).map(|v| (rel.clone(), v.to_string()))).collect() };
+        let resolved = |st: &Store, clocks: Vec<String>, r_max: Option<i64>| Resolved {
+            relations: current(st, &relations),
+            clocks,
+            calendars: calendars.clone(),
+            r_max,
+            // A live session carries every instrument it records (E-99
+            // scopes replayed streams only).
+            entities: None,
+            counted: current(st, &counted),
+            covers: covers.clone(),
+        };
         // The events' schema is the relations': known before any barrier.
-        let current = |st: &Store| -> Vec<(String, String)> { relations.iter().filter_map(|rel| st.registry.current(rel, Some(&name)).map(|v| (rel.clone(), v.to_string()))).collect() };
         let schema = {
             let st = self.store();
-            let res = Resolved {
-                relations: current(&st),
-                clocks: vec![],
-                calendars: calendars.clone(),
-                r_max: None,
-                // A live session carries every instrument it records (E-99
-                // scopes replayed streams only).
-                entities: None,
-            };
-            Stream::open(&st, res).map_err(data)?.schema()
+            Stream::open(&st, resolved(&st, vec![], None)).map_err(data)?.schema()
         };
         let mut sink = out.begin_table(&schema, None).map_err(wire)?;
         let mut window = Window::new(self.window);
+        // What the session accepts from here on, read at each cycle.
+        let followed = session.follow();
+        // The calendars the stream wakes for, by position: every one, or
+        // with levels its covers' and its last.
+        let wakes: Option<Vec<usize>> = plan.as_ref().filter(|p| p.makes_levels()).map(|p| {
+            let covered = p.calendars();
+            (0..calendars.len()).filter(|&k| k + 1 == calendars.len() || covered.contains(calendars[k].as_str())).collect()
+        });
         let mut sent = 0u64;
-        for (at_due, k, label) in due {
+        // The cycle before: its instant and the places of the order taken
+        // through it.
+        let mut before: Option<(i64, u64)> = None;
+        let mut next = 0usize;
+        while next < due.len() {
             if out.cancelled() {
                 break;
             }
-            self.clock.sleep_until(at_due);
-            // The barrier, at the instant it is emitted: after every row
-            // accepted so far, before every row accepted after.
-            let version = {
+            // A barrier of a calendar the stream does not wake for is
+            // emitted at the next wake; after the last, at its own instant.
+            let wake = match &wakes {
+                Some(w) => due[next..].iter().find(|d| w.contains(&d.1)).unwrap_or(&due[next]).0,
+                None => due[next].0,
+            };
+            self.clock.sleep_until(wake);
+            let (version, at, news, end) = {
                 let mut state = session.state.lock().unwrap_or_else(|p| p.into_inner());
-                let at = self.clock.now().max(state.last_r);
-                state.last_at = state.last_at.max(at);
-                let rows = live::clock_rows(&[(calendars[k].as_str(), label, at)]).map_err(data)?;
+                // The cycle's instant: after every row accepted so far,
+                // before every row accepted after, and past the cycle
+                // before, so that its barriers follow that cycle's.
+                let now = self.clock.now();
+                let at = now.max(state.last_r).max(before.map_or(i64::MIN, |b| b.0.saturating_add(1)));
+                let end = next + due[next..].partition_point(|d| d.0 <= now);
+                if end == next {
+                    continue;
+                }
+                let cycle: Vec<(&str, i64, i64)> = due[next..end].iter().map(|&(_, k, label)| (calendars[k].as_str(), label, at)).collect();
+                let accepted = std::mem::take(&mut *followed.lock().unwrap_or_else(|p| p.into_inner()));
+                // What the next part of the stream reads: of a relation the
+                // session records, the rows accepted since the cycle before;
+                // of one the stream makes, the rows this cycle puts.
+                let mut news: BTreeMap<String, Option<i64>> = state.relations.iter().map(|rel| (rel.clone(), None)).collect();
+                for a in &accepted {
+                    let least = news.entry(a.relation.clone()).or_insert(None);
+                    *least = Some(least.map_or(a.t_min, |t| t.min(a.t_min)));
+                }
+                let puts = match plan.as_mut() {
+                    Some(p) => {
+                        let barriers: Vec<(&str, i64)> = cycle.iter().map(|&(calendar, label, _)| (calendar, label)).collect();
+                        news.extend(p.relations().map(|s| (s.name.clone(), None)));
+                        p.cycle(&self.store(), before.map(|b| b.0), at, &barriers, &accepted).map_err(data)?
+                    }
+                    None => Vec::new(),
+                };
+                let rows = live::clock_rows(&cycle).map_err(data)?;
+                let mut st = self.store_mut();
+                for put in puts {
+                    st.put(&put.schema, &[put.rows], &name).map_err(data)?;
+                    news.insert(put.schema.name, Some(put.from));
+                }
                 // Under the session's name: a replay of the run finds the
                 // session it read there (A-D56).
-                let (v, _) = self.store_mut().put(&clock_schema, &[rows], &name).map_err(data)?;
-                v
+                let (v, _) = st.put(&clock_schema, &[rows], &name).map_err(data)?;
+                state.last_at = state.last_at.max(at);
+                (v, at, news, end)
             };
-            let res = Resolved {
-                relations: current(&self.store()),
-                clocks: vec![version],
-                calendars: calendars.clone(),
-                r_max: None,
-                entities: None,
+            let mut s = {
+                let st = self.store();
+                let res = resolved(&st, vec![version], Some(at));
+                match before {
+                    Some((instant, places)) => Stream::open_after(&st, res, After { instant, places, news }),
+                    None => Stream::open(&st, res),
+                }
+                .map_err(data)?
             };
-            let last = stream::index(&self.store(), &res).map_err(data)?.last().map_or(0, |(_, _, seq)| *seq);
-            let mut s = Stream::open(&self.store(), res).map_err(data)?;
-            if !self.send_through(&mut s, out, &mut sink, &mut window, &mut sent, Some(last))? {
+            if !self.send_through(&mut s, out, &mut sink, &mut window, &mut sent, None)? {
                 break;
             }
+            before = Some((at, s.places(&self.store()).map_err(data)?));
+            next = end;
         }
         let _ = self.store_mut().registry.save();
         sink.end().map_err(wire)
@@ -642,7 +755,12 @@ impl DataService {
                     return out.respond(Message::ExplainResponse(Box::new(e))).map_err(wire);
                 }
                 let r_max = r.receipt_filter.as_ref().and_then(|f| f.r_max);
-                let (schema, batches) = query::execute(&st, &view, &r.form, r_max, r.with_seq, r.ticks).map_err(data)?;
+                let (schema, batches) = if r.changes {
+                    query::execute_changes(&st, &view, &r.form, r_max, r.with_seq, r.ticks)
+                } else {
+                    query::execute(&st, &view, &r.form, r_max, r.with_seq, r.ticks)
+                }
+                .map_err(data)?;
                 drop(st);
                 out.table(&schema, batches).map_err(wire)
             }

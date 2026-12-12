@@ -106,7 +106,7 @@ impl SimExecutor {
                     // An order without a mark cannot be sized before its fill:
                     // the limits leave it to the executor's own checks.
                     let Some(p) = k.price_at(leg, t) else { continue };
-                    let pm = p * k.multiplier(leg);
+                    let pm = p * self.pv(k, leg);
                     let q0 = self.book.position(leg);
                     let q1 = match (d.ctor, delta) {
                         (_, Some(q)) => q0 + q,
@@ -135,7 +135,7 @@ impl SimExecutor {
         for (&sym, &q) in &self.book.positions {
             if !ordered.contains(&sym) {
                 if let Some(p) = k.price_at(sym, t) {
-                    others.push((q, p * k.multiplier(sym)));
+                    others.push((q, p * self.pv(k, sym)));
                 }
             }
         }
@@ -317,7 +317,7 @@ impl SimExecutor {
         for (&sym, &q) in &self.book.positions {
             if !orders.iter().any(|o| o.sym == sym) {
                 if let Some(p) = k.price_at(sym, t) {
-                    positions.push((sym, q, p * k.multiplier(sym)));
+                    positions.push((sym, q, p * self.pv(k, sym)));
                 }
             }
         }

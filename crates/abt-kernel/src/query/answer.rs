@@ -561,6 +561,7 @@ pub fn answer(k: &mut Kernel, cx: &Context, i: usize, q: &Query) -> Result<Answe
                     calls: bars.len(),
                     nonempty,
                     tuples,
+                    on_levels: false,
                 });
             }
             let (text, causes) = crate::observe::coverage_report(prog, &cov, result.bars.iter().filter(|&&b| b >= t0 && b <= t1).count());

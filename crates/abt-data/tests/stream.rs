@@ -167,6 +167,9 @@ fn store_as(attributes: BTreeMap<String, String>) -> (Store, StreamSpec) {
         entities: None,
         from: None,
         whole: None,
+        counted: None,
+        levels: None,
+        covers: None,
     };
     (s, spec)
 }
@@ -338,6 +341,9 @@ fn the_merge_is_the_sort_of_every_event() {
             entities: None,
             from: None,
             whole: None,
+            counted: None,
+            levels: None,
+            covers: None,
         };
         // The naive order: every row by (r, entity, t, seq), every barrier by
         // its instant, tuples first.

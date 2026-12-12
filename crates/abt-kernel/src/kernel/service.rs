@@ -148,6 +148,7 @@ impl KernelService {
     fn config(prog: &Program, r: &KernelRequest) -> Result<ExecConfig, ErrorMessage> {
         let mut cfg = ExecConfig::from_program(prog);
         cfg.pushdown = r.pushdown;
+        cfg.last_bar = r.pushdown;
         cfg.memory_budget = r.memory_budget;
         let window = match r.history.as_deref() {
             None | Some("all") => false,
@@ -239,7 +240,11 @@ impl KernelService {
                 None => None,
             },
             // The run's queries come after it begins, naming any relation.
-            read_after_any: true,
+            // A run that keeps only its window answers none that reads its
+            // history (`reads_history`, E-180): nothing reads a relation
+            // after it, and it keeps what its rules and executor read
+            // (08-levels, L-7.1; ERRATA E-224).
+            read_after_any: !cfg.trim_stores,
             shorten_reach: self.shorten_reach,
             ..Default::default()
         };

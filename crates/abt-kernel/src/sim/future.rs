@@ -41,16 +41,71 @@ impl Kernel<'_> {
     /// The contract a root's continuous series holds at `t`, received by the
     /// barrier, with the series' adjustment: its entry in `continuous`.
     fn roll_at(&self, root: Sym, t: i64) -> Option<(usize, &crate::kernel::bind::Roll)> {
-        let rolls = self.rolls.get(&root)?;
-        let now = self.now;
-        // The entries at or before `t` (sorted by t), the last received:
-        // a search, not a scan, over a minute store's row per bar.
-        let end = rolls.partition_point(|r| r.t <= t);
-        rolls[..end].iter().enumerate().rev().find(|(_, r)| r.r <= now)
+        crate::kernel::bind::Roll::at(self.rolls.get(&root)?, t, self.now)
     }
 }
 
 impl SimExecutor {
+    /// Currency per point per unit held, as the book carries it (ERRATA
+    /// E-240): a futures root's point value at the bar of the book's last
+    /// step (`Kernel::multiplier_at`), else the instrument's multiplier.
+    /// What every position is valued at and every fill is booked at.
+    pub(crate) fn pv(&self, k: &Kernel, sym: Sym) -> f64 {
+        match self.repointed {
+            Some(b) => k.multiplier_at(sym, b),
+            None => k.multiplier(sym),
+        }
+    }
+
+    /// A futures root held across a change of its point value (ERRATA
+    /// E-240), at the first step of bar `t` (its fills', else its
+    /// `open_actions`), once: the position was valued at the point value
+    /// of the book's last step and is valued from now on at this bar's, so
+    /// the difference between the two at the last step's mark moves to cash
+    /// (a `point_value` event) and the change itself moves no NAV. The P&L
+    /// of a bar is then the quantity times the price change times the
+    /// point value in force at the bar, and the bar's fills are booked at
+    /// it. Whether the book changed.
+    pub(super) fn point_value_changes(&mut self, k: &mut Kernel, t: i64, result: &mut RunResult) -> bool {
+        if k.point_values.is_empty() {
+            return false;
+        }
+        let before = match self.repointed {
+            Some(b) if b >= t => return false,
+            b => b,
+        };
+        self.repointed = Some(t);
+        // The last step's bar; for a book restored from a checkpoint that
+        // carries none, the last bar, at the multiplier.
+        let Some(at) = before.or_else(|| self.bars.iter().rev().copied().find(|b| *b < t)) else {
+            return false;
+        };
+        let held: Vec<(Sym, f64)> = self.book.positions.iter().filter(|(s, _)| k.point_values.contains_key(*s)).map(|(s, q)| (*s, *q)).collect();
+        let mut changed = false;
+        for (sym, q) in held {
+            let from = match before {
+                Some(b) => k.multiplier_at(sym, b),
+                None => k.multiplier(sym),
+            };
+            let to = k.multiplier_at(sym, t);
+            if from.to_bits() == to.to_bits() {
+                continue;
+            }
+            let Some(price) = k.price_at(sym, at) else { continue };
+            let reference = self.book.reference.get(&sym).copied().filter(|_| self.settled_daily(k, sym));
+            let value = |m: f64| match reference {
+                Some(r) => q * (price - r) * m,
+                None => q * price * m,
+            };
+            let flow = value(from) - value(to);
+            let e = EventKind::PointValue { quantity: q, price, from, to };
+            self.record(result, RunEvent::new(t, Some(sym), e).cash(flow));
+            changed = true;
+        }
+        self.repoint_changed |= changed;
+        changed
+    }
+
     /// A future margined daily (`settlement daily`), valued against its
     /// reference.
     pub(super) fn settled_daily(&self, k: &Kernel, sym: Sym) -> bool {
@@ -61,8 +116,8 @@ impl SimExecutor {
     /// future margined daily, the variation against `reference` (E-10).
     pub(crate) fn value_at(&self, k: &Kernel, sym: Sym, q: f64, p: f64, reference: Option<f64>) -> f64 {
         match reference {
-            Some(r) if self.settled_daily(k, sym) => q * (p - r) * k.multiplier(sym),
-            _ => q * p * k.multiplier(sym),
+            Some(r) if self.settled_daily(k, sym) => q * (p - r) * self.pv(k, sym),
+            _ => q * p * self.pv(k, sym),
         }
     }
 
@@ -81,7 +136,7 @@ impl SimExecutor {
             .filter(|(s, _)| self.settled_daily(k, **s))
             .filter_map(|(s, q)| self.book.reference.get(s).map(|r| (*s, *q, *r)))
             .collect();
-        held.into_iter().filter_map(|(sym, q, r)| k.price_at(sym, t).map(|p| q * (p - r) * k.multiplier(sym))).sum()
+        held.into_iter().filter_map(|(sym, q, r)| k.price_at(sym, t).map(|p| q * (p - r) * self.pv(k, sym))).sum()
     }
 
     /// The reference a future margined daily is valued against after a
@@ -98,8 +153,8 @@ impl SimExecutor {
     /// against the reference.
     pub(crate) fn traded_cash(&self, k: &Kernel, sym: Sym, qty: f64, price: f64) -> f64 {
         match self.fill_reference(k, sym, price) {
-            Some(r) => qty * (price - r) * k.multiplier(sym),
-            None => qty * price * k.multiplier(sym),
+            Some(r) => qty * (price - r) * self.pv(k, sym),
+            None => qty * price * self.pv(k, sym),
         }
     }
 
@@ -132,7 +187,7 @@ impl SimExecutor {
                 self.settled_at_close += 1;
             }
             let r = self.book.reference.get(&sym).copied().unwrap_or(price);
-            let variation = q * (price - r) * k.multiplier(sym);
+            let variation = q * (price - r) * self.pv(k, sym);
             let e = EventKind::Settlement { price, variation, session, at_close };
             self.record(result, RunEvent::new(t, Some(sym), e).cash(variation));
             changed = true;

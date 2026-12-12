@@ -1,0 +1,16 @@
+# proposition: E-212 (a series held in a far month returns to a nearer contract once that one out-traded it in three sessions)
+# mutation: the way back removed: a series that stays on its contract never returns to an earlier expiry
+# test: cargo test -p abt-data --test databento a_series_in_a_far_month_returns_to_the_near_one_once_it_out_traded_it_in_three_sessions
+# Applied by scripts/mutate.sh; the test must fail under it (the series stays in the far month).
+diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
+--- a/crates/abt-data/src/adapters/databento.rs
++++ b/crates/abt-data/src/adapters/databento.rs
+@@ -1252,7 +1252,7 @@
+                             // that one out-traded it through the sessions
+                             // before.
+                             match pick {
+-                                Some(c) if c == p => challenger(true).or(pick),
++                                Some(c) if c == p => pick,
+                                 pick => pick,
+                             }
+                         }

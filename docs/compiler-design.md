@@ -207,8 +207,12 @@ Analyse runs the transfer functions over the strata in evaluation order. Within 
 | A009 | a parameter's declared range makes a guard infeasible | `guard <lit> is infeasible for every value of <param> in [a, b]` |
 | A010 | widening reached `±∞` on a recursive relation (note) | `no finite bound for <R>.<col>; the CHC tier may refine it` |
 | A011 | a decision quantity or weight has an interval that permits a sign the decision kind forbids | `<decision> may carry a negative <field>` |
+| A012 | a stored relation asked finer than the decision calendar is read only as summaries of that calendar's closed buckets (warning), or has a reader that keeps it on rows (note) | `` `<rel>` is asked <base> and read only on `<cal>`: <levels>. The data layer answers each level … and the stream carries no <base> row of `<rel>` `` ; `` `<rel>` is asked <base> and stays on rows: <reader> <why> `` |
+| A013 | the universe's view on a coarser calendar is read at each bucket's last bar: by its rules the universe, once it holds at a bar of a bucket, holds at every later bar of it (08-levels L-9.3) | `` `universe@<cal>` is read at the last bar of each `<cal>` bucket: … the bucket holds a universe bar exactly when its last bar is one `` |
+| A014 | `lag(S, d, S0)` with `S` a session label (bound by `session_of`, or a time on a sessions calendar) and `d` a duration with a clock part: the lag is the latest label at or before `S − d`, the session before for any clock duration shorter than a session, never a time `d` before the close (E-232) | `` `lag(S, 8h, Start)` steps whole sessions: `S` is a session label (bound by `session_of`) … A time within the session is `T1 in session(T, [a, b))` …; the session of the bar 8h back is `lag(T, 8h, T0), session_of(A, T0, S0)` `` |
+| A015 | a program of the equity class whose universe ranges over the instruments the store holds (no instruments table or ticker in the data block, no ticker in every universe rule, a decision of an instrument no ticker names) and no rule the run derives reads `member`: a store whose population an index chose puts its future members in the universe before they join, a survivorship bias (E-236) | `` the universe ranges over every equity the store holds and no rule reads `member`: … Gate the universe on membership as of the bar, `universe(A, T) :- listed(A, T), traded@base(A, T), member(A, T, "SPX").` with `need lists "SPX"`, or name the instruments the program trades `` |
 
-A001 to A003 and A008 are reported with the rule and literal; they never remove a runtime check. A004 licenses the dead-rule rewrite (section 4.2) under the margin condition of 6.8. A006, A007 and A009 are reported as warnings because the brief forbids refusals outside Check.
+A001 to A003 and A008 are reported with the rule and literal; they never remove a runtime check. A004 licenses the dead-rule rewrite (section 4.2) under the margin condition of 6.8. A006, A007 and A009 are reported as warnings because the brief forbids refusals outside Check. A012 states an optimisation and removes no check either: it is also printed where `abt run` starts, on the error stream after the checker's warnings, unless the run's own options keep the rows (08-levels, section 11). A014 and A015 state that a valid program does not mean what it says; they change no plan and no result, and are printed where `abt run` starts whatever its options.
 
 ### 3.11 What Analyse prints
 
@@ -286,6 +290,19 @@ Each rewrite is a function from `NIR` to `NIR` licensed by a stated law, with a 
 
 *Log entry.* `R6 fold <expr> → <value> in <rule>`.
 
+### 4.6a R7 to R10: levels
+
+`spec/08-levels.md` is the theory; this is how the stage shows it. After the fixpoint of R1 to R6, `rewrite::levels` reads the level facts of the analysis (`Analysis.levels`, the static demand of each stored relation, 08-levels L-2.4) and logs four kinds of entry. They rewrite no rule: the level is bound when the run binds its data, and a level whose guards the data fails is read from rows; R10 changes which bars one generated rule's window ranges over, decided when the kernel is built (08-levels L-9.3). The log is what the program was told would happen, and `analysis::levels` is tested equal to what each corpus run does.
+
+| Rewrite | Before | After | Law |
+| --- | --- | --- | --- |
+| **R7** | a reader of a closed bucket of the decision calendar (a rule's bucket aggregate at its own label, an accessor of the executor) | a read of its level's row: `level.<rel>.<fn>  [level (<rel>, <cal>, <fn>)]` | L-6.1, under the guards G1 to G5 proved at bind |
+| **R8** | an aggregate over `rows[N]` or a bucket of a level's view | the same aggregate over the level's rows: `N` rows, not `N·k` of the base | L-9.1 |
+| **R9** | the stream carries `<rel>` at the base | the stream counts `<rel>` and carries its levels on the decision calendar | L-7.1 |
+| **R10** | the universe's view on a coarser calendar: `count(T1) over (T1 in bucket(<cal>, T), universe(A, T1)) > 0` | `universe(A, T1), T1 the last bar of bucket(<cal>, T)` | L-9.3: a universe that holds on in every bucket holds at a bar of a bucket exactly when it holds at the last (`analysis::levels::universe_holds_on`; guard G6 at the kernel's build) |
+
+R7's measure is the number of readers of base rows, one fewer an entry. The entries do not interact with R1 to R6 and are appended once, so Proposition 4.3 stands.
+
 ### 4.7 Termination of the stage
 
 **[N] Proposition 4.3.** The Rewrite stage terminates. *Proof.* Order the measures lexicographically: unspecialised parametric relations, unflagged original rules, aggregation nodes, aggregation literals, closed expressions, hoisting distance. R5 decreases the first and leaves the rest unchanged or decreases them (specialisation copies rules; the second measure counts original rules, and copies carry their origin). R2 decreases the second. R4 and R3 decrease the third and fourth. R6 decreases the fifth. R1 decreases the sixth and changes none of the others. Each application strictly decreases the tuple; the order is well-founded. ∎
@@ -350,7 +367,7 @@ Every property is labelled in one of three ways: *decidable* with its complexity
 | Tier | Procedure | Label | Obligations |
 | --- | --- | --- | --- |
 | 0 | Check's judgments | decidable, polynomial | the twelve judgments and the six warnings of the existing checker |
-| 1 | abstract interpretation (section 3) | decidable, polynomial; sound, incomplete | A001–A011; dead literals with margin |
+| 1 | abstract interpretation (section 3) | decidable, polynomial; sound, incomplete | A001–A015; dead literals with margin |
 | 2 | linear feasibility | decidable; polynomial by interior point, exponential worst case by simplex with fast practice | infeasible linear guards; dead rules; parameter-range infeasibility |
 | 3 | SMT: QF_LRA, QF_NRA | QF_LRA decidable, polynomial for conjunctions, NP-complete with Boolean structure; QF_NRA decidable, doubly exponential (Tarski), practical via nlsat | guard implication; guard disjointness for keyedness and conflict freedom; rewrite equivalence in LRA; bounded nonlinear guards |
 | 4 | CHC solving (Spacer) | semi-decidable; budgeted | invariants over temporal recursion; refined bounds for A010 |

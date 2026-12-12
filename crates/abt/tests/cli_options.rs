@@ -231,6 +231,48 @@ fn a_query_outside_the_time_domain_says_so() {
     assert!(abt_tests::repo_root().join(CATALOG).is_dir());
 }
 
+/// A run of a program that asks minute bars and decides on days says, where
+/// it starts, which levels it reads in place of the minutes (A012;
+/// 08-levels, section 11), and prints what the run that reads the minutes
+/// prints, which says nothing of levels, but for the coverage line of the
+/// relation it read through levels: the stream carried none of its tuples,
+/// which is not an empty relation. A program deciding on its base has no
+/// level to name.
+#[test]
+fn a_run_names_the_levels_it_reads_in_place_of_the_base_rows() {
+    const RESAMPLED: &str = "corpus-v2/strategies/resampled_momentum.dsl";
+    let run = |more: &[&str]| {
+        let mut args = vec!["run", "--strategy", "resampled_momentum", "--synthetic", "--days", "40", "--all"];
+        args.extend_from_slice(more);
+        args.extend_from_slice(&[CATALOG, LIB, RESAMPLED]);
+        abt(&args)
+    };
+    let (code, stdout, stderr) = run(&[]);
+    assert_eq!(code, 0, "{}\n{}", stdout, stderr);
+    let said: Vec<&str> = stderr.lines().filter(|l| l.starts_with("warning [A012]")).collect();
+    assert_eq!(said.len(), 2, "{}", stderr);
+    assert!(said[0].contains("`close` is asked @1m and read only on `daily`") && said[0].contains("last on `daily`"), "{}", said[0]);
+    assert!(said[1].contains("`volume` is asked @1m and read only on `daily`: sum on `daily` (execution)"), "{}", said[1]);
+    assert!(said.iter().all(|l| l.contains("the stream carries no @1m row")), "{}", stderr);
+    let (code, rows, stderr) = run(&["--no-pushdown"]);
+    assert_eq!(code, 0, "{}\n{}", rows, stderr);
+    assert!(!stderr.contains("A012"), "a run that reads the minutes names no level:\n{}", stderr);
+    assert!(stdout.lines().any(|l| l.starts_with("decisions: ") && !l.starts_with("decisions: 0 ")), "the run decides:\n{}", stdout);
+    let differing: Vec<(&str, &str)> = stdout.lines().zip(rows.lines()).filter(|(a, b)| a != b).collect();
+    assert_eq!(stdout.lines().count(), rows.lines().count());
+    assert_eq!(differing.len(), 1, "{:?}", differing);
+    let (levels, minutes) = differing[0];
+    assert!(
+        levels.trim_start().starts_with("close ") && levels.contains("read through its levels") && !levels.contains("EMPTY"),
+        "{}",
+        levels
+    );
+    assert!(minutes.trim_start().starts_with("close ") && minutes.contains("12000 tuples in the data"), "{}", minutes);
+    let (code, stdout, stderr) = abt(&["run", "--strategy", "sma_crossover", "--synthetic", "--days", "60", "--quiet", CATALOG, LIB, SMA]);
+    assert_eq!(code, 0, "{}\n{}", stdout, stderr);
+    assert!(!stderr.contains("A012"), "{}", stderr);
+}
+
 #[test]
 fn timing_prints_one_stderr_line_with_every_field() {
     let (code, stdout, stderr) = abt(&["run", "--strategy", "sma_crossover", "--synthetic", "--days", "60", "--timing", "--quiet", CATALOG, LIB, SMA]);

@@ -11,6 +11,17 @@
 //! E-177: a session aggregate of the minutes is its instrument's own
 //! session beside an instrument whose session closes earlier, on either
 //! clock a futures program has, with the data layer's pass or without.
+//!
+//! 08-levels (E-220 to E-224): a program that decides on the session and
+//! asks its bars at the minute reads their session levels and no minute:
+//! the rules' views and the executor's price, volume, open, high and low
+//! come as one row a session, the minutes are counted in the stream and
+//! not carried, and the run decides, fills and holds what the run on the
+//! minutes does, to the bit; so it does beside an instrument whose session
+//! closes earlier, each instrument's buckets its own, and under a
+//! horizon's cut.
+
+#![allow(clippy::result_large_err)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -20,6 +31,7 @@ use abt_data::adapters::dbn::{self, rtype, Decoded, Header, InstrumentDef, Metad
 use abt_data::service::{inproc, DataService};
 use abt_data::Store;
 use abt_kernel::kernel::{DataClient, ExecConfig, Replay, RunResult};
+use abt_kernel::verify::tv;
 use abt_tests as common;
 
 const MIN: i64 = 60_000_000_000;
@@ -433,10 +445,147 @@ fn a_daily_program_decides_the_same_on_session_bars_as_on_their_minutes() {
     // run over adapter-ingested contracts does (the finding of E-105).
     assert_eq!(fm, fs, "fills and rolls");
     assert_eq!(minutes.final_cash.to_bits(), sessions.final_cash.to_bits());
-    // The session run bound and read one close a session: far fewer tuples
-    // than the minutes' eight a session.
+    // The session run bound one close a session where the minutes hold
+    // eight. Before 08-levels the run on the minutes read every one of
+    // them; it now reads their session levels (E-222), so neither run
+    // receives a close at its base, and the run on the minutes receives no
+    // more tuples than the run on the session bars does.
     let closes = |r: &RunResult| r.coverage.iter().find(|c| c.name == "close").map(|c| c.tuples).unwrap_or(0);
-    assert!(closes(&sessions) > 0 && closes(&sessions) * 4 < closes(&minutes), "{} against {}", closes(&sessions), closes(&minutes));
+    assert_eq!((closes(&sessions), closes(&minutes)), (0, 0));
+    assert!(
+        minutes.stats.received_rows > 0 && minutes.stats.received_rows <= sessions.stats.received_rows,
+        "{} tuples on the minutes against {} on the session bars",
+        minutes.stats.received_rows,
+        sessions.stats.received_rows
+    );
+}
+
+/// The minute relations of a futures program's bars.
+const MINUTES: [&str; 5] = ["open", "high", "low", "close", "volume"];
+
+/// A run on a service of its own, with the tuples the stream delivered per
+/// relation of the kernel (a relation the stream does not carry has none).
+fn counting(prog: &abt_kernel::check::Program, svc: &Arc<DataService>, cfg: ExecConfig, opts: Replay) -> (RunResult, Vec<(String, u64)>) {
+    let client = DataClient::connect(inproc(svc)).unwrap();
+    abt_kernel::kernel::run_keeping(prog, None, &client, cfg, &opts, |_, k| {
+        Ok(k.store_counts().into_iter().map(|(n, rows, _)| (n, rows)).collect::<Vec<_>>())
+    })
+    .unwrap_or_else(|e| panic!("{}", e))
+}
+
+/// The three runs of 08-levels' translation validation (L-8.1): the run
+/// that reads levels, the run that keeps every relation's rows (the
+/// answers delivered beside them), and the run with no pushdown.
+fn three_runs(prog: &abt_kernel::check::Program, serve: &dyn Fn() -> Arc<DataService>, opts: &Replay) -> [(RunResult, Vec<(String, u64)>); 3] {
+    let cfg = || ExecConfig::from_program(prog);
+    let levels = counting(prog, &serve(), cfg(), opts.clone());
+    let rows = counting(prog, &serve(), cfg(), Replay { keep_unread: true, ..opts.clone() });
+    let local = counting(prog, &serve(), ExecConfig { pushdown: false, ..cfg() }, opts.clone());
+    [levels, rows, local]
+}
+
+/// The runs are one run: every line of the digest (decisions, orders,
+/// fills, marks, the book, the curve), bit for bit.
+fn same_runs(what: &str, runs: &[(RunResult, Vec<(String, u64)>); 3]) {
+    let reference = tv::digest(&runs[2].0);
+    assert!(reference.len() > 10, "{}: the run has a digest", what);
+    for (arm, (r, _)) in ["levels", "rows"].iter().zip(runs) {
+        if let Some((line, x, y)) = tv::first_difference(&reference, &tv::digest(r)) {
+            panic!("{}: {} changes line {}:\n  local: {}\n  {}: {}", what, arm, line, x, arm, y);
+        }
+        assert_eq!(r.final_cash.to_bits(), runs[2].0.final_cash.to_bits(), "{}: {}", what, arm);
+    }
+}
+
+fn received(counts: &[(String, u64)], name: &str) -> u64 {
+    counts.iter().filter(|(n, _)| n == name).map(|(_, r)| *r).sum()
+}
+
+#[test]
+fn a_session_program_reads_its_bars_levels_and_no_minute_and_decides_the_same() {
+    let prog = program("@1m");
+    let runs = three_runs(&prog, &serve, &Replay::default());
+    same_runs("double seven", &runs);
+    assert!(runs[0].0.decisions.len() >= 4, "the fixture decides");
+    let [(_, levels), (_, rows), (_, local)] = &runs;
+    // The run on rows and the local run receive every minute of every bar
+    // relation they read; the run on levels none of any.
+    for name in MINUTES {
+        assert_eq!(received(levels, name), 0, "`{}` came at the minute: {:?}", name, levels);
+    }
+    for name in ["open", "close", "volume"] {
+        assert!(received(rows, name) >= 40 * 8 && received(local, name) >= 40 * 8, "`{}`: {:?} / {:?}", name, rows, local);
+    }
+    // What it reads instead: one row an instrument and session of each
+    // level, the rules' views and the executor's roles (the fill at the
+    // open, the mark at the close, the participation of the volume).
+    let of = |prefix: &str| levels.iter().filter(|(n, _)| n.starts_with(prefix)).map(|(_, r)| *r).sum::<u64>();
+    assert!(of("pushed.") > 0 && of("level.") > 0, "{:?}", levels);
+    for (name, n) in levels.iter().filter(|(n, _)| n.starts_with("pushed.") || n.starts_with("level.")) {
+        assert!(*n <= 3 * 40, "`{}` holds a row a contract and session at most: {}", name, n);
+    }
+    let total = |c: &[(String, u64)]| c.iter().map(|(_, r)| *r).sum::<u64>();
+    assert!(total(levels) * 2 < total(rows), "{} tuples on levels against {} on rows", total(levels), total(rows));
+}
+
+#[test]
+fn a_session_level_is_each_instruments_own_beside_one_that_closes_earlier() {
+    let serve_two = || two_closes().0;
+    for name in ["wide_today", "wide_unanchored"] {
+        let prog = range_program(name);
+        let runs = three_runs(&prog, &serve_two, &Replay::default());
+        same_runs(name, &runs);
+        assert_eq!(runs[0].0.decisions.len(), 12, "{}: ES decides on every date", name);
+        let [(_, levels), (_, rows), _] = &runs;
+        // ES's session holds ZN's close: the pass over the calendar's
+        // labels together would cut it there (E-177). Asked each
+        // instrument's own buckets, it answers both roots' sessions, and
+        // the high and the low of every session come delivered: twelve
+        // sessions of two roots each.
+        for view in ["high@session", "low@session"] {
+            let n: u64 = levels.iter().filter(|(n, _)| n.starts_with("pushed.") && n.contains(view)).map(|(_, r)| *r).sum();
+            assert_eq!(n, 24, "{}: `{}` delivered: {:?}", name, view, levels);
+        }
+        for minute in ["high", "low"] {
+            assert_eq!(received(levels, minute), 0, "{}: `{}` came at the minute: {:?}", name, minute, levels);
+            assert!(received(rows, minute) > 24, "{}: {:?}", name, rows);
+        }
+    }
+}
+
+#[test]
+fn a_run_cut_at_a_horizon_reads_levels_and_decides_what_the_run_on_rows_decides() {
+    let prog = program("@1m");
+    // The twentieth session's label: its close, 21:30 UTC (the last bar's
+    // start at 21:30 is the session's last minute).
+    let whole = run(&prog, &serve());
+    let labels: Vec<i64> = whole.bars.clone();
+    assert!(labels.len() >= 40, "{} decision bars", labels.len());
+    let horizon = labels[19];
+    let opts = Replay {
+        horizon: Some(horizon),
+        ..Default::default()
+    };
+    let runs = three_runs(&prog, &serve, &opts);
+    same_runs("double seven to a horizon", &runs);
+    let [(cut, levels), (_, rows), _] = &runs;
+    assert_eq!(cut.bars.last().copied(), Some(horizon), "the run ends at its horizon");
+    assert!(cut.bars.len() < whole.bars.len());
+    // The cut is the barrier's seq in the stream that carries the answers
+    // (E-224): the run reads levels under it, and no minute.
+    for name in MINUTES {
+        assert_eq!(received(levels, name), 0, "`{}` came at the minute: {:?}", name, levels);
+    }
+    assert!(received(rows, "close") > 0, "{:?}", rows);
+    // And it is the whole run's prefix.
+    let prefix: Vec<String> = whole
+        .decisions
+        .iter()
+        .filter(|d| d.t <= horizon)
+        .map(|d| format!("{} {}", d.t, whole.describe_decision(&d.decision)))
+        .collect();
+    let got: Vec<String> = cut.decisions.iter().map(|d| format!("{} {}", d.t, cut.describe_decision(&d.decision))).collect();
+    assert_eq!(got, prefix);
 }
 
 /// Six winter trade dates of NQ, each a session from 23:00 UTC the evening

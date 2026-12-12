@@ -11,7 +11,7 @@ use abt_wire::generated::abt::wire::ColumnType;
 use arrow::array::{Array, ArrayRef, AsArray, RecordBatch, UInt64Array};
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 
-use crate::adapter::{ingest_keyed_with, ticker_spans, Ingested, Security, Terms};
+use crate::adapter::{ingest_keyed_spans, ingest_keyed_with, ticker_spans, Ingested, Security, Terms};
 use crate::error::DataError;
 use crate::resolver::catalog::Offer;
 use crate::store::Store;
@@ -51,6 +51,13 @@ pub enum Keys {
     /// `instrument_id`).
     #[default]
     Vendor,
+    /// The vendor's own keys, each an instrument over the span its
+    /// security row states, since the vendor gives a key to one instrument
+    /// and later to another (a Databento future's `instrument_id`, an
+    /// expired contract's given to a new one): a row is the instrument
+    /// whose span holds its time (`adapter::ingest_keyed_spans`, ERRATA
+    /// E-211).
+    Listed,
     /// Symbols, each the instrument whose ticker span carries it at the
     /// row's `t`, the whole of the span's last day included (a Databento
     /// equity's `raw_symbol` joined to a Norgate asset by symbol at date);
@@ -97,7 +104,7 @@ impl Fetched {
         let mut attributes = extra.clone();
         attributes.extend(self.attributes.clone());
         let relations = match self.keys {
-            Keys::Vendor if self.ticker_columns.is_empty() => Cow::Borrowed(&self.relations),
+            Keys::Vendor | Keys::Listed if self.ticker_columns.is_empty() => Cow::Borrowed(&self.relations),
             _ => Cow::Owned(self.by_ticker(store)?),
         };
         // The bar relations of a market are held hot (A-D49), whichever
@@ -106,7 +113,10 @@ impl Fetched {
         for (relation, own) in &self.relation_attributes {
             per.entry(relation.clone()).or_default().extend(own.clone());
         }
-        ingest_keyed_with(store, vendor, &self.securities, &self.terms, &relations, source, &attributes, &per)
+        match self.keys {
+            Keys::Listed => ingest_keyed_spans(store, vendor, &self.securities, &self.terms, &relations, source, &attributes, &per),
+            _ => ingest_keyed_with(store, vendor, &self.securities, &self.terms, &relations, source, &attributes, &per),
+        }
     }
 
     /// The relations with their symbols replaced by the ids whose ticker

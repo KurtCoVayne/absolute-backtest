@@ -165,6 +165,8 @@ fn the_aggregate_pass_on_one_thread_and_on_eight_gives_the_same_bits() {
             output: Some(format!("std_{}", threads)),
             factor: None,
             entities: None,
+            ordered: None,
+            own_buckets: None,
         };
         let version = aggregate(&mut store, &ResolvedView::default(), &request).unwrap().version;
         let b = answer(&store, &version).unwrap();

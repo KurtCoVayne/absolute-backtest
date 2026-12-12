@@ -1,8 +1,10 @@
 # The catalog module for the equity class: what the catalog stores as traded,
 # derived causally (B-3): the split factor and its cumulative product, the
-# point-in-time adjusted close, the dividend going ex at a bar, total return,
-# and the total-return index the executor can fill and mark at. Every
-# recursion steps through the entity's own previous row.
+# point-in-time adjusted close, open, high and low, the bars library's
+# relations across a split (the previous close in the bar's shares) and the
+# average true range to size on, the dividend going ex at a bar, total
+# return, and the total-return index the executor can fill and mark at.
+# Every recursion steps through the entity's own previous row.
 library catalog {
   data { class equity   need bars   need actions   need listing }
   uses calendar
@@ -17,6 +19,41 @@ library catalog {
     # The as-traded close scaled by the splits at or before T: comparable across time.
     rel adj_close(A: Equity, @T, P: Price<USD>)
     adj_close(A, T, P) :- close(A, T, P0), cum_split(A, T, C), P = P0 * C.
+    # The open, high and low in the same basis (E-218).
+    rel adj_open(A: Equity, @T, P: Price<USD>)
+    adj_open(A, T, P) :- open(A, T, P0), cum_split(A, T, C), P = P0 * C.
+    rel adj_high(A: Equity, @T, P: Price<USD>)
+    adj_high(A, T, P) :- high(A, T, P0), cum_split(A, T, C), P = P0 * C.
+    rel adj_low(A: Equity, @T, P: Price<USD>)
+    adj_low(A, T, P) :- low(A, T, P0), cum_split(A, T, C), P = P0 * C.
+
+    # The bars library's relations with the entity's previous close in T's
+    # shares, the close divided by the split that takes effect at T (E-218):
+    # the bars library reads the previous close as traded, so across a 10:1
+    # split its true range is the price's fall. Where no split takes effect
+    # they are the bars library's, to the bit.
+    rel split_prev_close(A: Equity, @T, C: Price<USD>)
+    split_prev_close(A, T, C) :- prev_row(A, T, T0), close(A, T0, C0), split_factor(A, T, F), C = C0 / F.
+    rel split_true_range(A: Equity, @T, V: Price<USD>)
+    split_true_range(A, T, V) :- high(A, T, H), low(A, T, L), split_prev_close(A, T, C),
+        V = greatest(H - L, abs(H - C), abs(L - C)).
+    rel split_gap_points(A: Equity, @T, G: Price<USD>)
+    split_gap_points(A, T, G) :- open(A, T, O), split_prev_close(A, T, C), G = O - C.
+    rel split_gap(A: Equity, @T, G: Scalar)
+    split_gap(A, T, G) :- open(A, T, O), split_prev_close(A, T, C), G = O / C - 1.
+    rel split_price_return(A: Equity, @T, R: Scalar)
+    split_price_return(A, T, R) :- close(A, T, P), split_prev_close(A, T, P0), R = P / P0 - 1.
+    rel split_log_price_return(A: Equity, @T, R: Scalar)
+    split_log_price_return(A, T, R) :- split_price_return(A, T, R0), R = log(1 + R0).
+
+    # The average true range over the entity's last N rows in T's shares, the
+    # range to size and stop an equity on (E-218): each row's
+    # split_true_range times the splits that took effect after it, its row's
+    # cum_split over T's. `mean_rows[N, true_range]` averages ranges in the
+    # shares of their own rows and reads the price's fall at a split: for N
+    # rows after one it is off by up to the split's factor.
+    rel split_atr[N: Count](A: Equity, @T, V: Price<USD>)
+    split_atr[N](A, T, V) :- cum_split(A, T, C), V = mean(R * (C1 / C)) over (T1 in rows[N], split_true_range(A, T1, R), cum_split(A, T1, C1)).
 
     # The dividends going ex in T's bucket, announced at or before T: after the
     # calendar's previous bar and at or before T (3.3), so on a weekly calendar

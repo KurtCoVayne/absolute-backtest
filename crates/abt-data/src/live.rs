@@ -17,15 +17,22 @@
 //! (Proposition D-5.4), at full speed or, `paced`, at the clock's pace
 //! (D-5.5).
 //!
+//! A live subscription goes by cycles: every barrier due at a wake is
+//! emitted at one instant, and the events of a cycle are those after the
+//! cycle before. A session tells the streams that follow it what each batch
+//! it accepts holds (`Session::follow`), so a cycle reads the rows received
+//! since the one before and not the session again (08-levels, L-10; ERRATA
+//! E-226).
+//!
 //! The clock is the wall clock, or one a test or a rehearsal runs faster
 //! (`ScaledClock`).
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use abt_wire::generated::abt::wire::{ColumnSpec, ColumnType, RelationSchema, Role};
-use arrow::array::{ArrayRef, Float64Array, RecordBatch, StringArray, TimestampNanosecondArray};
+use arrow::array::{Array, ArrayRef, AsArray, Float64Array, RecordBatch, StringArray, TimestampNanosecondArray};
 use arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 
 use crate::adapter::Security;
@@ -121,14 +128,51 @@ pub struct SessionState {
     pub relations: Vec<String>,
 }
 
-/// A session: its state under a lock, and the signal of its changes.
+/// What a session accepted of one relation in one batch (08-levels, L-10;
+/// ERRATA E-226): the span of the rows' event times, the whole of time
+/// where the batch does not tell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Accepted {
+    pub relation: String,
+    pub t_min: i64,
+    pub t_max: i64,
+}
+
+/// What a session accepted since its follower last read it, in order.
+pub type Followed = Arc<Mutex<Vec<Accepted>>>;
+
+/// A session: its state under a lock, the signal of its changes, and the
+/// live streams that follow what it accepts.
 #[derive(Debug, Default)]
 pub struct Session {
     pub state: Mutex<SessionState>,
     pub changed: Condvar,
+    followers: Mutex<Vec<Weak<Mutex<Vec<Accepted>>>>>,
 }
 
 impl Session {
+    /// What the session accepts from now on, for a live stream to read at
+    /// each of its cycles under the state's lock: a cycle then knows the
+    /// rows received since the one before without reading the session
+    /// again (ERRATA E-226). Nothing is kept for a stream that has ended.
+    pub fn follow(&self) -> Followed {
+        let q = Followed::default();
+        self.followers.lock().unwrap_or_else(|p| p.into_inner()).push(Arc::downgrade(&q));
+        q
+    }
+
+    /// Tells the followers what a batch held, under the state's lock.
+    pub fn accept(&self, batch: &[Accepted]) {
+        let mut followers = self.followers.lock().unwrap_or_else(|p| p.into_inner());
+        followers.retain(|f| match f.upgrade() {
+            Some(q) => {
+                q.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(batch);
+                true
+            }
+            None => false,
+        });
+    }
+
     /// The state, waiting while `wait` holds and the session has not ended,
     /// at most `timeout`.
     pub fn wait_while(&self, timeout: Duration, wait: impl Fn(&SessionState) -> bool) -> SessionState {
@@ -216,6 +260,30 @@ pub fn recorded_clock(planned: &str) -> String {
 /// The relation a session's planned bars are in (`live.<session>.plan`).
 pub fn plan_relation(session: &str) -> String {
     format!("live.{}.plan", session)
+}
+
+/// What a fetch holds of each relation, as `event_time` names the
+/// relation's event-time column (none where it is unknown).
+pub fn accepted(f: &Fetched, event_time: impl Fn(&str) -> Option<String>) -> Vec<Accepted> {
+    let ns = DataType::Timestamp(TimeUnit::Nanosecond, None);
+    let mut out = Vec::new();
+    for (relation, b) in f.relations.iter().filter(|(_, b)| b.num_rows() > 0) {
+        let span = event_time(relation)
+            .and_then(|name| b.column_by_name(&name).cloned())
+            .and_then(|c| arrow::compute::cast(&c, &ns).ok())
+            .filter(|c| c.null_count() == 0)
+            .and_then(|c| {
+                let ts = c.as_primitive::<arrow::datatypes::TimestampNanosecondType>();
+                Some((arrow::compute::min(ts)?, arrow::compute::max(ts)?))
+            });
+        let (t_min, t_max) = span.unwrap_or((i64::MIN, i64::MAX));
+        out.push(Accepted {
+            relation: relation.clone(),
+            t_min,
+            t_max,
+        });
+    }
+    out
 }
 
 /// A fetch's rows all received at `r`: every relation's `r` column set (or

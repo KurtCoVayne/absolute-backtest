@@ -63,66 +63,66 @@
     }
   },
   "cash_buffer": {
-    "capacity": 50148911724.231285,
+    "capacity": 46418741932.01815,
     "convention": {
-      "annual_return": 0.00030924396109642327,
-      "cagr": 0.00030405556549051305,
-      "max_drawdown": 0.0039421736834892585,
-      "max_drawdown_additive": 0.003947324939214507,
+      "annual_return": 0.00004733872238897029,
+      "cagr": 0.000042061414234684236,
+      "max_drawdown": 0.003942173683489036,
+      "max_drawdown_additive": 0.003947324939214509,
       "periods": 399,
       "periods_per_year": 252.0,
-      "profit_factor": 1.017122280782672,
-      "profit_factor_trades": 1.1643854419443913,
-      "sharpe": 0.09545698739578432,
-      "sharpe_population": 0.09557683300154517,
-      "total_pnl": 489.6362717360025,
+      "profit_factor": 1.0025900224017272,
+      "profit_factor_trades": 1.0784588636212364,
+      "sharpe": 0.014551753385422228,
+      "sharpe_population": 0.014570023013942219,
+      "total_pnl": 74.95297711587045,
       "trades": 25,
-      "volatility_population": 0.0032355535477035925,
+      "volatility_population": 0.0032490492529539134,
       "win_rate": 0.48
     },
     "periods_per_year": 252.0,
     "returns": {
-      "autocorrelation_1": 0.01320713660184726,
-      "cagr": 0.0003040555654914012,
-      "cvar_5": 0.0004512246874348702,
-      "kurtosis": 1.1434166398867465,
-      "max_drawdown": 0.003942173683488259,
+      "autocorrelation_1": 0.018376933992163808,
+      "cagr": 0.000042061414234684236,
+      "cvar_5": 0.0004553246874348771,
+      "kurtosis": 1.1133050097852557,
+      "max_drawdown": 0.003942173683488925,
       "max_drawdown_duration": 158,
       "n": 399,
-      "sharpe": 0.09545698739581208,
-      "sharpe_lo": 0.10127653963023046,
-      "sharpe_period": 0.006013224989351093,
-      "sharpe_se": 0.8431772468239564,
-      "skew": -0.042743797384084084,
-      "sortino": 0.1354311800871874,
-      "t_stat": 0.11266884504445135,
-      "total_return": 0.0004814640040504692,
-      "volatility": 0.0032396157634247994,
-      "worst_month": -0.0017826293980331975
+      "sharpe": 0.014551753385342868,
+      "sharpe_lo": 0.01512834391087453,
+      "sharpe_period": 0.0009166742999418925,
+      "sharpe_se": 0.8262091047412146,
+      "skew": -0.04064008645214433,
+      "sortino": 0.020577077985755234,
+      "t_stat": 0.017110559461213645,
+      "total_return": 0.00006659805620934378,
+      "volatility": 0.0032531284124422987,
+      "worst_month": -0.0017826293980330865
     },
     "subperiods": [
       [
         2022,
-        0.43329211480546087
+        0.292098404854863
       ],
       [
         2023,
-        -0.38237528191612036
+        -0.3823752819163279
       ]
     ],
     "trading": {
-      "avg_gross": 0.010683910742684688,
-      "avg_net": 0.010683910742684688,
-      "avg_participation": 0.00010466588744423386,
-      "cost_drag": 0.0008155742644360862,
+      "avg_gross": 0.01089577883170155,
+      "avg_net": 0.01089577883170155,
+      "avg_participation": 0.00010826686438104081,
+      "cost_drag": 0.0008680000309480822,
       "decisions": 51,
       "dropped": 0,
       "fill_ratio": 1.0,
       "fills": 51,
-      "impact_drag": 0.00022327456293293652,
+      "impact_drag": 0.00023207230801983836,
       "max_leverage": 0.022385342141194843,
-      "max_participation": 0.00016494001956188632,
-      "turnover": 0.23583635937750178
+      "max_participation": 0.00021042398328391878,
+      "turnover": 0.24090904105432956
     }
   },
   "dividend_capture": {
@@ -198,13 +198,13 @@
       "periods": 399,
       "periods_per_year": 252.0,
       "profit_factor": 1.1120473780620173,
-      "profit_factor_trades": 2.1657101028393417,
+      "profit_factor_trades": 1.508109994296035,
       "sharpe": 0.5392135704546513,
       "sharpe_population": 0.5398905494663362,
       "total_pnl": 167555.2662420862,
-      "trades": 20,
+      "trades": 25,
       "volatility_population": 0.1960108003072405,
-      "win_rate": 0.5
+      "win_rate": 0.44
     },
     "periods_per_year": 252.0,
     "returns": {
@@ -261,13 +261,13 @@
       "periods": 399,
       "periods_per_year": 252.0,
       "profit_factor": 0.8191578649507758,
-      "profit_factor_trades": 0.4865950228003437,
+      "profit_factor_trades": 0.7477855400006791,
       "sharpe": -1.2228292710993214,
       "sharpe_population": -1.2243645250260913,
       "total_pnl": -227682.63685573917,
-      "trades": 3,
+      "trades": 4,
       "volatility_population": 0.11744832293009295,
-      "win_rate": 0.3333333333333333
+      "win_rate": 0.5
     },
     "periods_per_year": 252.0,
     "returns": {
@@ -454,7 +454,7 @@
       "sharpe": -1.0459594379441937,
       "sharpe_population": -1.0472726329848245,
       "total_pnl": -569088.7169482382,
-      "trades": 4,
+      "trades": 5,
       "volatility_population": 0.34320046326907266,
       "win_rate": 0.0
     },
@@ -580,7 +580,7 @@
       "sharpe": -0.5632463761382819,
       "sharpe_population": -0.5639535281758904,
       "total_pnl": -272644.9027384233,
-      "trades": 4,
+      "trades": 6,
       "volatility_population": 0.30533859985568307,
       "win_rate": 0.0
     },
@@ -824,13 +824,13 @@
       "periods": 399,
       "periods_per_year": 252.0,
       "profit_factor": 0.8735563095928356,
-      "profit_factor_trades": 0.0,
+      "profit_factor_trades": 0.17151735251064842,
       "sharpe": -0.4875685160384544,
       "sharpe_population": -0.48818065503161456,
       "total_pnl": -5829.847472994588,
-      "trades": 4,
+      "trades": 5,
       "volatility_population": 0.007542308144254359,
-      "win_rate": 0.0
+      "win_rate": 0.2
     },
     "periods_per_year": 252.0,
     "returns": {
@@ -1009,13 +1009,13 @@
       "periods": 399,
       "periods_per_year": 252.0,
       "profit_factor": 0.7464651657377471,
-      "profit_factor_trades": 0.24992629361356714,
+      "profit_factor_trades": 0.25632495839028374,
       "sharpe": -0.632619321360275,
       "sharpe_population": -0.6334135706641012,
       "total_pnl": -6701.970127224224,
-      "trades": 18,
+      "trades": 19,
       "volatility_population": 0.006682558496195439,
-      "win_rate": 0.2777777777777778
+      "win_rate": 0.3157894736842105
     },
     "periods_per_year": 252.0,
     "returns": {
@@ -1131,13 +1131,13 @@
       "periods": 399,
       "periods_per_year": 252.0,
       "profit_factor": 1.0399855013081927,
-      "profit_factor_trades": 0.2898266738897886,
+      "profit_factor_trades": 0.4026086325010132,
       "sharpe": 0.17900701388189863,
       "sharpe_population": 0.17923175598406837,
       "total_pnl": 3571.845303359558,
-      "trades": 10,
+      "trades": 12,
       "volatility_population": 0.012586510043784836,
-      "win_rate": 0.3
+      "win_rate": 0.3333333333333333
     },
     "periods_per_year": 252.0,
     "returns": {
@@ -1194,13 +1194,13 @@
       "periods": 399,
       "periods_per_year": 252.0,
       "profit_factor": 1.1024983606603138,
-      "profit_factor_trades": 1.65731395652092,
+      "profit_factor_trades": 1.618707678968987,
       "sharpe": 0.5891670047595663,
       "sharpe_population": 0.5899066999721018,
       "total_pnl": 171460.02042548778,
-      "trades": 17,
+      "trades": 27,
       "volatility_population": 0.18357231613273578,
-      "win_rate": 0.4117647058823529
+      "win_rate": 0.5555555555555556
     },
     "periods_per_year": 252.0,
     "returns": {
@@ -1257,13 +1257,13 @@
       "periods": 399,
       "periods_per_year": 252.0,
       "profit_factor": 0.8286502718691554,
-      "profit_factor_trades": 0.44377222740641453,
+      "profit_factor_trades": 0.6127576036369099,
       "sharpe": -1.1131836342312404,
       "sharpe_population": -1.1145812287982508,
       "total_pnl": -270835.45032343664,
-      "trades": 3,
+      "trades": 6,
       "volatility_population": 0.15346927097431923,
-      "win_rate": 0.3333333333333333
+      "win_rate": 0.5
     },
     "periods_per_year": 252.0,
     "returns": {
@@ -1383,13 +1383,13 @@
       "periods": 399,
       "periods_per_year": 252.0,
       "profit_factor": 0.6563784894592419,
-      "profit_factor_trades": 0.016904505473655435,
+      "profit_factor_trades": 0.029164063198858066,
       "sharpe": -1.0417811225734326,
       "sharpe_population": -1.0430890717672132,
       "total_pnl": -627719.7989301173,
-      "trades": 22,
+      "trades": 25,
       "volatility_population": 0.4547070268382254,
-      "win_rate": 0.13636363636363635
+      "win_rate": 0.16
     },
     "periods_per_year": 252.0,
     "returns": {
@@ -1437,66 +1437,66 @@
     }
   },
   "trailing_stop": {
-    "capacity": 70383705884.21498,
+    "capacity": 70873893064.4904,
     "convention": {
-      "annual_return": -0.0008721555388050747,
-      "cagr": -0.0008755669525962739,
-      "max_drawdown": 0.0031829433113060857,
-      "max_drawdown_additive": 0.003185023093877594,
+      "annual_return": -0.0013485252549964458,
+      "cagr": -0.001351477110689281,
+      "max_drawdown": 0.003934623088840183,
+      "max_drawdown_additive": 0.003939275144513931,
       "periods": 399,
       "periods_per_year": 252.0,
-      "profit_factor": 0.9392484864754252,
-      "profit_factor_trades": 0.7647044802599807,
-      "sharpe": -0.3162451964018297,
-      "sharpe_population": -0.3166422401192748,
-      "total_pnl": -1380.9129364413675,
-      "trades": 18,
-      "volatility_population": 0.002754387849443415,
-      "win_rate": 0.3333333333333333
+      "profit_factor": 0.9106055606555765,
+      "profit_factor_trades": 0.7087811613180595,
+      "sharpe": -0.484598255652339,
+      "sharpe_population": -0.48520666550355823,
+      "total_pnl": -2135.1649870777037,
+      "trades": 19,
+      "volatility_population": 0.0027792801518852104,
+      "win_rate": 0.3157894736842105
     },
     "periods_per_year": 252.0,
     "returns": {
-      "autocorrelation_1": -0.0013797453319060085,
-      "cagr": -0.0008755669525959409,
-      "cvar_5": 0.00041760733647116524,
-      "kurtosis": 2.638629110929326,
-      "max_drawdown": 0.0031829433113056416,
+      "autocorrelation_1": 0.0036716653450562676,
+      "cagr": -0.0013514771106886148,
+      "cvar_5": 0.00041760733647114854,
+      "kurtosis": 2.450923492876875,
+      "max_drawdown": 0.003934623088839517,
       "max_drawdown_duration": 334,
       "n": 399,
-      "sharpe": -0.31624519640192844,
-      "sharpe_lo": -0.3389971412510459,
-      "sharpe_period": -0.019921574833292408,
-      "sharpe_se": 0.8519792273689833,
-      "skew": -0.19232817210306533,
-      "sortino": -0.43292678366864273,
-      "t_stat": -0.3740836125155032,
-      "total_return": -0.001385960270329556,
-      "volatility": 0.002757845964866155,
-      "worst_month": -0.0016659901095342766
+      "sharpe": -0.48459825565218134,
+      "sharpe_lo": -0.5129665151524814,
+      "sharpe_period": -0.03052682071979458,
+      "sharpe_se": 0.841438050813327,
+      "skew": -0.1677244759814131,
+      "sortino": -0.6600817427261304,
+      "t_stat": -0.5705704637114631,
+      "total_return": -0.002138995116783282,
+      "volatility": 0.0027827695194262074,
+      "worst_month": -0.0016659901095341656
     },
     "subperiods": [
       [
         2022,
-        -0.9051920681238058
+        -1.2245873408260042
       ],
       [
         2023,
-        0.28671399669690406
+        0.2867139966972945
       ]
     ],
     "trading": {
-      "avg_gross": 0.007711653250020414,
-      "avg_net": 0.007711653250020414,
-      "avg_participation": 0.00011361579213719098,
-      "cost_drag": 0.0007535808062693226,
+      "avg_gross": 0.007998341719826328,
+      "avg_net": 0.007998341719826328,
+      "avg_participation": 0.00011079478847143995,
+      "cost_drag": 0.0007452085348443348,
       "decisions": 39,
       "dropped": 0,
       "fill_ratio": 1.0,
       "fills": 39,
-      "impact_drag": 0.0001884664019455157,
-      "max_leverage": 0.01801551459405576,
-      "max_participation": 0.00030028947905781173,
-      "turnover": 0.19505027107231088
+      "impact_drag": 0.00018781352326079792,
+      "max_leverage": 0.01802911876840296,
+      "max_participation": 0.00020398463587722573,
+      "turnover": 0.1946569341434702
     }
   },
   "volatility_targeting": {

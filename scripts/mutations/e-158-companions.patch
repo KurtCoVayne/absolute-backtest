@@ -5,11 +5,11 @@
 diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
 --- a/crates/abt-kernel/src/sim/mod.rs
 +++ b/crates/abt-kernel/src/sim/mod.rs
-@@ -1286,9 +1286,6 @@
-         if k.prog.base.is_sub_daily() && k.prog.decision_cal == Cal::Base {
-             ids.push(k.price_rel.filter(|&id| k.rels[id].stored).or_else(|| k.rel_ids.get("close").copied()));
+@@ -1302,9 +1302,6 @@
          }
--        if k.orders_read_companions() {
+         // A contract settles on prints the companions carry
+         // (`Kernel::relations_read`).
+-        if k.orders_read_companions() || !k.contracts.is_empty() {
 -            ids.extend([k.open_rel, k.high_rel, k.low_rel].map(|c| c.map(|(id, _)| id)));
 -        }
          if !self.cfg.actions_in_prices {

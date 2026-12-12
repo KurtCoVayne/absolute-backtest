@@ -1,0 +1,16 @@
+# proposition: 08-levels L-10.3: a level a late row leaves inexact is withdrawn, and the bucket's rows follow
+# mutation: the level a late row leaves inexact is sent as a level
+# test: cargo test -p abt-tests --test live_levels a_level_a_late_bar_leaves_inexact_is_withdrawn_and_its_minutes_come
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/live_levels.rs b/crates/abt-data/src/live_levels.rs
+--- a/crates/abt-data/src/live_levels.rs
++++ b/crates/abt-data/src/live_levels.rs
+@@ -505,7 +505,7 @@
+             }
+             // A bucket with a label of its own still open had no row of this
+             // entity at its barrier: its first rows are read as rows.
+-            if !self.walked(c, open, label, barriers) || made.iter().any(|(_, _, level)| level.inexact > 0) {
++            if !self.walked(c, open, label, barriers) {
+                 for (l, _, level) in &made {
+                     levels[*l].push(entity, label, None, level.count, Some(INEXACT));
+                 }

@@ -1,8 +1,9 @@
 //! The Analyse stage (compiler design, section 3): the structural facts
 //! (components, the open-loop partition, keyedness labels, demand sets,
 //! window lengths) and the abstract interpretation with its warnings A001
-//! to A010, asserted on programs written to trigger each code, and run over
-//! every corpus strategy.
+//! to A010, the warnings on what a program means (A014, A015), asserted on
+//! programs written to trigger each code, and run over every corpus
+//! strategy.
 
 use abt_tests as common;
 
@@ -301,4 +302,187 @@ fn comparisons_refine_and_select() {
     assert!(rich.literals[5].selectivity.is_some(), "{:?}", rich.literals[5]);
     assert!(rich.literals[3].selectivity.is_none(), "an unbounded side has no uniform selectivity");
     assert!(a.relation("rich").unwrap().columns[2].value.interval.lo >= 10.0);
+}
+
+fn warned<'a>(a: &'a Analysis, code: &str) -> Vec<&'a abt_kernel::analysis::Warning> {
+    a.warnings.iter().filter(|w| w.code == code).collect()
+}
+
+/// A futures program on minutes with the sessions, around the given rules
+/// and decide rules.
+fn on_sessions(name: &str, params: &str, rules: &str, decides: &str) -> String {
+    format!(
+        "strategy {name} {{
+  data {{ class future   need bars @1m from 2024-01-01   need sessions, point_value   require reviewed   prefer latest }}
+  uses calendar, bars
+  calendars {{ session = sessions }}
+  clock {{ decide on base }}
+  universe {{ universe(A, T) :- close(A, T, _). }}
+  params {{ {params} }}
+  rules {{
+{rules}
+  }}
+  decisions {{
+    silence flat
+    orders  moo_moc
+{decides}
+  }}
+  execution futures_house
+  report {{ calendar session   periods 252 per year }}
+}}"
+    )
+}
+
+/// A014 (E-232): `lag` by a clock duration on a session label steps whole
+/// sessions, so "the last 8 hours of the session" written as `T >= lag(S,
+/// 8h)` is the session before (the pipeline's `breakout_check_moc`, which
+/// checked clean and never traded). Warned on a label `session_of` binds,
+/// through a parameter, and on a rule's key on the sessions calendar.
+#[test]
+fn a_lag_by_a_clock_duration_on_a_session_label_warns() {
+    let src = on_sessions(
+        "lagged",
+        "tail : Duration = 8h",
+        r#"
+    rel eligible(A: Future, @T)
+    eligible(A, T) :- universe(A, T), session_of(A, T, S), lag(S, tail, Start), lag(S, 1min, End), T >= Start, T < End.
+    rel late(A: Future, @S: session)
+    late(A, S) :- session(A, S, _), lag(S, 30min, S0), S0 < S.
+"#,
+        "    decide(T, hold(A, 1 contracts)) :- eligible(A, T).\n    decide(T, hold(A, 1 contracts)) :- universe(A, T), session_of(A, T, S), prev(S, S1), late(A, S1).",
+    );
+    let (_, a) = analysed(&src, "lagged");
+    let w = warned(&a, "A014");
+    assert_eq!(w.len(), 3, "{:?}", a.warnings);
+    assert!(w.iter().all(|w| !w.note && w.rule.is_some()), "{:?}", w);
+    let on = |text: &str| w.iter().find(|w| w.message.contains(text)).unwrap_or_else(|| panic!("{}: {:?}", text, w));
+    assert!(on("`lag(S, tail, Start)`").message.contains("bound by `session_of`") && on("`lag(S, tail, Start)`").message.contains("S - 8h"));
+    assert!(on("`lag(S, 1min, End)`").message.contains("T1 in session(T, [a, b))"));
+    assert!(on("`lag(S, 30min, S0)`").message.contains("on `session`"), "{:?}", w);
+    assert!(on("`lag(S, 30min, S0)`").message.contains("lag(T, 30min, T0), session_of(A, T0, S0)"), "{:?}", w);
+}
+
+/// A014's forms that work are not warned: `lag` on the base bar and the
+/// session of the bar it binds, a whole number of days on a session label
+/// (the session a day back), and a window over the session's offsets.
+#[test]
+fn the_forms_that_work_on_sessions_do_not_warn() {
+    let src = on_sessions(
+        "working",
+        "back : Duration = 1d",
+        r#"
+    rel eligible(A: Future, @T)
+    eligible(A, T) :- universe(A, T), lag(T, 8h, T0), session_of(A, T0, S0), session_of(A, T, S), S0 < S.
+    rel busy(A: Future, @T)
+    busy(A, T) :- universe(A, T), session_of(A, T, S), lag(S, back, S1), S1 < T,
+        N = count(T1) over (T1 in session(T, [15h, 22h)), close(A, T1, _)), N > 0.
+"#,
+        "    decide(T, hold(A, 1 contracts)) :- eligible(A, T), busy(A, T).",
+    );
+    let (_, a) = analysed(&src, "working");
+    assert!(warned(&a, "A014").is_empty(), "{:?}", a.warnings);
+    // No equity, no A015.
+    assert!(warned(&a, "A015").is_empty(), "{:?}", a.warnings);
+}
+
+/// A015 (E-236): an equity program whose universe is the store's listed
+/// names and which never reads `member` warns, with the gate to add; once
+/// the universe or a rule the run derives reads `member`, or the program
+/// names its instruments, it does not.
+#[test]
+fn an_equity_universe_that_never_reads_membership_warns() {
+    let decides = "    decide(T, trade(A, qty)) :- up(A, T), flat(A, T).";
+    let rules = r#"
+    rel up(A: Equity, @T)
+    up(A, T) :- universe(A, T), price_return(A, T, R), R > 0.
+"#;
+    // The listed names, with the list asked and not read.
+    for needs in ["need bars @1d   need listing", "need bars @1d   need listing   need lists \"SPX\""] {
+        let src = common::StrategyParts {
+            name: "survivors".into(),
+            needs: needs.into(),
+            params: "    qty : Quantity<Shares> = 10 shares".into(),
+            rules: rules.into(),
+            decides: decides.into(),
+            ..Default::default()
+        }
+        .render();
+        let (_, a) = analysed(&src, "survivors");
+        let w = warned(&a, "A015");
+        assert_eq!(w.len(), 1, "{}: {:?}", needs, a.warnings);
+        assert!(!w[0].note && w[0].message.contains("member(A, T, \"SPX\")") && w[0].message.contains("need lists \"SPX\""), "{:?}", w);
+        assert_eq!(w[0].rule.as_deref(), Some("survivors::universe#1"), "{:?}", w);
+    }
+    // The gate in the universe, in a rule the run derives, or the names.
+    let gated = [
+        (
+            "need bars @1d   need listing   need lists \"SPX\"",
+            "universe(A, T) :- listed(A, T), traded@base(A, T), member(A, T, \"SPX\").",
+            rules.to_string(),
+        ),
+        (
+            "need bars @1d   need listing   need lists \"SPX\"",
+            "universe(A, T) :- listed(A, T), traded@base(A, T).",
+            rules.replace("universe(A, T), price_return", "universe(A, T), member(A, T, \"SPX\"), price_return"),
+        ),
+        (
+            "need bars @1d",
+            "instruments { AAA; BBB }\n    universe(A, T) :- instruments(A, From), close(A, T, _), T >= From.",
+            rules.to_string(),
+        ),
+    ];
+    for (needs, universe, rules) in gated {
+        let src = common::StrategyParts {
+            name: "gated".into(),
+            needs: needs.into(),
+            universe: universe.into(),
+            params: "    qty : Quantity<Shares> = 10 shares".into(),
+            rules,
+            decides: decides.into(),
+            ..Default::default()
+        }
+        .render();
+        let (_, a) = analysed(&src, "gated");
+        assert!(warned(&a, "A015").is_empty(), "{}: {:?}", universe, a.warnings);
+    }
+}
+
+/// The corpus programs A014 and A015 warn: A014 none (R8L reads
+/// `session_of` and steps its label with `prev`); A015 every equity
+/// program whose universe is the listed names and that reads no `member`,
+/// and none that gates on membership (MW14's `not member(A, T, "ETF")`
+/// among them) or trades named tickers (the pair, the volatility target).
+#[test]
+fn the_corpus_programs_that_warn_a014_and_a015() {
+    let mut a015 = Vec::new();
+    for sub in ["strategies", "company"] {
+        for f in common::dsl_files(sub) {
+            let name = f.file_stem().unwrap().to_string_lossy().to_string();
+            let (_, a) = analysed(&fs::read_to_string(&f).unwrap(), &name);
+            assert!(warned(&a, "A014").is_empty(), "{}: {:?}", name, warned(&a, "A014"));
+            if !warned(&a, "A015").is_empty() {
+                a015.push(name);
+            }
+        }
+    }
+    a015.sort();
+    let expected = [
+        "breakout_52w",
+        "cash_buffer",
+        "long_short_quantile",
+        "low_vol_portfolio",
+        "mean_reversion_zscore",
+        "momentum_top_n",
+        "monthly_rebalance",
+        "opening_gap",
+        "price_floor",
+        "regime_momentum",
+        "relative_strength",
+        "resampled_momentum",
+        "scale_in",
+        "sma_crossover",
+        "trailing_stop",
+        "volume_spike",
+    ];
+    assert_eq!(a015, expected);
 }

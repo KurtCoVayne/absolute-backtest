@@ -98,6 +98,7 @@ fn exercise(client: &Client) -> Vec<String> {
         with_seq: false,
         explain: false,
         ticks: false,
+        changes: false,
     };
     let (schema, batches) = client.request_table(Message::QueryRequest(Box::new(q))).unwrap();
     log.push(format!("{:?} {:?}", schema.fields(), batches.iter().map(|b| b.num_rows()).collect::<Vec<_>>()));
@@ -487,6 +488,62 @@ fn a_1_2_aggregate_request_and_stream_spec_keep_their_canonical_bytes() {
     ] {
         assert_eq!(decode(&encode(m.clone())).unwrap(), m);
     }
+}
+
+/// Protocol 1.5 (08-levels, L-7.1, L-10; ERRATA E-220, E-221, E-226): a
+/// stream spec's `counted`, `levels` and `covers` and a request's `ordered`
+/// and `own_buckets` are out of the canonical form while absent (the 1.2
+/// bytes above stand), in it when set, and go through the wire.
+#[test]
+fn the_1_5_level_additions_are_in_the_canonical_form_when_set() {
+    use abt_wire::canonical::Canonical;
+    use abt_wire::convert::{decode, encode};
+    use abt_wire::generated::abt::wire::{LiveCover, LiveLevel, VersionRef};
+    let spec = spec_1_2();
+    let plain = spec.canonical().unwrap();
+    for absent in ["counted", "levels", "covers"] {
+        assert!(!plain.contains(&format!(r#""{}""#, absent)), "{}", plain);
+    }
+    let mut request = request_1_2();
+    let unordered = request.canonical().unwrap();
+    assert!(!unordered.contains("ordered") && !unordered.contains("own_buckets"), "{}", unordered);
+    request.ordered = Some(true);
+    request.own_buckets = Some(true);
+    let text = request.canonical().unwrap();
+    assert!(text.contains(r#""ordered":true"#) && text.contains(r#""own_buckets":true"#), "{}", text);
+    assert_ne!(request.canonical_hash().unwrap(), request_1_2().canonical_hash().unwrap());
+
+    let mut levelled = spec.clone();
+    levelled.counted = Some(vec![VersionRef {
+        relation: "equity.close".into(),
+        version: "ab12".into(),
+    }]);
+    levelled.levels = Some(vec![LiveLevel {
+        request: Box::new(request.clone()),
+        into: "kernel.r.level.0".into(),
+    }]);
+    levelled.covers = Some(vec![LiveCover {
+        relation: "equity.close".into(),
+        calendar: "weekly".into(),
+        rows: "kernel.r.rows.0".into(),
+    }]);
+    let text = levelled.canonical().unwrap();
+    assert!(
+        text.contains(r#""counted":[{"relation":"equity.close","version":"ab12"}]"#)
+            && text.contains(r#""covers":[{"calendar":"weekly","relation":"equity.close","rows":"kernel.r.rows.0"}]"#)
+            && text.contains(r#""into":"kernel.r.level.0""#),
+        "{}",
+        text
+    );
+    assert_ne!(levelled.canonical_hash().unwrap(), spec.canonical_hash().unwrap());
+    let m = Message::SubscribeRequest(Box::new(SubscribeRequest {
+        spec: Box::new(levelled),
+        from_seq: 0,
+        paced: false,
+        to_seq: None,
+        with_index: false,
+    }));
+    assert_eq!(decode(&encode(m.clone())).unwrap(), m);
 }
 
 /// The cache key's form: the request and the versions it reads.

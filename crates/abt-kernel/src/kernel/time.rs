@@ -66,20 +66,42 @@ pub fn year_key(t: i64) -> i64 {
 
 /// The period of a civil calendar that holds `t` (Definition 3.2): equal
 /// keys are one class of the calendar. Periods of `n` weeks, months or
-/// years are counted from the epoch.
+/// years are counted from the epoch. Days are UTC dates; see
+/// `period_key_on` for a class that trades in sessions.
 pub fn period_key(cal: &Cal, t: i64) -> i64 {
+    period_key_on(cal, t, false)
+}
+
+/// The day a civil calendar files `t` under: its trade date on a class that
+/// trades in sessions (`Program::trade_dates`, ERRATA E-219), its UTC date
+/// otherwise.
+pub fn civil_day(t: i64, trade_dates: bool) -> i64 {
+    if trade_dates {
+        abt_wire::scalar::trade_day(t)
+    } else {
+        day_key(t)
+    }
+}
+
+/// `period_key`, with the days of `days`, `weeks`, `months` and `years`
+/// trade dates when `trade_dates` (ERRATA E-219): a week is the Monday-based
+/// week of the trade date, so the session that opens on Sunday evening is
+/// in Monday's week, and a month or a year that of the trade date. Every
+/// period is then a union of trade days, as `Cal::refines` says.
+pub fn period_key_on(cal: &Cal, t: i64, trade_dates: bool) -> i64 {
     match cal {
         Cal::Base => t,
         // The period whose end is the ceiling of `t`: bars are labelled at
         // their close.
         Cal::Minutes(n) => floor_div(t.saturating_sub(1), (*n).max(1) as i64 * MIN) + 1,
-        Cal::Days => day_key(t),
-        Cal::Weeks(n) => floor_div(week_key(t), (*n).max(1) as i64),
+        Cal::Days => civil_day(t, trade_dates),
+        // 1970-01-01 was a Thursday: shift so that Mondays start weeks.
+        Cal::Weeks(n) => floor_div(floor_div(civil_day(t, trade_dates) + 3, 7), (*n).max(1) as i64),
         Cal::Months(n) => {
-            let (y, m) = month_key(t);
+            let (y, m, _) = civil_from_days(civil_day(t, trade_dates));
             floor_div(y * 12 + m as i64 - 1, (*n).max(1) as i64)
         }
-        Cal::Years(n) => floor_div(year_key(t), (*n).max(1) as i64),
+        Cal::Years(n) => floor_div(civil_from_days(civil_day(t, trade_dates)).0, (*n).max(1) as i64),
         Cal::Sessions | Cal::SessionsOf(_) => day_key(t),
     }
 }
@@ -168,6 +190,36 @@ mod tests {
         assert_eq!(format_timestamp(add_duration(m, Duration::secs(1800))), "2024-03-04T10:01:00");
         assert_eq!(week_key(parse_timestamp("2024-03-04").unwrap()), week_key(parse_timestamp("2024-03-10").unwrap()));
         assert_ne!(week_key(parse_timestamp("2024-03-04").unwrap()), week_key(parse_timestamp("2024-03-11").unwrap()));
+    }
+
+    #[test]
+    fn a_class_that_trades_in_sessions_keys_its_civil_periods_by_trade_date() {
+        let (days, weeks, months, years) = (Cal::Days, Cal::Weeks(1), Cal::Months(1), Cal::Years(1));
+        let on = |cal: &Cal, s: &str| period_key_on(cal, parse_timestamp(s).unwrap(), true);
+        let utc = |cal: &Cal, s: &str| period_key(cal, parse_timestamp(s).unwrap());
+        // Sunday 2024-01-07 23:01 UTC opens Monday's session: Monday's day
+        // and week, not Sunday's.
+        let sunday = "2024-01-07T23:01:00";
+        assert_eq!(on(&days, sunday), on(&days, "2024-01-08T21:00:00"));
+        assert_eq!(on(&weeks, sunday), on(&weeks, "2024-01-12T21:00:00"));
+        assert_ne!(on(&weeks, sunday), on(&weeks, "2024-01-05T21:00:00"));
+        assert_ne!(utc(&weeks, sunday), utc(&weeks, "2024-01-08T21:00:00"));
+        // A month and a year turn inside a session: Sunday 2024-03-31's
+        // evening is April's; 2023-12-31's is 2024's.
+        assert_eq!(on(&months, "2024-03-31T22:01:00"), on(&months, "2024-04-01T20:00:00"));
+        assert_ne!(on(&months, "2024-03-31T22:01:00"), on(&months, "2024-03-29T20:00:00"));
+        assert_eq!(on(&years, "2023-12-31T23:01:00"), on(&years, "2024-01-02T20:00:00"));
+        // A session closes on its own trade date.
+        assert_eq!(on(&days, "2024-01-08T22:00:00"), on(&days, "2024-01-08T00:00:00"));
+        // Without trade dates the keys are the UTC periods they were.
+        for s in ["2024-01-07T23:01:00", "2024-03-31T22:01:00", "2024-03-04", "2023-12-31T23:59:00"] {
+            let t = parse_timestamp(s).unwrap();
+            assert_eq!(period_key(&days, t), day_key(t));
+            assert_eq!(period_key(&weeks, t), week_key(t));
+            let (y, m) = month_key(t);
+            assert_eq!(period_key(&months, t), y * 12 + m as i64 - 1);
+            assert_eq!(period_key(&years, t), year_key(t));
+        }
     }
 
     #[test]

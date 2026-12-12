@@ -1,0 +1,16 @@
+# proposition: E-216 (the orders in flight at a split are adjusted to it)
+# mutation: a split leaves the orders in flight as they were
+# test: cargo test --offline --locked -p abt-tests --test actions orders_in_flight_at_a_split_are_adjusted_to_it
+# Applied by scripts/mutate.sh; the test must fail under it (the protective stop fires on the split day).
+diff --git a/crates/abt-kernel/src/sim/equity.rs b/crates/abt-kernel/src/sim/equity.rs
+--- a/crates/abt-kernel/src/sim/equity.rs
++++ b/crates/abt-kernel/src/sim/equity.rs
+@@ -61,7 +61,7 @@
+                     if factor <= 0.0 || factor == 1.0 {
+                         continue;
+                     }
+-                    self.split_orders(sym, factor);
++                    let _ = Self::split_orders;
+                     let Some(pos) = self.book.positions.get(&sym).copied() else { continue };
+                     let exact = pos * factor;
+                     let kept = if self.cfg.lot == Lot::Whole { exact.trunc() } else { exact };

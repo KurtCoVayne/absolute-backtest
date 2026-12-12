@@ -1,0 +1,16 @@
+# proposition: 06-performance 3.1: a day of the executor's bars is kept with its last bar
+# mutation: a day is kept with its first bar
+# test: cargo test -p abt-tests --test retention r8l
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
+--- a/crates/abt-kernel/src/sim/mod.rs
++++ b/crates/abt-kernel/src/sim/mod.rs
+@@ -1078,7 +1078,7 @@
+         for &t in &self.bars[self.days_upto..] {
+             let d = time::day_key(t);
+             match self.days.last_mut() {
+-                Some((day, last)) if *day == d => *last = t,
++                Some((day, _)) if *day == d => {}
+                 _ => self.days.push((d, t)),
+             }
+         }

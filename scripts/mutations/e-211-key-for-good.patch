@@ -1,0 +1,16 @@
+# proposition: E-211 (a vendor key names an instrument over the span of its listing)
+# mutation: a futures read's keys are one instrument each for good, as before E-211
+# test: cargo test -p abt-data --test databento a_reused_instrument_id_is_one_instrument_for_each_contract_it_names
+# Applied by scripts/mutate.sh; the test must fail under it (the two contracts of id 7 are one instrument).
+diff --git a/crates/abt-data/src/adapters/mod.rs b/crates/abt-data/src/adapters/mod.rs
+--- a/crates/abt-data/src/adapters/mod.rs
++++ b/crates/abt-data/src/adapters/mod.rs
+@@ -114,7 +114,7 @@
+             per.entry(relation.clone()).or_default().extend(own.clone());
+         }
+         match self.keys {
+-            Keys::Listed => ingest_keyed_spans(store, vendor, &self.securities, &self.terms, &relations, source, &attributes, &per),
++            Keys::Listed => ingest_keyed_with(store, vendor, &self.securities, &self.terms, &relations, source, &attributes, &per),
+             _ => ingest_keyed_with(store, vendor, &self.securities, &self.terms, &relations, source, &attributes, &per),
+         }
+     }

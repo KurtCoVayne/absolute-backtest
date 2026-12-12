@@ -1,0 +1,16 @@
+# proposition: E-215 (every split and dividend dated since the last bar applies at the bar)
+# mutation: only the actions dated at the bar itself apply, as before
+# test: cargo test --offline --locked -p abt-tests --test actions on_a_weekly_calendar_the_actions_between_two_bars_apply
+# Applied by scripts/mutate.sh; the test must fail under it (the weekly book keeps 100 shares and gets no dividend).
+diff --git a/crates/abt-kernel/src/sim/equity.rs b/crates/abt-kernel/src/sim/equity.rs
+--- a/crates/abt-kernel/src/sim/equity.rs
++++ b/crates/abt-kernel/src/sim/equity.rs
+@@ -55,7 +55,7 @@
+         }
+         self.actions_done = Some(upto);
+         let mut book_changed = false;
+-        for (_, sym, action) in self.actions_between(k, after, upto) {
++        for (_, sym, action) in self.actions_between(k, Some(upto - 1), upto) {
+             match action {
+                 Dated::Split(factor) => {
+                     if factor <= 0.0 || factor == 1.0 {

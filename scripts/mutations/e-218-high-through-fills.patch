@@ -1,0 +1,16 @@
+# proposition: E-218 (the high since entry is kept through an addition and a partial sale)
+# mutation: a fill while held ends the high, as before E-218
+# test: cargo test -p abt-tests --test splits the_entry_price_and_the_high_since_entry_are_in_the_bars_shares_through_an_addition_and_a_sale
+# Applied by scripts/mutate.sh; the test must fail under it (no high at the addition or the sale).
+diff --git a/corpus-v2/lib/state.dsl b/corpus-v2/lib/state.dsl
+--- a/corpus-v2/lib/state.dsl
++++ b/corpus-v2/lib/state.dsl
+@@ -51,7 +51,7 @@
+     # partial sale.
+     rel high_since_entry(A: Entity, @T, H: Price<USD>)
+     high_since_entry(A, T, H) :- held(A, T, _), fill(A, T, Q, P), Q > 0 units, prev(T, T0), not held(A, T0, _), H = P.
+-    high_since_entry(A, T, H) :- held(A, T, _), prev(T, T0), held(A, T0, _), high_since_entry(A, T0, H0), held_split(A, T, F),
++    high_since_entry(A, T, H) :- held(A, T, _), not fill(A, T, _, _), prev(T, T0), held(A, T0, _), high_since_entry(A, T0, H0), held_split(A, T, F),
+         close(A, T, P), H = greatest(H0 / F, P).
+   }
+ }

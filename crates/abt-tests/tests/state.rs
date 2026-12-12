@@ -386,7 +386,9 @@ fn the_graph_shows_the_compiler_facts() {
     let p = common::corpus_program("trailing_stop");
     let compiled = compile(&p, &CompileOptions::default());
     let g = show_graph(&p, &compiled);
-    assert!(g.contains("keyed at runtime"), "{}", g);
+    // `high_since_entry`'s rules are complementary since E-218 (`held` at
+    // the previous bar against `not held`).
+    assert!(g.contains("keyed by guard (2 rules, every pair complementary)"), "{}", g);
     assert!(g.contains(", demanded]"), "{}", g);
     assert!(g.contains("columns: A: Entity; T: Timestamp; H: Price<USD>"), "{}", g);
     assert!(g.contains("widened to ±∞ (A010): H"), "{}", g);

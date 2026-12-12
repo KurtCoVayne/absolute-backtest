@@ -190,6 +190,8 @@ fn measure_the_budgets() {
             output: Some(format!("bench_{}_{:?}", threads, numerics)),
             factor: None,
             entities: None,
+            ordered: None,
+            own_buckets: None,
         };
         let t = Instant::now();
         aggregate(&mut s, &view, &request).unwrap();

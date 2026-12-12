@@ -1,0 +1,16 @@
+# proposition: 06-performance 3.1: the executor's retention floor on a sub-daily base is the last bar of the day its windows' days and two before the latest
+# mutation: the floor kept by day is a day later than the one walked
+# test: cargo test -p abt-tests --test retention r8l
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
+--- a/crates/abt-kernel/src/sim/mod.rs
++++ b/crates/abt-kernel/src/sim/mod.rs
+@@ -1311,7 +1311,7 @@
+                 i64::MIN
+             };
+             if self.days_upto == self.bars.len() {
+-                let kept = self.days.len().checked_sub(n + 1).map_or(i64::MIN, |i| self.days[i].1);
++                let kept = self.days.len().checked_sub(n).map_or(i64::MIN, |i| self.days[i].1);
+                 // Debug builds (the tests) walk the bars too.
+                 debug_assert_eq!(kept, walked(&self.bars), "the retention floor kept by day is not the one walked");
+                 return Some(kept);

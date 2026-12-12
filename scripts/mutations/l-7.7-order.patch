@@ -1,0 +1,17 @@
+# proposition: 08-levels L-7.7: an answer in which an instrument's rows are not in time order is given whole
+# mutation: the rows of an instrument are held against the row before them in the answer's order, whatever their times
+# test: cargo test -p abt-data --test changes rows_out_of_time_order
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/changes.rs b/crates/abt-data/src/changes.rs
+--- a/crates/abt-data/src/changes.rs
++++ b/crates/abt-data/src/changes.rs
+@@ -119,9 +119,6 @@
+                     continue;
+                 }
+                 let p = p as usize;
+-                if ts.value(i) < ts.value(p) {
+-                    return Ok(parts);
+-                }
+                 if same.value(i) && receipt(i) >= receipt(p) && ts.value(i) > ts.value(p) {
+                     keep[i] = false;
+                     left_out += 1;

@@ -547,7 +547,7 @@ impl SimExecutor {
         // The deliverable: a call exercised buys the underlying at the
         // strike, a put sells it; an assignment is the mirror.
         let delivered = o.right.sign() * qty * o.multiplier;
-        let m = k.multiplier(o.underlying);
+        let m = self.pv(k, o.underlying);
         let fill = FillRecord {
             t,
             equity: o.underlying,
@@ -849,7 +849,7 @@ impl SimExecutor {
             e.1 = p;
         }
         for (&s2, &(q2, p2)) in &after {
-            let m2 = k.multiplier(s2);
+            let m2 = self.pv(k, s2);
             gross += q2.abs() * p2 * m2;
             net += q2 * p2 * m2;
         }
@@ -888,7 +888,7 @@ impl SimExecutor {
         }
         let fill_rel = k.rel_id("fill");
         for ((&(sym, q), &(p, mid)), &(flow, commission)) in d.legs.iter().zip(&prices).zip(&costs) {
-            let m = k.multiplier(sym);
+            let m = self.pv(k, sym);
             let fill = FillRecord {
                 t: tn,
                 equity: sym,

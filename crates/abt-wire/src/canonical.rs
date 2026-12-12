@@ -74,9 +74,10 @@ pub enum Omitted {
     True,
 }
 
-/// The fields protocols 1.3 (ERRATA E-155) and 1.4 (ERRATA E-180) added, by
-/// table, and the value at which each is left out of the canonical form.
-pub const ADDED: [(&str, &str, Omitted); 12] = [
+/// The fields protocols 1.3 (ERRATA E-155), 1.4 (ERRATA E-180) and 1.5
+/// (ERRATA E-220) added, by table, and the value at which each is left out
+/// of the canonical form.
+pub const ADDED: [(&str, &str, Omitted); 17] = [
     ("AggregateRequest", "factor", Omitted::Absent),
     ("AggregateRequest", "entities", Omitted::Absent),
     ("AggregateCall", "answer", Omitted::True),
@@ -86,6 +87,11 @@ pub const ADDED: [(&str, &str, Omitted); 12] = [
     ("AggregateResponse", "inexact_rows", Omitted::Absent),
     ("StreamSpec", "from", Omitted::Absent),
     ("StreamSpec", "whole", Omitted::Absent),
+    ("AggregateRequest", "ordered", Omitted::Absent),
+    ("AggregateRequest", "own_buckets", Omitted::Absent),
+    ("StreamSpec", "counted", Omitted::Absent),
+    ("StreamSpec", "levels", Omitted::Absent),
+    ("StreamSpec", "covers", Omitted::Absent),
     ("KernelRequest", "history", Omitted::Absent),
     ("KernelRequest", "threads", Omitted::Absent),
     ("KernelRequest", "evaluator", Omitted::Absent),

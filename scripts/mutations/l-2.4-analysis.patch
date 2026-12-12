@@ -1,0 +1,16 @@
+# proposition: 08-levels L-2.4: a relation is on levels only when every reader of it reads a level
+# mutation: one level reader puts the relation on levels
+# test: cargo test -p abt-tests --test level_analysis the_analysis_names_the_relations_every_corpus_run_leaves_out_of_its_stream
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/analysis/levels.rs b/crates/abt-kernel/src/analysis/levels.rs
+--- a/crates/abt-kernel/src/analysis/levels.rs
++++ b/crates/abt-kernel/src/analysis/levels.rs
+@@ -362,7 +362,7 @@
+         }
+         let verdict = if readers.is_empty() {
+             Verdict::Unread
+-        } else if readers.iter().all(|r| r.level.is_some()) {
++        } else if readers.iter().any(|r| r.level.is_some()) {
+             Verdict::Levels
+         } else {
+             Verdict::Rows

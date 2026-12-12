@@ -1,0 +1,16 @@
+# proposition: E-240 (the bar whose point values the book carries is part of the executor's checkpoint)
+# mutation: the bar is left out of the checkpoint, so a resumed book is taken to carry the multiplier
+# test: cargo test -p abt-tests --test futures a_run_resumed_across_a_change_of_point_value_is_the_unbroken_run
+# Applied by scripts/mutate.sh; the test must fail under it (a run resumed before the change records a spurious `point_value` event).
+diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
+--- a/crates/abt-kernel/src/sim/mod.rs
++++ b/crates/abt-kernel/src/sim/mod.rs
+@@ -204,7 +204,7 @@
+     /// a position is valued, and a fill booked, at its root's point value
+     /// at this bar (`pv`), moved at the first step of each bar
+     /// (`point_value_changes`). None in a run without point values.
+-    #[serde(default, skip_serializing_if = "Option::is_none")]
++    #[serde(skip)]
+     repointed: Option<i64>,
+     /// Whether the bar's `point_value_changes` changed the book, for its
+     /// `open_actions` (within a bar: no part of a checkpoint).

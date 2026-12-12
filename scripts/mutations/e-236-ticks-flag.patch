@@ -1,0 +1,16 @@
+# proposition: E-88, E-236: `abt data query --ticks` is a flag, before or after the query's text
+# mutation: `ticks` left out of the data CLI's flags again
+# test: cargo test -p abt-data --lib ticks_is_a_flag_wherever_it_is_given
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/cli.rs b/crates/abt-data/src/cli.rs
+--- a/crates/abt-data/src/cli.rs
++++ b/crates/abt-data/src/cli.rs
+@@ -69,7 +69,7 @@ struct Args {
+     flags: Vec<String>,
+ }
+ 
+-const FLAGS: [&str; 7] = ["json", "explain", "dry-run", "sources", "measure", "tails", "ticks"];
++const FLAGS: [&str; 6] = ["json", "explain", "dry-run", "sources", "measure", "tails"];
+ 
+ fn parse(args: &[String]) -> Args {
+     let mut out = Args {

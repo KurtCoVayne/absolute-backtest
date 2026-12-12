@@ -1,0 +1,16 @@
+# proposition: 08-levels L-9.3: a universe that reads a stored relation is not known to hold on, and its view is kept as written
+# mutation: an atom of a relation that is no constant table is passed over
+# test: cargo test -p abt-tests --test universe_last_bar
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/analysis/levels.rs b/crates/abt-kernel/src/analysis/levels.rs
+--- a/crates/abt-kernel/src/analysis/levels.rs
++++ b/crates/abt-kernel/src/analysis/levels.rs
+@@ -544,7 +544,7 @@
+         let mut fixed: BTreeSet<&str> = BTreeSet::new();
+         for lit in &rule.body {
+             let Literal::Atom(atom) = lit else { continue };
+-            let key = constant_table(prog, &atom.name)?;
++            let Some(key) = constant_table(prog, &atom.name) else { continue };
+             for (i, term) in atom.terms.iter().enumerate() {
+                 match term {
+                     Term::Var(v, _) if i == key => {

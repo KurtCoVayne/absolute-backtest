@@ -1,0 +1,16 @@
+# proposition: E-233 (an exit pending on a delisting bar leaves the name to its delisting)
+# mutation: the exit sells at the last price again
+# test: cargo test --offline --locked -p abt-tests --test actions an_exit_pending_on_a_bankrupt_names_delisting_bar_takes_the_haircut
+# Applied by scripts/mutate.sh; the test must fail under it (the 10 shares leave at 4, not at 0).
+diff --git a/crates/abt-kernel/src/sim/mod.rs b/crates/abt-kernel/src/sim/mod.rs
+--- a/crates/abt-kernel/src/sim/mod.rs
++++ b/crates/abt-kernel/src/sim/mod.rs
+@@ -831,7 +831,7 @@
+                         // its reason: an exit pending on the delisting bar
+                         // sold at the last price and escaped the haircut
+                         // (ERRATA E-233).
+-                        Some(_) if reduces && self.delisted_by(k, sym, bars) => {
++                        Some(_) if reduces && false && self.delisted_by(k, sym, bars) => {
+                             self.open_targets.remove(&sym);
+                             self.record(result, dropped(format!("no price for {} at {}: delisted, closed by its delisting", name, time::format_timestamp(tn))));
+                             continue;

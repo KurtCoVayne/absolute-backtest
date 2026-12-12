@@ -61,6 +61,21 @@ pub struct OptionEvent {
     pub instrument: Option<u64>,
 }
 
+/// An event of the log that sets a position without a fill (K-5.2, E-217):
+/// a `split`, which multiplies the position at its ex-date and pays the
+/// fraction a whole lot cannot keep in cash, and a `dividend_reinvested`,
+/// which adds the shares the dividend bought. `position` is the position
+/// after it, `cash` its cash flow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PositionEvent {
+    pub seq: u64,
+    pub t: i64,
+    pub kind: String,
+    pub instrument: Option<u64>,
+    pub position: f64,
+    pub cash: f64,
+}
+
 /// A fill of the event log (K-5.2).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fill {
@@ -85,6 +100,8 @@ pub struct Run {
     pub fills: Vec<Fill>,
     pub holdings: Vec<HoldingRow>,
     pub option_events: Vec<OptionEvent>,
+    /// The splits and reinvested dividends, by seq (E-217).
+    pub position_events: Vec<PositionEvent>,
     pub decisions: usize,
     pub dropped: usize,
     /// The report's rows, their JSON values parsed.
@@ -152,6 +169,19 @@ fn texts(b: &RecordBatch, rel: &str, name: &str) -> Result<Vec<Option<String>>, 
 impl Run {
     /// The run's tables from the store.
     pub fn read(data: &Data, run: &str) -> Result<Run, Error> {
+        Run::read_parts(data, run, true)
+    }
+
+    /// `read` without the holdings: the report, the book, the fills, the
+    /// events and the count of decisions, which is all a reader of the
+    /// run's returns, trades or bars uses. The holdings are a row a bar
+    /// and instrument held, the run's largest relation, and only the
+    /// book's and the options' metrics read them (08-levels, L-8.2).
+    pub fn read_trading(data: &Data, run: &str) -> Result<Run, Error> {
+        Run::read_parts(data, run, false)
+    }
+
+    fn read_parts(data: &Data, run: &str, holdings: bool) -> Result<Run, Error> {
         let rel = |name: &str| format!("kernel.{}.{}", run, name);
         let mut out = Run {
             id: run.to_string(),
@@ -197,7 +227,8 @@ impl Run {
                 });
             }
         }
-        if let Some(b) = concat(data.scan(&rel("holdings"))?)? {
+        let held = if holdings { concat(data.scan(&rel("holdings"))?)? } else { None };
+        if let Some(b) = held {
             let r = rel("holdings");
             let (t, ins, q, mark) = (times(&b, &r, "t")?, ids(&b, &r, "instrument")?, nums(&b, &r, "position")?, nums(&b, &r, "mark")?);
             // An option program's columns (E-73).
@@ -267,23 +298,45 @@ impl Run {
             }
             out.fills.sort_by_key(|f| f.seq);
         }
-        out.decisions = concat(data.scan(&rel("decisions"))?)?.map(|b| b.num_rows()).unwrap_or(0);
+        // Counted where they are stored: no decision is read here.
+        out.decisions = data.count(&rel("decisions"))?;
         if let Some(b) = concat(data.scan(&rel("events"))?)? {
             let r = rel("events");
             let kinds = texts(&b, &r, "kind")?;
             out.dropped = kinds.iter().filter(|k| k.as_deref() == Some("dropped")).count();
             let (seq, t, ins) = (ids(&b, &r, "seq")?, times(&b, &r, "t")?, ids(&b, &r, "instrument")?);
+            // The actions that set a position carry it in their detail
+            // (`{"action": .., "position": Q, ..}`) and their cash in
+            // `cash_flow` (E-217); read only where the log holds one.
+            let actions = kinds.iter().any(|k| matches!(k.as_deref(), Some("split" | "dividend_reinvested")));
+            let (detail, cash) = if actions { (texts(&b, &r, "detail")?, nums(&b, &r, "cash_flow")?) } else { (vec![], vec![]) };
             for (i, kind) in kinds.into_iter().enumerate() {
-                if let Some(kind) = kind.filter(|k| ["exercise", "assignment", "option_expiry", "adjustment"].contains(&k.as_str())) {
+                let Some(kind) = kind else { continue };
+                if ["exercise", "assignment", "option_expiry", "adjustment"].contains(&kind.as_str()) {
                     out.option_events.push(OptionEvent {
                         seq: seq[i].unwrap_or(0),
                         t: t[i],
                         kind,
                         instrument: ins[i],
                     });
+                } else if kind == "split" || kind == "dividend_reinvested" {
+                    let position = detail[i]
+                        .as_deref()
+                        .and_then(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+                        .and_then(|d| d.get("position").and_then(|p| p.as_f64()))
+                        .ok_or_else(|| Error::Malformed(format!("{}: the {} at seq {} carries no position", r, kind, seq[i].unwrap_or(0))))?;
+                    out.position_events.push(PositionEvent {
+                        seq: seq[i].unwrap_or(0),
+                        t: t[i],
+                        kind,
+                        instrument: ins[i],
+                        position,
+                        cash: cash[i].unwrap_or(0.0),
+                    });
                 }
             }
             out.option_events.sort_by_key(|e| e.seq);
+            out.position_events.sort_by_key(|e| e.seq);
         }
         Ok(out)
     }

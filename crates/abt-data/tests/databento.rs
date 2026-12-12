@@ -3,9 +3,14 @@
 //! live gateway:
 //!
 //! - futures: the root from each contract's definition, spreads left out, a
-//!   bar without a definition refused; sessions from the bars' gaps; the
+//!   bar without a definition refused; an id the vendor gave to two
+//!   contracts, each bar of the listing it is of (E-210) and each contract
+//!   an instrument of its own (E-211); sessions from the bars' gaps; the
 //!   roll by the session before's volume, never back to an earlier expiry;
-//!   the back-adjusted series, `continuous` and `future_spec`;
+//!   the roll `volume_return`, which a thin contract does not leave on one
+//!   session's volume and which returns to a nearer contract (E-212);
+//!   the back-adjusted series, its gaps measured at one minute (E-213),
+//!   `continuous` and `future_spec`; a point value by day (E-214);
 //! - equities: the symbols of the metadata's mappings joined to the
 //!   store's tickers, a symbol no ticker carries refused (A-D24); receipt
 //!   at the bar's close plus the processing delay;
@@ -21,14 +26,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use abt_data::adapter::Security;
-use abt_data::adapters::databento::{equities, futures, Databento, Locator, Options, Raw, Roll, Window};
+use abt_data::adapters::databento::{equities, futures, Databento, Locator, Options, Raw, Roll, Undefined, Window};
 use abt_data::adapters::databento_live::{cram, Gateway};
 use abt_data::adapters::dbn::{self, rtype, Decoded, Header, InstrumentDef, Metadata, Record};
 use abt_data::adapters::http::Historical;
-use abt_data::adapters::{Adapter, Feed, FetchRequest, Fetched};
-use abt_data::Store;
+use abt_data::adapters::{Adapter, Feed, FetchRequest, Fetched, Keys};
+use abt_data::{RowFilter, Store};
 use arrow::array::{Array, ArrayRef, AsArray, Float64Array, Int64Array, RecordBatch, StringArray, TimestampNanosecondArray, UInt32Array, UInt64Array};
-use arrow::datatypes::{Field, Float64Type, Schema, TimestampNanosecondType};
+use arrow::datatypes::{Field, Float64Type, Schema, TimestampNanosecondType, UInt64Type};
 use parquet::arrow::ArrowWriter;
 
 const MIN: i64 = 60_000_000_000;
@@ -98,7 +103,14 @@ fn def_of(id: u32, symbol: &str, asset: &str, class: u8, expiration: &str, tick:
         asset: asset.into(),
         instrument_class: class,
         expiration: t(expiration) as u64,
-        activation: t("2023-06-16") as u64,
+        // A contract is listed before it expires: the streams of 2010 and
+        // 2012 state an activation two years before their expiries (a bar
+        // without a symbol is of the listing whose span holds its day,
+        // E-210).
+        activation: match t(expiration) {
+            x if x > t("2023-06-16") => t("2023-06-16"),
+            x => x - 730 * DAY,
+        } as u64,
         min_price_increment: fixed(tick),
         unit_of_measure_qty: fixed(50.0),
         currency: "USD".into(),
@@ -747,6 +759,402 @@ fn a_far_contract_alone_in_a_session_does_not_take_the_series() {
     assert_eq!(relation(&f, "future.close").num_rows(), 12);
     assert_eq!(report.dropped.get("no_definition"), None, "{:?}", report.dropped);
     assert_eq!(report.dropped["not_an_outright_future"], 1);
+}
+
+/// A day of the roll tests' streams (E-212): its date and, for each contract
+/// trading in it, `(id, bars, volume, close)`.
+type RollDay = (&'static str, Vec<(u32, i64, u64, f64)>);
+
+/// A root's stream for the roll tests: a session a day from 14:30 UTC, in
+/// which each contract of the day prints its one-minute bars from the
+/// session's first minute, each bar of `volume` contracts and closing at
+/// `close` (its open a quarter below, as `bar` makes it).
+fn roll_stream(defs: Vec<Decoded>, days: &[RollDay]) -> Vec<u8> {
+    let mut records = defs;
+    for (day, contracts) in days {
+        for &(id, bars, volume, close) in contracts {
+            for m in 0..bars {
+                records.push(bar(id, t(day) + (14 * 60 + 30 + m) * MIN, close, volume));
+            }
+        }
+    }
+    dbn::encode(&meta(Some(6), vec![]), &records)
+}
+
+fn roll_read(defs: Vec<Decoded>, days: &[RollDay]) -> Raw {
+    let mut raw = Raw::default();
+    raw.add_dbn(&roll_stream(defs, days), "rolls").unwrap();
+    raw
+}
+
+/// A thin root's near month (id 1) and a month four years out (id 2).
+fn near_and_far() -> Vec<Decoded> {
+    vec![def_of(1, "6LU4", "6L", b'F', "2024-08-30T14:15:00", 0.25), def_of(2, "6LZ8", "6L", b'F', "2028-11-30T14:15:00", 0.25)]
+}
+
+/// A thin root's months for the hand-over tests: N4 (id 1) the one held,
+/// then Q4 (id 5), U4 (id 3) with a twin of the same expiry (id 4), and X4
+/// (id 6). The ids are not in the order of the expiries.
+fn dairy() -> Vec<Decoded> {
+    vec![
+        def_of(1, "DCN4", "DC", b'F', "2024-07-30T17:10:00", 0.25),
+        def_of(5, "DCQ4", "DC", b'F', "2024-09-04T17:10:00", 0.25),
+        def_of(3, "DCU4", "DC", b'F', "2024-10-01T17:10:00", 0.25),
+        def_of(4, "DCU4W", "DC", b'F', "2024-10-01T17:10:00", 0.25),
+        def_of(6, "DCX4", "DC", b'F', "2024-12-03T17:10:00", 0.25),
+    ]
+}
+
+fn volume_return() -> Options {
+    Options {
+        roll: Roll::VolumeReturn,
+        ..Options::default()
+    }
+}
+
+/// 6L's near month and the far one, six days: the far month out-trades the
+/// near one on the first, when the near one prints 100 bars, and the near
+/// month trades more in every session after.
+fn out_and_back() -> Vec<RollDay> {
+    vec![
+        ("2024-07-08", vec![(1, 100, 1, 100.0), (2, 1, 500, 112.0)]),
+        ("2024-07-09", vec![(1, 5, 10, 101.0), (2, 1, 5, 114.0)]),
+        ("2024-07-10", vec![(1, 5, 10, 102.0)]),
+        ("2024-07-11", vec![(1, 5, 10, 103.0), (2, 1, 5, 118.0)]),
+        ("2024-07-12", vec![(1, 5, 10, 104.0), (2, 1, 5, 120.0)]),
+        ("2024-07-15", vec![(1, 5, 10, 105.0)]),
+    ]
+}
+
+/// The contract of each bar of the series, with the bar's close.
+fn held_closes(f: &Fetched) -> Vec<(String, f64)> {
+    strings(relation(f, "continuous"), "contract_id").into_iter().zip(column(relation(f, "future.close"), "P")).collect()
+}
+
+/// E-212, the first rule of `volume_return`: a thin contract does not hand
+/// over on one session. 6L's near month prints five bars a session, 30
+/// contracts; on the second day a month four years out trades 100 in one
+/// bar and never again (6LZ5 against 6LU1 on 2011-07-13). By volume the
+/// series rolls to it on that one session and stays, since a roll never
+/// returns to an earlier expiry: no bar after the second day. Under
+/// `volume_return` the near month printed fewer than 100 bars in the session
+/// compared, the far one did not out-trade it in each of the sessions before,
+/// and the series stays.
+#[test]
+fn a_far_month_that_out_trades_a_thin_contract_in_one_session_does_not_take_the_series() {
+    let near = |close: f64| (1u32, 5i64, 6u64, close);
+    let days: Vec<RollDay> = vec![
+        ("2024-07-08", vec![near(100.0)]),
+        ("2024-07-09", vec![near(101.0), (2, 1, 100, 112.0)]),
+        ("2024-07-10", vec![near(102.0)]),
+        ("2024-07-11", vec![near(103.0)]),
+        ("2024-07-12", vec![near(104.0)]),
+    ];
+    let raw = roll_read(near_and_far(), &days);
+    let (by_volume, report) = futures(&raw, &Options::default()).unwrap();
+    assert_eq!(report.roots["6L"].rolls, vec!["2024-07-10 6LU4 -> 6LZ8, gap 11".to_string()]);
+    assert_eq!(report.roots["6L"].sessions, 5);
+    assert_eq!(relation(&by_volume, "future.close").num_rows(), 10, "the near month's two sessions, and no bar of the far one after");
+    assert_eq!(by_volume.attributes["roll"], "volume");
+    let (f, report) = futures(&raw, &volume_return()).unwrap();
+    let root = &report.roots["6L"];
+    assert_eq!((root.sessions, root.rolls.len()), (5, 0), "{:?}", root.rolls);
+    let expected: Vec<(String, f64)> = [100.0, 101.0, 102.0, 103.0, 104.0].iter().flat_map(|p| vec![("1".to_string(), *p); 5]).collect();
+    assert_eq!(held_closes(&f), expected);
+    // The key is the vendor's volume roll's for both rules; the version
+    // says which made the series.
+    assert!(strings(relation(&f, "future.close"), "A").iter().all(|k| k == "6L.v.0"));
+    assert_eq!(f.attributes["roll"], "volume_return");
+}
+
+/// E-212, the second rule: the way back. The near month prints 100 bars on
+/// the first day, so the far month that out-trades it there takes the series
+/// on the second, as by volume. From then the near month out-trades the far
+/// one every session. By volume the series never returns. Under
+/// `volume_return` it returns on the fifth day, the first with three
+/// sessions before it in each of which the near month traded more (the
+/// second, third and fourth: on the third and fourth days the first day is
+/// still among the three). The gaps and the adjusted prices, by hand:
+///
+/// - the roll out, 07-09: Z8's last close of 07-08 less U4's, 112 - 100 = 12;
+/// - the roll back, 07-12: U4's last close of 07-11, the last session Z8
+///   traded in, less Z8's, 103 - 118 = -15;
+/// - the adjustment of a session is the sum of the later gaps: -3 on the
+///   first day (12 - 15), -15 while Z8 is held, 0 from the return.
+#[test]
+fn a_series_in_a_far_month_returns_to_the_near_one_once_it_out_traded_it_in_three_sessions() {
+    let raw = roll_read(near_and_far(), &out_and_back());
+    let (f, report) = futures(&raw, &volume_return()).unwrap();
+    let root = &report.roots["6L"];
+    assert_eq!(root.sessions, 6);
+    assert_eq!(root.rolls, vec!["2024-07-09 6LU4 -> 6LZ8, gap 12".to_string(), "2024-07-12 6LZ8 -> 6LU4, gap -15".to_string()]);
+    // U4's 100 bars at 100 - 3; Z8's bar of 07-09 at 114 - 15 and of 07-11
+    // at 118 - 15 (none on 07-10, when it did not trade); U4's own from
+    // 07-12. Across the return the series moves as U4 did, 103 to 104.
+    let mut expected = vec![("1".to_string(), 97.0); 100];
+    expected.extend([("2".to_string(), 99.0), ("2".to_string(), 103.0)]);
+    expected.extend(vec![("1".to_string(), 104.0); 5]);
+    expected.extend(vec![("1".to_string(), 105.0); 5]);
+    assert_eq!(held_closes(&f), expected);
+    let adjustment = column(relation(&f, "continuous"), "adjustment");
+    assert_eq!(
+        (adjustment[0], adjustment[99], adjustment[100], adjustment[101], adjustment[102], adjustment[111]),
+        (-3.0, -3.0, -15.0, -15.0, 0.0, 0.0)
+    );
+    // The other prices are shifted as the closes: a bar's open is a quarter
+    // below its close, its high a half above.
+    assert_eq!((column(relation(&f, "future.open"), "O")[0], column(relation(&f, "future.high"), "H")[101]), (96.75, 103.5));
+    // The terms follow the contract held, the way back too: six sessions'
+    // days, each with its point value and its tick.
+    assert_eq!(relation(&f, "future.tick").num_rows(), 6);
+    assert_eq!(relation(&f, "future.session").num_rows(), 6);
+    // By volume the series stays in the far month: one roll, and of the
+    // last four days only Z8's two bars.
+    let (by_volume, report) = futures(&raw, &Options::default()).unwrap();
+    assert_eq!(report.roots["6L"].rolls, vec!["2024-07-09 6LU4 -> 6LZ8, gap 12".to_string()]);
+    assert_eq!(relation(&by_volume, "future.close").num_rows(), 103);
+    assert_eq!(held_closes(&by_volume).last().unwrap(), &("2".to_string(), 120.0));
+}
+
+/// E-212: a contract that printed 100 bars or more in the session compared
+/// hands over as by volume. ES's H4 and M4 print 100 bars a session and M4
+/// out-trades H4 on the second day: both rules roll on the third, and the
+/// two reads differ in the `roll` they state and in nothing else. With 99
+/// bars of H4 from the second day, `volume` rolls on the same third day and
+/// `volume_return` waits for three sessions out-traded: the fifth.
+#[test]
+fn a_contract_that_printed_a_hundred_bars_hands_over_on_the_session_volume_rolls_on() {
+    let es = || vec![def(1, "ESH4", b'F', "2024-03-15T13:30:00"), def(2, "ESM4", b'F', "2024-06-21T13:30:00")];
+    let days = |h4: i64| -> Vec<RollDay> {
+        vec![
+            ("2024-03-04", vec![(1, 100, 9, 5000.0), (2, 100, 1, 5050.0)]),
+            ("2024-03-05", vec![(1, h4, 3, 5010.0), (2, 100, 8, 5060.0)]),
+            ("2024-03-06", vec![(1, h4, 1, 5020.0), (2, 100, 10, 5070.0)]),
+            ("2024-03-07", vec![(1, h4, 1, 5030.0), (2, 100, 10, 5080.0)]),
+            ("2024-03-08", vec![(1, h4, 1, 5040.0), (2, 100, 10, 5090.0)]),
+        ]
+    };
+    let raw = roll_read(es(), &days(100));
+    let (by_volume, r1) = futures(&raw, &Options::default()).unwrap();
+    let (f, r2) = futures(&raw, &volume_return()).unwrap();
+    assert_eq!(r1.roots["ES"].rolls, vec!["2024-03-06 ESH4 -> ESM4, gap 50".to_string()]);
+    assert_eq!(r1, r2, "the reports");
+    assert_eq!((&f.securities, &f.terms), (&by_volume.securities, &by_volume.terms));
+    assert_eq!(f.relations.len(), by_volume.relations.len());
+    for ((name, x), (other, y)) in f.relations.iter().zip(&by_volume.relations) {
+        assert_eq!((name, x), (other, y), "{}", name);
+    }
+    let but_the_roll = |f: &Fetched| -> BTreeMap<String, String> { f.attributes.iter().filter(|(k, _)| k.as_str() != "roll").map(|(k, v)| (k.clone(), v.clone())).collect() };
+    assert_eq!(but_the_roll(&f), but_the_roll(&by_volume));
+    assert_eq!((f.attributes["roll"].as_str(), by_volume.attributes["roll"].as_str()), ("volume_return", "volume"));
+    // One bar fewer than a hundred, and the contract is thin.
+    let raw = roll_read(es(), &days(99));
+    let (_, r1) = futures(&raw, &Options::default()).unwrap();
+    let (_, r2) = futures(&raw, &volume_return()).unwrap();
+    assert_eq!(r1.roots["ES"].rolls, vec!["2024-03-06 ESH4 -> ESM4, gap 50".to_string()]);
+    assert_eq!(r2.roots["ES"].rolls, vec!["2024-03-08 ESH4 -> ESM4, gap 50".to_string()]);
+}
+
+/// E-212: a thin contract hands over to one that out-traded it in each of
+/// the three sessions before, consecutive ones; two are not enough. DC's Q4
+/// trades more than the N4 held on the second and third days, less on the
+/// fourth, and more from the fifth on. By volume the series rolls on the
+/// third day. Under `volume_return` it holds N4 on the third and fourth
+/// days (one session out-traded, then two), on the fifth (N4 traded more
+/// the day before), on the sixth and seventh (one and two again), and rolls
+/// on the eighth.
+#[test]
+fn a_thin_contract_hands_over_after_three_consecutive_sessions_out_traded_and_not_after_two() {
+    let dates = [
+        "2024-06-03",
+        "2024-06-04",
+        "2024-06-05",
+        "2024-06-06",
+        "2024-06-07",
+        "2024-06-10",
+        "2024-06-11",
+        "2024-06-12",
+        "2024-06-13",
+    ];
+    let days: Vec<RollDay> = dates
+        .iter()
+        .enumerate()
+        .map(|(d, day)| {
+            // Two bars each a session: N4 trades 10 (30 on the fourth day),
+            // Q4 20 from the second day.
+            let mut contracts = vec![(1u32, 2i64, if d == 3 { 15u64 } else { 5 }, 20.0 + d as f64)];
+            if d > 0 {
+                contracts.push((5, 2, 10, 21.5 + d as f64));
+            }
+            (*day, contracts)
+        })
+        .collect();
+    let raw = roll_read(dairy(), &days);
+    let (_, report) = futures(&raw, &Options::default()).unwrap();
+    assert_eq!(report.roots["DC"].rolls, vec!["2024-06-05 DCN4 -> DCQ4, gap 1.5".to_string()]);
+    let (f, report) = futures(&raw, &volume_return()).unwrap();
+    assert_eq!(report.roots["DC"].rolls, vec!["2024-06-12 DCN4 -> DCQ4, gap 1.5".to_string()]);
+    // N4's two bars a session through the seventh day, shifted by the gap;
+    // Q4's own on the last two.
+    let expected: Vec<(String, f64)> = (0..9)
+        .flat_map(|d| vec![if d < 7 { ("1".to_string(), 21.5 + d as f64) } else { ("5".to_string(), 21.5 + d as f64) }; 2])
+        .collect();
+    assert_eq!(held_closes(&f), expected);
+    // Seven days of the stream end where two sessions were out-traded: no
+    // roll.
+    let (_, report) = futures(&roll_read(dairy(), &days[..7]), &volume_return()).unwrap();
+    assert_eq!((report.roots["DC"].sessions, report.roots["DC"].rolls.len()), (7, 0), "{:?}", report.roots["DC"].rolls);
+}
+
+/// E-212: of the contracts that out-traded a thin one in each of the three
+/// sessions before, the series takes the most traded in the last of them,
+/// then the earlier expiry, then the smaller id. N4 is held and trades 10 a
+/// session; Q4 (id 5), U4 (id 3), U4's twin of the same expiry (id 4) and X4
+/// (id 6) out-trade it on the second, third and fourth days, and the fifth
+/// session rolls by the fourth day's volumes.
+#[test]
+fn of_the_contracts_that_out_traded_a_thin_one_the_most_traded_in_the_last_session_takes_the_series() {
+    // The fourth day's volumes of Q4, U4, the twin and X4.
+    let rolled_to = |last: [u64; 4]| -> String {
+        let others = |v: [u64; 4], d: usize| -> Vec<(u32, i64, u64, f64)> { [5u32, 3, 4, 6].iter().zip(v).map(|(id, v)| (*id, 1, v, 21.0 + *id as f64 + d as f64)).collect() };
+        let dates = ["2024-06-03", "2024-06-04", "2024-06-05", "2024-06-06", "2024-06-07"];
+        let days: Vec<RollDay> = dates
+            .iter()
+            .enumerate()
+            .map(|(d, day)| {
+                let mut contracts = vec![(1u32, 1i64, 10u64, 20.0 + d as f64)];
+                match d {
+                    1 | 2 => contracts.extend(others([50, 20, 20, 20], d)),
+                    3 => contracts.extend(others(last, d)),
+                    _ => {}
+                }
+                (*day, contracts)
+            })
+            .collect();
+        let (_, report) = futures(&roll_read(dairy(), &days), &volume_return()).unwrap();
+        let rolls = &report.roots["DC"].rolls;
+        assert_eq!(rolls.len(), 1, "{:?}", rolls);
+        rolls[0].split(", gap").next().unwrap().to_string()
+    };
+    // U4 traded the most on the fourth day; Q4 the most over the three.
+    assert_eq!(rolled_to([15, 20, 12, 12]), "2024-06-07 DCN4 -> DCU4");
+    // Q4, U4 and X4 as much as each other: Q4 expires first. Its id is
+    // neither the smallest of the three nor the largest.
+    assert_eq!(rolled_to([20, 20, 12, 20]), "2024-06-07 DCN4 -> DCQ4");
+    // U4 and its twin as much as each other, one expiry: the smaller id.
+    assert_eq!(rolled_to([15, 20, 20, 12]), "2024-06-07 DCN4 -> DCU4");
+}
+
+/// E-212: the gap of a roll to a contract that traded neither in the last
+/// session the outgoing one traded in nor in the roll's own session is
+/// taken at its last close before that session. N4 last trades on the
+/// second day (Q4 out-trades it there, once); U4 trades alone on the next
+/// three days and takes the series on the sixth, a session in which only Q4
+/// prints. The gap is U4's close of the fifth day less N4's of the second,
+/// 26 - 21 = 5, and across the roll the series moves as U4 did, 26 to 28.
+/// By volume no roll picks such a contract.
+#[test]
+fn a_roll_to_a_contract_without_a_bar_at_either_end_takes_its_last_close_before() {
+    let days: Vec<RollDay> = vec![
+        ("2024-06-03", vec![(1, 1, 10, 20.0)]),
+        ("2024-06-04", vec![(1, 1, 10, 21.0), (5, 1, 20, 22.5)]),
+        ("2024-06-05", vec![(3, 1, 5, 24.0)]),
+        ("2024-06-06", vec![(3, 1, 5, 25.0)]),
+        ("2024-06-07", vec![(3, 1, 5, 26.0)]),
+        ("2024-06-10", vec![(5, 1, 5, 27.5)]),
+        ("2024-06-11", vec![(3, 1, 5, 28.0)]),
+    ];
+    let raw = roll_read(dairy(), &days);
+    let (f, report) = futures(&raw, &volume_return()).unwrap();
+    let root = &report.roots["DC"];
+    assert_eq!(root.sessions, 7);
+    assert_eq!(root.rolls, vec!["2024-06-10 DCN4 -> DCU4, gap 5".to_string()]);
+    assert_eq!(held_closes(&f), vec![("1".to_string(), 25.0), ("1".to_string(), 26.0), ("3".to_string(), 28.0)]);
+    // The same bars by volume: the roll to Q4 on the third day, as before.
+    let (_, report) = futures(&raw, &Options::default()).unwrap();
+    assert_eq!(report.roots["DC"].rolls, vec!["2024-06-05 DCN4 -> DCQ4, gap 1.5".to_string()]);
+}
+
+/// E-212: `roll` names the three rules, for a source's setting and for
+/// `--roll` of an ingest, which writes the rule into its versions; another
+/// name is refused with the three. The ingest is of the stream above, whose
+/// series leaves its contract and returns to it: the store holds a contract
+/// on two stretches and answers the series as the read made it.
+#[test]
+fn the_roll_setting_names_the_three_rules_and_an_ingest_states_the_one_it_was_given() {
+    let setting = |v: &str| Databento::from_settings(&BTreeMap::from([("files".to_string(), "/nowhere".to_string()), ("roll".to_string(), v.to_string())]));
+    for (name, roll) in [("volume", Roll::Volume), ("expiry", Roll::Expiry), ("volume_return", Roll::VolumeReturn)] {
+        assert_eq!(setting(name).unwrap().options().roll, roll, "{}", name);
+        assert_eq!((roll.name(), Roll::named(name)), (name, Some(roll)));
+    }
+    assert!(setting("volume-return").is_err());
+    // Through the data layer's program.
+    let dir = scratch("roll-cli");
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    std::fs::write(dir.join("6l.dbn"), roll_stream(near_and_far(), &out_and_back())).unwrap();
+    let run = |args: &[&str]| -> (Option<i32>, String, String) {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_abt-data")).args(args).output().expect("abt-data runs");
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    // An ingest by `roll`: its report's rolls and bars, the roll its
+    // versions state, and the closes the store answers, each with its count.
+    let staged = |roll: &str, rolls: usize, bars: usize, closes: &[(&str, usize)]| {
+        let (store, report) = (path(&format!("store-{}", roll)), path(&format!("report-{}.json", roll)));
+        let (code, out, err) = run(&["ingest", "--store", &store, "--adapter", "databento", "--from", &path("6l.dbn"), "--roll", roll, "--report", &report]);
+        assert_eq!(code, Some(0), "{}\n{}", out, err);
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&report).unwrap()).unwrap();
+        assert_eq!(
+            (v["roots"]["6L"]["rolls"].as_array().map(|r| r.len()), v["bars_out"].as_u64()),
+            (Some(rolls), Some(bars as u64)),
+            "{}: {}",
+            roll,
+            v
+        );
+        let (code, out, err) = run(&["stats", "--store", &store, "--relation", "future.close", "--json"]);
+        assert_eq!(code, Some(0), "{}\n{}", out, err);
+        let v: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        assert_eq!(v["version"]["attributes"]["roll"], roll, "{}", v);
+        // Either way the series is the root's `ROOT.v.0`.
+        let (code, rows, err) = run(&["query", "--store", &store, "future.close over 2024-07-08..2024-07-16 for 6L.v.0"]);
+        assert_eq!(code, Some(0), "{}\n{}", rows, err);
+        assert_eq!(rows.lines().count(), 2 + bars, "{}: {}", roll, rows);
+        for (close, count) in closes {
+            assert_eq!(rows.lines().filter(|l| l.contains(close)).count(), *count, "{} {}: {}", roll, close, rows);
+        }
+    };
+    // U4's first day less 3, Z8's two bars less 15 and U4's own after its
+    // return; by volume U4's first day plus 12 and Z8's three bars.
+    staged("volume_return", 2, 112, &[("| 97.0 |", 100), ("| 99.0 |", 1), ("| 103.0 |", 1), ("| 104.0 |", 5), ("| 105.0 |", 5)]);
+    staged("volume", 1, 103, &[("| 112.0 |", 100), ("| 114.0 |", 1), ("| 118.0 |", 1), ("| 120.0 |", 1)]);
+    // A dry run reads and reports, and writes no store: a rule measured on
+    // the vendor's files.
+    let (code, _, err) = run(&[
+        "ingest",
+        "--store",
+        &path("dry"),
+        "--adapter",
+        "databento",
+        "--from",
+        &path("6l.dbn"),
+        "--roll",
+        "volume_return",
+        "--report",
+        &path("dry.json"),
+        "--dry-run",
+    ]);
+    assert_eq!(code, Some(0), "{}", err);
+    assert!(err.contains("dry run: nothing written") && !dir.join("dry").exists(), "{}", err);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path("dry.json")).unwrap()).unwrap();
+    assert_eq!(
+        (v["roots"]["6L"]["rolls"].as_array().map(|r| r.len()), v["roots"]["6L"]["rolls_back"].as_u64()),
+        (Some(2), Some(1)),
+        "{}",
+        v
+    );
+    let (code, _, err) = run(&["ingest", "--store", &path("refused"), "--adapter", "databento", "--from", &path("6l.dbn"), "--roll", "volume-return"]);
+    assert_eq!(code, Some(2), "{}", err);
+    assert!(err.contains("`roll`") && err.contains("volume, expiry or volume_return"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// E-104: a session ends at a gap that holds the middle of the venue's daily
@@ -1523,4 +1931,511 @@ fn the_venues_settlement_prices_and_open_interest_are_the_series_back_adjusted()
     assert_eq!(times(s, "r")[0], t("2024-03-11") + 21 * 60 * MIN + 2 * MIN);
     let oi = relation(&f, "future.open_interest");
     assert_eq!(column(oi, "N"), vec![2_000_000.0, 1_500_000.0]);
+}
+
+/// A future's definition listed from `activation` (E-210).
+fn listed(id: u32, symbol: &str, asset: &str, activation: &str, expiration: &str) -> Decoded {
+    let mut d = def_of(id, symbol, asset, b'F', expiration, 0.25);
+    if let Record::InstrumentDef(def) = &mut d.record {
+        def.activation = t(activation) as u64;
+    }
+    d
+}
+
+/// The vendor gave the id 7 to two contracts: a QG month that expired in
+/// May 2015, and a 6B month listed in December 2016. Id 8 is 6B's next.
+fn reused_id() -> Vec<Decoded> {
+    vec![
+        listed(7, "QGM5", "QG", "2013-06-03", "2015-05-26T18:30:00"),
+        listed(7, "6BZ7", "6B", "2016-12-13", "2017-12-18T15:16:00"),
+        listed(8, "6BH8", "6B", "2017-03-14", "2018-03-19T14:16:00"),
+    ]
+}
+
+/// Two sessions of each of the two contracts of id 7.
+fn reused_days() -> Vec<RollDay> {
+    vec![
+        ("2015-05-11", vec![(7, 2, 10, 2.5)]),
+        ("2015-05-12", vec![(7, 2, 10, 2.75)]),
+        ("2017-12-04", vec![(7, 2, 10, 1.25), (8, 1, 1, 1.5)]),
+        ("2017-12-05", vec![(7, 2, 10, 1.5), (8, 1, 1, 1.75)]),
+    ]
+}
+
+/// E-210: the vendor gives an expired contract's `instrument_id` to a new
+/// one, and a read holds a definition for each. A bar is of the listing
+/// whose span holds its day: id 7's bars of May 2015 are QGM5's and those
+/// of December 2017 are 6BZ7's. With one definition an id (the last read),
+/// the bars of 2015 were 6B's: a root's series held another root's prices
+/// under a contract that expires two and a half years later, and by volume
+/// it stayed there. A bar of the id between the two listings is of
+/// neither: refused, naming it and the listings, or left out and counted.
+#[test]
+fn a_bar_is_of_the_listing_of_its_id_that_holds_its_day() {
+    let raw = roll_read(reused_id(), &reused_days());
+    let (f, report) = futures(&raw, &Options::default()).unwrap();
+    assert_eq!(report.definitions, 3);
+    assert_eq!(report.roots.keys().map(String::as_str).collect::<Vec<_>>(), vec!["6B", "QG"]);
+    let (b6, qg) = (&report.roots["6B"], &report.roots["QG"]);
+    assert_eq!((b6.contracts, b6.sessions, b6.rolls.len()), (2, 2, 0), "{:?}", b6.rolls);
+    assert_eq!((qg.contracts, qg.sessions, qg.rolls.len()), (1, 2, 0), "{:?}", qg.rolls);
+    let close = relation(&f, "future.close");
+    assert_eq!(strings(close, "A"), [vec!["6B.v.0"; 4], vec!["QG.v.0"; 4]].concat());
+    assert_eq!(column(close, "P"), vec![1.25, 1.25, 1.5, 1.5, 2.5, 2.5, 2.75, 2.75]);
+    // Each contract has its own terms, under the vendor's id.
+    let spec = relation(&f, "future_spec");
+    assert_eq!(strings(spec, "id"), vec!["7", "8", "7"]);
+    assert_eq!(strings(spec, "root"), vec!["6B", "6B", "QG"]);
+    assert_eq!(times(spec, "expiry"), vec![t("2017-12-18T15:16:00"), t("2018-03-19T14:16:00"), t("2015-05-26T18:30:00")]);
+    // A bar of the evening before the activation's day is the listing's (a
+    // trade date's session opens the evening before); one a day earlier is
+    // of no listing.
+    let with = |day: &'static str| {
+        let mut days = reused_days();
+        days.push((day, vec![(7, 1, 5, 9.0)]));
+        roll_read(reused_id(), &days)
+    };
+    let (_, eve) = futures(&with("2016-12-12"), &Options::default()).unwrap();
+    assert_eq!((eve.roots["6B"].sessions, eve.roots["QG"].sessions), (3, 2));
+    for day in ["2016-12-11", "2016-03-01", "2015-05-27", "2017-12-19"] {
+        let err = futures(&with(day), &Options::default()).unwrap_err().to_string();
+        assert!(err.contains("instrument 7") && err.contains(day) && err.contains("is of no definition"), "{}: {}", day, err);
+        assert!(err.contains("QGM5 2013-06-03 to 2015-05-26") && err.contains("6BZ7 2016-12-13 to 2017-12-18"), "{}", err);
+        let drop = Options {
+            undefined: Undefined::Drop,
+            ..Options::default()
+        };
+        let (left_out, counted) = futures(&with(day), &drop).unwrap();
+        assert_eq!(counted.dropped["outside_definition"], 1, "{}: {:?}", day, counted.dropped);
+        assert_eq!(counted.roots, report.roots);
+        assert_eq!((&left_out.securities, &left_out.relations), (&f.securities, &f.relations), "{}", day);
+    }
+}
+
+/// Writes a day's bars of a root in the bucket's layout, each `(id,
+/// symbol, minute of the session from 14:30 UTC, close, volume)`.
+fn write_day(dir: &Path, root: &str, day: &str, rows: &[(u32, &str, i64, f64, u64)]) {
+    let px = || Arc::new(Float64Array::from(rows.iter().map(|r| r.3).collect::<Vec<_>>())) as ArrayRef;
+    write_parquet(
+        &dir.join(format!("GLBX.MDP3/ohlcv-1m/{}.FUT/{}.parquet", root, day)),
+        vec![
+            (
+                "ts_event",
+                Arc::new(TimestampNanosecondArray::from(rows.iter().map(|r| t(day) + (14 * 60 + 30 + r.2) * MIN).collect::<Vec<_>>()).with_timezone("UTC")) as ArrayRef,
+            ),
+            ("instrument_id", Arc::new(UInt32Array::from(rows.iter().map(|r| r.0).collect::<Vec<_>>()))),
+            ("symbol", Arc::new(StringArray::from(rows.iter().map(|r| r.1).collect::<Vec<_>>()))),
+            ("open", px()),
+            ("high", px()),
+            ("low", px()),
+            ("close", px()),
+            ("volume", Arc::new(UInt64Array::from(rows.iter().map(|r| r.4).collect::<Vec<_>>()))),
+        ],
+    );
+}
+
+/// Writes a root's definitions in the bucket's layout, each `(id, symbol,
+/// activation, expiration)`.
+fn write_definitions(dir: &Path, root: &str, rows: &[(u32, &str, &str, &str)]) {
+    let n = rows.len();
+    write_parquet(
+        &dir.join(format!("GLBX.MDP3/definition/{}.parquet", root)),
+        vec![
+            ("instrument_id", Arc::new(UInt32Array::from(rows.iter().map(|r| r.0).collect::<Vec<_>>())) as ArrayRef),
+            ("raw_symbol", Arc::new(StringArray::from(rows.iter().map(|r| r.1).collect::<Vec<_>>()))),
+            ("asset", Arc::new(StringArray::from(vec![root; n]))),
+            ("expiration", Arc::new(TimestampNanosecondArray::from(rows.iter().map(|r| t(r.3)).collect::<Vec<_>>()))),
+            ("activation", Arc::new(TimestampNanosecondArray::from(rows.iter().map(|r| t(r.2)).collect::<Vec<_>>()))),
+            ("min_price_increment", Arc::new(Float64Array::from(vec![0.25; n]))),
+            ("unit_of_measure_qty", Arc::new(Float64Array::from(vec![50.0; n]))),
+            ("currency", Arc::new(StringArray::from(vec!["USD"; n]))),
+            ("instrument_class", Arc::new(StringArray::from(vec!["F"; n]))),
+        ],
+    );
+}
+
+fn read_bucket(dir: &Path, undefined: &str) -> Result<(Fetched, abt_data::adapters::databento::Report), abt_data::DataError> {
+    let settings: BTreeMap<String, String> = [("files", dir.to_string_lossy().as_ref()), ("undefined", undefined)]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let d = Databento::from_settings(&settings)?;
+    d.read(d.options())
+}
+
+/// E-210: a bar that states its symbol is of the listing that symbol names
+/// on its day, and the definition's dates are not the bounds of its bars.
+/// The vendor's activation of RTYH2 is five weeks after its first bars,
+/// and the expiration it filled in for a dairy month is the month's last
+/// day, before the contract's last sessions: by the dates alone those bars
+/// had no definition. A symbol returns ten years on, and the vendor may
+/// give it the same id: of two listings of one symbol a bar is of the one
+/// that expires next, within ten years. A bar after the last listing of
+/// its symbol, by more than the month a filled-in expiration may be short
+/// by, or more than ten years before the first, is of none. A symbol that
+/// is no listing's of the id (the parent's, which a request by parent
+/// states on every bar) says nothing: the dates decide.
+#[test]
+fn a_bar_that_states_its_symbol_is_of_the_listing_the_symbol_names_on_its_day() {
+    let dir = scratch("listings");
+    write_definitions(
+        &dir,
+        "RTY",
+        &[
+            (11, "RTYH2", "2021-07-07", "2022-03-18T13:30:00"),
+            (13, "RTYM5", "2014-06-10", "2015-06-19T13:30:00"),
+            (13, "RTYM5", "2024-06-11", "2025-06-20T13:30:00"),
+        ],
+    );
+    write_definitions(&dir, "DC", &[(12, "DCK4", "2023-05-01", "2024-05-31")]);
+    // RTYH2 five weeks before its activation; the two RTYM5 of id 13.
+    write_day(&dir, "RTY", "2021-06-03", &[(11, "RTYH2", 0, 2290.0, 3)]);
+    write_day(&dir, "RTY", "2015-06-01", &[(13, "RTYM5", 0, 1250.0, 3)]);
+    write_day(&dir, "RTY", "2025-06-02", &[(13, "RTYM5", 0, 2070.0, 3)]);
+    // DCK4 three days after the expiration its definition states.
+    write_day(&dir, "DC", "2024-06-03", &[(12, "DCK4", 0, 18.5, 3)]);
+    let (f, report) = read_bucket(&dir, "refuse").unwrap();
+    assert!(report.dropped.values().all(|n| *n == 0), "{:?}", report.dropped);
+    assert_eq!((report.definitions, report.roots["RTY"].contracts, report.roots["DC"].contracts), (4, 3, 1));
+    let spec = relation(&f, "future_spec");
+    // DC's contract, then RTY's in the order of the ids and, for id 13, of
+    // its listings: each bar's contract is the one that expires after it.
+    assert_eq!(strings(spec, "id"), vec!["12", "11", "13", "13"]);
+    assert_eq!(times(spec, "expiry")[2..], [t("2015-06-19T13:30:00"), t("2025-06-20T13:30:00")]);
+    assert_eq!(
+        report.roots["RTY"].rolls.iter().map(|r| r.split(", gap").next().unwrap()).collect::<Vec<_>>(),
+        vec!["2021-06-03 RTYM5 -> RTYH2", "2025-06-02 RTYH2 -> RTYM5"]
+    );
+    let spans: Vec<(&str, i64, Option<i64>)> = f.securities.iter().map(|s| (s.ticker.as_str(), s.from, s.to)).collect();
+    // A contract's span opens with its first bar where that is before the
+    // activation, and closes with its last where that is after the
+    // expiration (E-211).
+    assert!(spans.contains(&("RTYH2", t("2021-06-03T14:31:00"), Some(t("2022-03-18T13:30:00")))), "{:?}", spans);
+    assert!(spans.contains(&("DCK4", t("2023-05-01"), Some(t("2024-06-03T14:31:00")))), "{:?}", spans);
+    assert!(spans.contains(&("RTYM5", t("2014-06-10"), Some(t("2015-06-19T13:30:00")))), "{:?}", spans);
+    assert!(spans.contains(&("RTYM5", t("2024-06-11"), Some(t("2025-06-20T13:30:00")))), "{:?}", spans);
+    // Four years before the first listing's activation the symbol names
+    // it: one more session of it.
+    write_day(&dir, "RTY", "2010-07-06", &[(13, "RTYM5", 0, 600.0, 3)]);
+    let (_, earlier) = read_bucket(&dir, "refuse").unwrap();
+    assert_eq!((earlier.roots["RTY"].contracts, earlier.roots["RTY"].sessions), (3, report.roots["RTY"].sessions + 1));
+    // Six weeks after the last listing expired, and eleven years before
+    // the first did: of neither.
+    write_day(&dir, "RTY", "2025-08-04", &[(13, "RTYM5", 0, 2200.0, 3)]);
+    let err = read_bucket(&dir, "refuse").unwrap_err().to_string();
+    assert!(err.contains("instrument 13 (RTYM5) at 2025-08-04") && err.contains("is of no definition"), "{}", err);
+    assert!(err.contains("RTYM5 2014-06-10 to 2015-06-19, RTYM5 2024-06-11 to 2025-06-20"), "{}", err);
+    write_day(&dir, "RTY", "2004-01-05", &[(13, "RTYM5", 0, 500.0, 3)]);
+    let (g, counted) = read_bucket(&dir, "drop").unwrap();
+    assert_eq!(counted.dropped["outside_definition"], 2, "{:?}", counted.dropped);
+    assert_eq!(counted.roots, earlier.roots);
+    assert_eq!(column(relation(&g, "future.close"), "P").len(), 5);
+    // A symbol that names no listing of the id: by the dates. Id 12's bar
+    // under the parent's symbol on a day of DCK4's span is DCK4's; three
+    // days after the span it is of no definition.
+    let parent = scratch("listings-parent");
+    write_definitions(&parent, "DC", &[(12, "DCK4", "2023-05-01", "2024-05-31")]);
+    write_day(&parent, "DC", "2024-05-30", &[(12, "DC.FUT", 0, 18.25, 3)]);
+    let (_, by_date) = read_bucket(&parent, "refuse").unwrap();
+    assert_eq!((by_date.roots["DC"].contracts, by_date.roots["DC"].sessions), (1, 1));
+    write_day(&parent, "DC", "2024-06-03", &[(12, "DC.FUT", 0, 18.5, 3)]);
+    let err = read_bucket(&parent, "refuse").unwrap_err().to_string();
+    assert!(err.contains("instrument 12 (DC.FUT) at 2024-06-03") && err.contains("DCK4 2023-05-01 to 2024-05-31"), "{}", err);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&parent);
+}
+
+/// The `continuous` rows a store holds: each bar's time with the registry
+/// ids of its root and of its contract.
+fn stored_contracts(store: &Store, version: &str) -> Vec<(i64, u64, u64)> {
+    let mut out = Vec::new();
+    for b in store.read(version, &RowFilter::default()).unwrap() {
+        let ids = |name: &str| b.column_by_name(name).unwrap().as_primitive::<UInt64Type>().values().to_vec();
+        let (roots, contracts) = (ids("root_id"), ids("contract_id"));
+        out.extend(times(&b, "t").into_iter().zip(roots).zip(contracts).map(|((t, r), c)| (t, r, c)));
+    }
+    out.sort();
+    out
+}
+
+/// A live session's `continuous` row (`databento_live`): the root by its
+/// continuous symbol, the contract by the vendor's id alone.
+fn live_row(root: &str, at: i64, contract: &str) -> Fetched {
+    let ts = arrow::datatypes::DataType::Timestamp(arrow::datatypes::TimeUnit::Nanosecond, None);
+    let schema = Schema::new(vec![
+        Field::new("root_id", arrow::datatypes::DataType::Utf8, false),
+        Field::new("t", ts.clone(), false),
+        Field::new("contract_id", arrow::datatypes::DataType::Utf8, true),
+        Field::new("adjustment", arrow::datatypes::DataType::Float64, true),
+        Field::new("r", ts, false),
+    ]);
+    let batch = RecordBatch::try_new(
+        Arc::new(schema),
+        vec![
+            Arc::new(StringArray::from(vec![root])) as ArrayRef,
+            Arc::new(TimestampNanosecondArray::from(vec![at])),
+            Arc::new(StringArray::from(vec![contract])),
+            Arc::new(Float64Array::from(vec![0.0])),
+            Arc::new(TimestampNanosecondArray::from(vec![at])),
+        ],
+    )
+    .unwrap();
+    Fetched {
+        relations: vec![("continuous".to_string(), batch)],
+        keys: Keys::Listed,
+        ..Fetched::default()
+    }
+}
+
+/// E-211: a vendor id is an instrument over a span (D-2.4), and Databento
+/// gives an expired contract's id to a new one. The two contracts of id 7,
+/// a root each and a read each as a staging makes them, are two instruments
+/// of the registry, each over its own listing, and a root's bars name its
+/// own contract. With a key one instrument for good, 6B's contract was
+/// QG's: one registry id, its span and its terms the first read's, under
+/// two roots. Rows that name a contract by the id alone (a live session's)
+/// are the instrument whose span holds them, and a new one, listed from
+/// the row, where none does.
+#[test]
+fn a_reused_instrument_id_is_one_instrument_for_each_contract_it_names() {
+    let days = reused_days();
+    let read = |defs: Vec<Decoded>, days: &[RollDay]| futures(&roll_read(defs, days), &Options::default()).unwrap().0;
+    let (qg, b6) = (read(reused_id()[..1].to_vec(), &days[..2]), read(reused_id()[1..].to_vec(), &days[2..]));
+    let mut store = Store::temporary("databento-reused-id").unwrap();
+    let mut version = String::new();
+    for f in [&qg, &b6] {
+        version = f.ingest(&mut store, "databento", "databento", &BTreeMap::new()).unwrap().versions["continuous"].clone();
+    }
+    let of = |store: &Store, key: &str| -> Vec<(u64, i64, Option<i64>)> {
+        let mut v: Vec<_> = abt_data::adapter::instruments(store)
+            .unwrap()
+            .into_iter()
+            .filter(|i| i.key == key)
+            .map(|i| (i.id, i.from, i.to))
+            .collect();
+        v.sort_by_key(|x| x.1);
+        v
+    };
+    let sevens = of(&store, "7");
+    assert_eq!(sevens.len(), 2, "{:?}", sevens);
+    assert_eq!((sevens[0].1, sevens[0].2), (t("2013-06-03"), Some(t("2015-05-26T18:30:00"))));
+    assert_eq!((sevens[1].1, sevens[1].2), (t("2016-12-13"), Some(t("2017-12-18T15:16:00"))));
+    let (qgm5, bz7) = (sevens[0].0, sevens[1].0);
+    let (qg_root, b6_root) = (of(&store, "QG.v.0")[0].0, of(&store, "6B.v.0")[0].0);
+    let rows = stored_contracts(&store, &version);
+    assert_eq!(rows.len(), 8);
+    assert!(rows[..4].iter().all(|r| (r.1, r.2) == (qg_root, qgm5)), "{:?}", rows);
+    assert!(rows[4..].iter().all(|r| (r.1, r.2) == (b6_root, bz7)), "{:?}", rows);
+    // A live session's rows. In the second listing's span, that listing's
+    // instrument and no new one; after both, a third instrument of the id,
+    // listed from the row, which its later rows name too.
+    let live = |store: &mut Store, when: &str| live_row("6B.v.0", t(when), "7").ingest(store, "databento", "databento", &BTreeMap::new()).unwrap().versions["continuous"].clone();
+    let version = live(&mut store, "2017-12-06T15:00:00");
+    let rows = stored_contracts(&store, &version);
+    assert_eq!(rows.last().map(|r| (r.0, r.1, r.2)), Some((t("2017-12-06T15:00:00"), b6_root, bz7)));
+    assert_eq!(of(&store, "7").len(), 2);
+    live(&mut store, "2026-03-02T15:00:00");
+    let version = live(&mut store, "2026-03-03T15:00:00");
+    let sevens = of(&store, "7");
+    assert_eq!(sevens.len(), 3, "{:?}", sevens);
+    assert_eq!((sevens[2].1, sevens[2].2), (t("2026-03-02T15:00:00"), None));
+    let rows = stored_contracts(&store, &version);
+    assert_eq!(rows.iter().filter(|r| r.0 >= t("2026-03-02")).map(|r| r.2).collect::<Vec<_>>(), vec![sevens[2].0; 2]);
+    // A row outside the spans a read states for its key is refused: the
+    // adapter of keyed rows attributes a row through the span that holds
+    // its time.
+    let mut f = b6.clone();
+    for s in f.securities.iter_mut().filter(|s| s.key == "7") {
+        s.to = Some(t("2017-12-04T15:00:00"));
+    }
+    let mut other = Store::temporary("databento-reused-id-refused").unwrap();
+    let err = f.ingest(&mut other, "databento", "databento", &BTreeMap::new()).unwrap_err().to_string();
+    assert!(err.contains("the key `7` of databento names no instrument at 2017-12-05"), "{}", err);
+}
+
+/// A root's stream for the gap tests: one-minute bars `(day, id, minute of
+/// the session from 14:30 UTC, close, volume)`.
+fn minute_read(defs: Vec<Decoded>, bars: &[(&str, u32, i64, f64, u64)]) -> Raw {
+    let mut records = defs;
+    for &(day, id, minute, close, volume) in bars {
+        records.push(bar(id, t(day) + (14 * 60 + 30 + minute) * MIN, close, volume));
+    }
+    let mut raw = Raw::default();
+    raw.add_dbn(&dbn::encode(&meta(Some(6), vec![]), &records), "gaps").unwrap();
+    raw
+}
+
+/// E-213: a roll's gap is the two contracts' prices of one minute. BTC's
+/// front month prints through the session and its last bar is five hours
+/// after the next month's last; the market rose 1,000 in between. The next
+/// month trades 500 above the front one. Measured between the two last
+/// closes of the session the gap is 40,555 - 41,000 = -445: the series
+/// before the roll is shifted the wrong way by 950. At the last minute both
+/// printed (the sixth: 40,555 and 40,050) it is 505.
+///
+/// Without such a minute the new contract's price is its last close at or
+/// before the old one's last bar, never a later one: 40,520 - 40,040 = 480,
+/// where the last close of the session (41,500, five hours on) gave 1,460.
+/// With no bar of the new contract by then, its last close of the session
+/// stands, as before, and the report says how far apart the two prices are.
+#[test]
+fn a_rolls_gap_is_the_two_contracts_prices_of_one_minute() {
+    let btc = || {
+        vec![
+            def_of(1, "BTCF4", "BTC", b'F', "2024-01-26T16:00:00", 0.25),
+            def_of(2, "BTCG4", "BTC", b'F', "2024-02-23T16:00:00", 0.25),
+        ]
+    };
+    let day = "2024-01-22";
+    // The front month's first minutes, 10 higher each; the day after, both
+    // months once.
+    let front = |minutes: &[i64]| -> Vec<(&str, u32, i64, f64, u64)> { minutes.iter().map(|&m| (day, 1u32, m, 40_000.0 + 10.0 * m as f64, 1u64)).collect() };
+    let next_day = [("2024-01-23", 1u32, 0i64, 41_050.0, 1u64), ("2024-01-23", 2, 0, 41_600.0, 50)];
+    let read = |first: Vec<(&'static str, u32, i64, f64, u64)>| {
+        let bars: Vec<_> = first.into_iter().chain(next_day).collect();
+        let (f, report) = futures(&minute_read(btc(), &bars), &Options::default()).unwrap();
+        (f, report.roots["BTC"].clone())
+    };
+    // Both print in the sixth minute; the front month prints again five
+    // hours later.
+    let mut bars = front(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    bars.extend([(day, 1, 300, 41_000.0, 1), (day, 2, 2, 40_520.0, 50), (day, 2, 5, 40_555.0, 50)]);
+    let (f, root) = read(bars);
+    assert_eq!(root.rolls, vec!["2024-01-23 BTCF4 -> BTCG4, gap 505".to_string()]);
+    assert_eq!((root.gaps_same_minute, root.gaps_at_or_before, root.gaps_apart.len()), (1, 0, 0), "{:?}", root.gaps_apart);
+    let p = column(relation(&f, "future.close"), "P");
+    assert_eq!((p[0], p[10], p[11]), (40_505.0, 41_505.0, 41_600.0));
+    assert_eq!(column(relation(&f, "continuous"), "adjustment")[..11], [505.0; 11]);
+    // No minute of both: the next month's close before the front one's
+    // last bar, not its close five hours after it.
+    let mut bars = front(&[0, 1, 3, 4]);
+    bars.extend([(day, 2, 2, 40_520.0, 50), (day, 2, 300, 41_500.0, 50)]);
+    let (_, root) = read(bars);
+    assert_eq!(root.rolls, vec!["2024-01-23 BTCF4 -> BTCG4, gap 480".to_string()]);
+    assert_eq!((root.gaps_same_minute, root.gaps_at_or_before), (0, 1));
+    assert_eq!(root.gaps_apart, vec!["2024-01-23 BTCF4 -> BTCG4, -2 min".to_string()]);
+    // The next month's only bar of the session is after the front one's
+    // last: the two last closes, 296 minutes apart.
+    let mut bars = front(&[0, 1, 3, 4]);
+    bars.push((day, 2, 300, 41_500.0, 50));
+    let (_, root) = read(bars);
+    assert_eq!(root.rolls, vec!["2024-01-23 BTCF4 -> BTCG4, gap 1460".to_string()]);
+    assert_eq!((root.gaps_same_minute, root.gaps_at_or_before), (0, 0));
+    assert_eq!(root.gaps_apart, vec!["2024-01-23 BTCF4 -> BTCG4, 296 min".to_string()]);
+}
+
+/// NIY's stream for the point-value tests: one contract, a bar a day on
+/// five days.
+fn niy_stream() -> Vec<u8> {
+    let days: Vec<RollDay> = ["2024-03-11", "2024-03-12", "2024-03-13", "2024-03-14", "2024-03-15"]
+        .into_iter()
+        .enumerate()
+        .map(|(d, day)| (day, vec![(1u32, 1i64, 10u64, 38_000.0 + 5.0 * d as f64)]))
+        .collect();
+    roll_stream(vec![def_of(1, "NIYM4", "NIY", b'F', "2024-06-13T21:00:00", 5.0)], &days)
+}
+
+/// E-214: a root quoted in another currency has a point worth that day's
+/// exchange rate, and one constant for the whole history is wrong by the
+/// rate's drift (the yen: 80 to the dollar in 2011, 150 in 2024). A dated
+/// series states the root's point value by day: a session's day takes the
+/// value in force on it. The contract's terms and the instrument's
+/// multiplier are one number each: the value in force when the contract's
+/// terms were first known (the series' first where that is earlier), and
+/// the root's last session's.
+#[test]
+fn a_root_quoted_in_another_currency_takes_its_point_value_by_day() {
+    let mut raw = Raw::default();
+    raw.add_dbn(&niy_stream(), "niy").unwrap();
+    let dated = |series: &[(&str, f64)], constant: Option<f64>| Options {
+        point_series: BTreeMap::from([("NIY".to_string(), series.iter().map(|(d, v)| (t(d), *v)).collect::<Vec<_>>())]),
+        point_values: constant.map(|v| ("NIY".to_string(), v)).into_iter().collect(),
+        ..Options::default()
+    };
+    // 500 yen a point at 0.0068, 0.00675 and 0.0067 dollars the yen.
+    let series = [("2024-03-08", 3.4), ("2024-03-12", 3.375), ("2024-03-15", 3.35)];
+    let (f, report) = futures(&raw, &dated(&series, None)).unwrap();
+    let pv = relation(&f, "future.point_value");
+    assert_eq!(column(pv, "V"), vec![3.4, 3.375, 3.375, 3.375, 3.35]);
+    assert_eq!(times(pv, "T"), ["2024-03-11", "2024-03-12", "2024-03-13", "2024-03-14", "2024-03-15"].map(t).to_vec());
+    assert_eq!(report.roots["NIY"].point_values_dated, 5);
+    // The contract was listed before the series starts: its terms state the
+    // series' first value. The root's multiplier is the last session's.
+    assert_eq!(column(relation(&f, "future_spec"), "point_value"), vec![3.4]);
+    let multiplier = |f: &Fetched, key: &str| f.terms.iter().find(|x| x.key == key).unwrap().multiplier;
+    assert_eq!((multiplier(&f, "NIY.v.0"), multiplier(&f, "1")), (Some(3.35), Some(3.4)));
+    // Without the series, the definition's size on every day, as before.
+    let (bare, report) = futures(&raw, &Options::default()).unwrap();
+    assert_eq!(column(relation(&bare, "future.point_value"), "V"), vec![50.0; 5]);
+    assert_eq!((report.roots["NIY"].point_values_dated, multiplier(&bare, "NIY.v.0")), (0, Some(50.0)));
+    // The prices are the same either way.
+    assert_eq!(relation(&f, "future.close"), relation(&bare, "future.close"));
+    // A series that starts after the root's first session: the days before
+    // take the root's stated value, and without one the read is refused.
+    let late = [("2024-03-13", 3.375)];
+    let (f, report) = futures(&raw, &dated(&late, Some(3.3333))).unwrap();
+    assert_eq!(column(relation(&f, "future.point_value"), "V"), vec![3.3333, 3.3333, 3.375, 3.375, 3.375]);
+    assert_eq!(report.roots["NIY"].point_values_dated, 3);
+    let err = futures(&raw, &dated(&late, None)).unwrap_err().to_string();
+    assert!(err.contains("the point values of NIY by day start on 2024-03-13") && err.contains("session of 2024-03-11"), "{}", err);
+}
+
+/// E-214: `--point-value-series FILE` of an ingest, lines of
+/// `ROOT,YYYY-MM-DD,VALUE`: the store answers each day's value, the note
+/// and the report count the sessions that took one, and a file that is not
+/// such lines is refused before anything is written.
+#[test]
+fn the_point_value_series_option_of_an_ingest_is_read_noted_and_stored() {
+    let dir = scratch("point-series-cli");
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    std::fs::write(dir.join("niy.dbn"), niy_stream()).unwrap();
+    std::fs::write(
+        dir.join("pv.csv"),
+        "# root,day,dollars a point\nNIY,2024-03-08,3.4\nNIY,2024-03-12,3.375\n\nNIY,2024-03-15,3.35\nRY,2024-03-08,850\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> (Option<i32>, String, String) {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_abt-data")).args(args).output().expect("abt-data runs");
+        (o.status.code(), String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+    let ingest = |store: &str, series: &str| {
+        run(&[
+            "ingest",
+            "--store",
+            &path(store),
+            "--adapter",
+            "databento",
+            "--from",
+            &path("niy.dbn"),
+            "--point-value-series",
+            &path(series),
+            "--report",
+            &path("report.json"),
+        ])
+    };
+    let (code, out, err) = ingest("store", "pv.csv");
+    assert_eq!(code, Some(0), "{}\n{}", out, err);
+    assert!(err.contains("note: NIY: 5 of 5 sessions take their day's point value from --point-value-series"), "{}", err);
+    assert!(!err.contains("note: RY"), "a root the read does not hold is passed over: {}", err);
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path("report.json")).unwrap()).unwrap();
+    assert_eq!(v["roots"]["NIY"]["point_values_dated"].as_u64(), Some(5), "{}", v);
+    let (code, rows, err) = run(&["query", "--store", &path("store"), "future.point_value over 2024-03-10..2024-03-16"]);
+    assert_eq!(code, Some(0), "{}\n{}", rows, err);
+    let with = |value: &str| rows.lines().filter(|l| l.contains(value)).count();
+    assert_eq!((rows.lines().count(), with("| 3.4 |"), with("| 3.375 |"), with("| 3.35 |")), (2 + 5, 1, 3, 1), "{}", rows);
+    // Lines that are no series: a day out of order, a value that is no
+    // positive number, a line of two fields, a date with a time.
+    for (bad, why) in [
+        ("NIY,2024-03-12,3.4\nNIY,2024-03-08,3.3\n", "a day not after the root's day before"),
+        ("NIY,2024-03-12,0\n", "no positive finite value"),
+        ("NIY,3.4\n", "not three fields"),
+        ("NIY,2024-03-12T10:00:00,3.4\n", "no root or no date"),
+    ] {
+        std::fs::write(dir.join("bad.csv"), bad).unwrap();
+        let (code, _, err) = ingest("refused", "bad.csv");
+        assert_eq!(code, Some(2), "{}: {}", why, err);
+        assert!(err.contains(why) && err.contains("bad.csv line"), "{}: {}", why, err);
+        assert!(!dir.join("refused").exists(), "{}", why);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

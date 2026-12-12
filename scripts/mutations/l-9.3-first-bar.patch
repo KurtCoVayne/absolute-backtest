@@ -1,0 +1,16 @@
+# proposition: 08-levels L-9.3: the view is read at the last bar of an instrument's session so far
+# mutation: the view is read at the session's first bar
+# test: cargo test -p abt-tests --test universe_last_bar
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -2111,7 +2111,7 @@
+                         return Ok(vec![]);
+                     };
+                     if last_bar {
+-                        return Ok(self.domains.get(&Cal::Base).and_then(|d| d.range(open + 1..=label).next_back().copied()).into_iter().collect());
++                        return Ok(self.domains.get(&Cal::Base).and_then(|d| d.range(open + 1..=label).next().copied()).into_iter().collect());
+                     }
+                     return Ok(self.domains.get(&Cal::Base).map(|d| d.range(open + 1..=label).copied().collect()).unwrap_or_default());
+                 }

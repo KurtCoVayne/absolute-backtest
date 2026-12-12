@@ -72,6 +72,13 @@ batch driver agree on every corpus program. Each bless since:
   - `total_return_momentum`, which sizes on compounding equity. Its fills
     from the ex-date of 2023-04-17 on and its final cash change too.
 
+- **E-217, E-218 (the round trips and the state library across a split).**
+  `study/metrics.json`: the trade rows (`trades`, `profit_factor_trades`,
+  `win_rate`) of ten programs, now counting the synthetic market's split
+  and their reversals (E-217). `trailing_stop.txt`, its line of
+  `program_hashes.tsv` and its study record: its stop no longer fires on
+  the second name's split day (E-218).
+
 ## Kernel
 
 - **E-2 (K-4.2, K-5.8; the `moc` and `moo_moc` orders).** "`session_open` and
@@ -4212,6 +4219,1096 @@ batch driver agree on every corpus program. Each bless since:
   refused, since it answers a key's last row whatever its values
   (`cli.rs::tests::a_where_beside_a_key_filters_the_keys_rows`;
   `scripts/mutations/e-209-keyed-where.patch`).
+- **E-220 (D-5.1, D-5.3, E-157, E-158, 08-levels L-7.1; a relation the
+  run reads only through its levels was carried by the stream row by
+  row).** A program that asks bars finer than it decides on received
+  every base row of every bar relation, and the fold dropped at its door
+  those only delivered literals read (E-158). Protocol 1.5 adds
+  `StreamSpec.counted`: a relation named there takes its places in the
+  canonical order and is not sent, so every event the stream sends has
+  the seq it has in the stream that carries the relation, and a late
+  record, a checkpoint's cursor and a cut mean the same event in both.
+  The kernel names there every relation it leaves (`Kernel.left`). A
+  spec without the field has the canonical form it had (`canonical.rs`,
+  `ADDED`). The kernel holds no tuple of such a relation, so the run's
+  coverage entry carries `on_levels` (absent from its JSON when false)
+  and the coverage report says `read through its levels: the stream
+  counts its tuples and carries none` where it said `EMPTY: no tuple at
+  all`; `abt run` names the levels on its error stream where it starts
+  (A012; `cli_options.rs`,
+  `a_run_names_the_levels_it_reads_in_place_of_the_base_rows`).
+- **E-221 (D-6.1, E-177, 08-levels L-3 G5, L-7.2; a maximum the executor
+  folds from its first row, and a bucket that is each instrument's own).**
+  Protocol 1.5 adds two fields to `AggregateRequest`. `ordered`: a row
+  whose value the order leaves out, a NaN or the negative zero that
+  equals the positive one, is counted inexact, because over the others a
+  maximum or a minimum is one value wherever a fold starts and the
+  executor's accessor folds from the bucket's first row with
+  `f64::max`. `own_buckets`: the bucket calendar is each entity's own,
+  read from a relation of labels the view names, so that a session of
+  one instrument is its bucket whatever the others' labels. A request
+  without them keeps its cache key.
+- **E-222 (K-5, E-157, E-158, 08-levels L-4.3, L-5; the executor read
+  every bar of the decision bucket from its base rows).** The simulator's
+  accessors fold the decision bucket's rows: price `last`, volume `sum`,
+  open `first`, high `max`, low `min`. Each is now asked of the data
+  layer as a level on the decision calendar and kept in a store of the
+  kernel's (`level.<relation>.<function>`), shared with a rule's
+  delivered literal that asks the same request; the accessor reads the
+  store's row and, the fold of a sum starting at `0.0`, returns `0.0 +
+  level`. `Executor::reads_bars` names the relations read through the
+  accessors alone; for a future these are the five bars, the others
+  still read by name. A level read at an instant that is no decision bar
+  halts the run (`off_level_read`). The warm-up of derived relations
+  (`prepare_workers`) skips a rule that reads a relation left for its
+  levels: it derived a product whose factor E-158 dropped, which nothing
+  read before.
+- **E-223 (E-221, A-D56, 08-levels L-7.2; the labels of each instrument's
+  own buckets).** The kernel puts each instrument's sessions under the
+  run's namespace (`kernel.<run>.own_label`) and names the relation in
+  the view of a request that asks own buckets. E-177's rule that such a
+  bucket is delivered only when no label cuts a session is replaced by
+  it: the bucket asked is the session, and is delivered. E-177's two
+  guards on the answers read stay and can no longer fire in a replay
+  (the pass answers at an instrument's own labels only, and each answer
+  is its session's), so their mutation patches are retired;
+  `e-177-cut-session-delivered.patch` now takes the own buckets away and
+  the session test fails under it.
+- **E-224 (E-157, E-183, 08-levels L-6.2; a run with a cut delivered
+  nothing).** A cut the run finds is a decision barrier, which has a seq
+  in the stream with the answers as in the one without: the run reads
+  its levels and the cut's seq is found again in the stream it reads. A
+  cut the caller gives as a seq still reads every answer as a table. The
+  kernel service keeps every relation when its caller may read the
+  kernel after the run (`read_after_any` when the stores are not
+  trimmed), as E-158's contract asks; the tests' helpers declare it.
+- **E-225 (E-157, 08-levels L-4.2; a view on a calendar finer than the
+  decision calendar was answered as a table).** Where the calendar's
+  periods and bound labels are refined by the decision calendar's
+  (`Cal::refines`, `schedule[decision] ⊆ schedule[calendar]`), every
+  bucket a rule on it reads is closed at each decision barrier, and its
+  answers are delivered: five three-minute bars accumulated on a
+  fifteen-minute clock are read as three-minute rows.
+- **E-226 (E-69, D-5.4, D-5.5, K-4.4, 08-levels section 10; a live
+  session and the replay of its recording read every base row).** E-69
+  turned the pushed aggregates off for both runs of a session because a
+  pushed answer is the bucket's end's. Protocol 1.5 adds
+  `StreamSpec.levels` (`LiveLevel`) and `StreamSpec.covers`
+  (`LiveCover`): the live stream makes each level of the decision
+  calendar at that calendar's barrier, over the rows the session has
+  accepted, under the run's namespace and the session's source, and
+  counts the covered relations. A bucket no level answers exactly is put
+  as its rows; a row accepted after its bucket's barrier is sent where
+  it stands and its bucket's levels are made again, or withdrawn with
+  the bucket's rows following. The kernel reads a level's row where the
+  stream put one and solves the window over the rows it holds besides
+  (`ExecConfig::session_levels`, `SessionTuple`), and logs the late row
+  with the seq the run on rows gives it. With levels the live loop wakes
+  once a decision bar, and barriers due at one instant are one cycle. A
+  session's levels are those of the decision calendar over one relation;
+  a finer calendar, a product and each instrument's own sessions are
+  solved from rows as before, and a pushed answer read as a table stays
+  off (E-69 stands for it). A bucket whose decision barrier is emitted
+  before the base barrier of one of its own labels (the decision
+  calendar's grace the shorter) is put as its rows: a run on rows reads
+  a bucket at the labels its stream has closed (K-4.2), and its
+  accessors every row held, which no one level row is. As built: a
+  cycle's instant is past the cycle before's; a stream with covers has
+  the covered relations' columns in its events and another stream id,
+  in a replay too; a live stream that makes levels starts at the
+  session's first barrier (`from_seq` above 1 is refused, as is a level
+  relation that already holds rows under the session); the recorded
+  clock and the level relations are Parquet relations a put rewrites a
+  partition of, so a cycle's puts are still in the order of the session
+  so far (08-levels L-10.5); a run under the broker's executor names
+  every stored relation read and stays on rows. `abt-data` tests
+  `live_levels` (eight), `abt-tests` `live_levels` (five).
+- **E-227 (Q-3.1, 08-levels L-8.2; the query layer read whole relations
+  for a window, a count and a panel's tail).** A feed statistic's window
+  is asked as the scan's span where the scan's time is the one the
+  statistic keeps rows by; a run's decisions are counted where they are
+  stored; a run's holdings are read only by the metrics that use them
+  (`Run::read_trading` for the rest); a forward return's prices are read
+  from the first time one is taken at. Each is the whole read's rows
+  that its reader kept (`query_reads.rs`).
+- **E-228 (ST-9, S4, 08-levels L-7.3; a finding, not a change).** A hot
+  relation's ingest refuses a batch whose coarser ladder levels would
+  hold a row received after its bucket's end: a row of a hot bar relation
+  that arrives more than its bucket late is refused by the ladder's own
+  check. `abt-data/tests/levels.rs` therefore receives a hot relation's
+  rows within their day. Whether the refusal is the intended contract of
+  S4 or a defect of the hot ingest is not settled here; it is reported
+  to the engine's flaw review, and it is why a ladder is not yet a
+  source of levels (L-7.3).
+- **E-229 (D-5.3, E-99, E-138, ST-5, 08-levels L-7.4, L-7.5; a run on
+  levels still read every base row twice more).** Measured on the ES
+  template after E-220: tuples 214 times fewer, time a quarter less. Bind
+  read every row of each relation read at its own bars to make the set of
+  their times when the universe is a few named instruments (E-99's one
+  series each), and the stream read every row of a counted relation, a
+  partition at a time, to count it. Neither needs a value. (1) The count
+  reads instants: `Store::partition_instants`, for a published hot
+  version `HotVersion::instants` (the labels an instrument's presence
+  marks and the receipt residual, every revision at its own receipt, the
+  stream's cuts applied; no value lane decoded, no row made); a hot
+  version with appended rows and a Parquet version give their rows'
+  instants as before. (2) Bind asks a scan that names the time column
+  with the instruments as its predicate, and E-138's column read now
+  answers a published hot version's time and instrument from its
+  presence (`HotVersion::marked`), where E-138 declined every hot scan.
+  Each is held equal to the row read it stands in for
+  (`abt-data/tests/column_reads.rs`:
+  `the_instants_a_partition_is_counted_by_are_those_of_its_rows`,
+  `a_scan_of_a_hot_relations_times_is_answered_from_its_presence_as_the_row_read`);
+  falsified by `scripts/mutations/l-7.4-instants.patch` and
+  `l-7.5-presence.patch`. A census kept by the pass, with which the count
+  would read no row of a bucket no key falls inside, is specified and not
+  built (L-7.6). Found with it: eleven older mutation patches no longer
+  applied to the code E-220 to E-226 had moved (E-99, E-156, E-157,
+  E-158, E-177, Q-2.1). Nine are written again on the code as it is and
+  fail their tests as before; `e-158-companions` passed its test, the
+  executor reading the companions through levels (E-222), until
+  `fold.rs` gained the case it guards (a rule's delivered answer the
+  only rule reader of `high` while the executor's ordered maximum has an
+  inexact row); the two of E-177 are retired (E-223).
+- **E-230 (D-4.1, K-5.4, E-99, E-116, P-1.5, 08-levels L-7.7; the roots'
+  contracts were read a row a bar).** Measured after E-229 on the 26-root
+  futures template: of 19.7 s, 5.9 s were one answer, `continuous` whole
+  (33,249,167 rows, one a minute a root), and the table built of it was
+  most of the kernel's 4.8 GB; for ES alone 1,627,201 rows of a fact
+  that changes some seventy times. The simulator asks the table one
+  thing: the entry that holds at a bar as a barrier has received it. (1)
+  `Roll::changes` keeps a root's table at its changes: an entry is left
+  out when the one before it has its contract and adjustment, was
+  received no later and is of an earlier bar; Theorem L-7.7 shows the
+  entry that holds, the one a first barrier measures a roll against and
+  every roll of a walk of barriers to be the whole table's. (2) Protocol
+  1.5 gains `QueryRequest.changes`: a `series`, a `scan` or a `catalog`
+  answered without the rows that repeat the row before them of the same
+  instrument (`abt-data/src/changes.rs`), every column compared, an
+  answer out of time order or keyed by more than an instrument given
+  whole. Bind asks `continuous` so; a service without the field answers
+  every row and the kernel keeps the changes itself. `roll_at` is
+  `Roll::at`, unchanged. Tests: `abt-tests/tests/roll_changes.rs` (the
+  theorem on 4,000 generated tables, every bar and barrier, walks of
+  barriers), `abt-data/tests/changes.rs` (the answer against the
+  definition form by form and under receipt bounds, the edges of a
+  gather, the answers given whole), `abt-tests/tests/futures.rs`
+  (`a_roots_contracts_are_read_at_their_changes`: three rows asked of
+  twenty, the same roll). Falsified by `scripts/mutations/l-7.7-*.patch`
+  (seven).
+- **E-231 (language-v2 7.1, K-4.4, 06-performance 3.1, 08-levels L-9.3;
+  the universe on a coarser calendar was derived at every base bar).**
+  Found by sampling R8L's kernel after E-230 (08-levels, section 12): a
+  third of its CPU derived `universe@session`, which the checker writes
+  as the count of the bars of a session's bucket at which `universe`
+  holds, so `universe` and the instruments table were derived at each
+  of 2,484,727 minutes for an answer a session; and a quarter walked,
+  at every base barrier, two lookbacks whose answers move once a
+  session or a day. (1) Where the universe's rules show that an
+  instrument in it at a bar of a bucket is in it at every later bar of
+  the bucket (`analysis::levels::universe_holds_on`: constant tables,
+  `session_of` of the rule's own instrument and bar on the instruments'
+  own sessions, lower bounds on the bar), the view's bucket window
+  ranges over the bucket's last bar (`CompiledRule::last_bar`,
+  `Kernel::window_times`); Proposition L-9.3 shows the view to be the
+  same set at every instant it is derived at, inside an open bucket
+  too. Guard G6 (each instrument's sessions apart) is proved on the
+  kernel's sessions where a rule reads `session_of`; a universe the
+  guard does not admit, and every universe under `--no-pushdown`
+  (`ExecConfig::last_bar`), is evaluated as written. The compiler
+  states it: warning A013, rewrite R10. What changes is not a result:
+  the counts of derivations of `universe` and of the tables in the
+  coverage report, and the count `abt explain` shows for the view's
+  rule. (2) `Kernel::trim_stores` keeps each rows window's walk back
+  (`rows_back_from`) until the window's calendar, or an instrument's
+  own, has a label after the bar it was walked from
+  (`rows_back_until`, `Kernel::rows_back_trim`), as `evict_memo` keeps
+  its own since E-184. The walk from a bar reads the labels at or
+  before it of the calendar and of each instrument, so the walk kept is
+  the walk from a later bar when the calendar has the labels it had (it
+  only gains them, so the same count) and none of those known lies
+  between the two bars. Neither condition follows from the other: a
+  run's calendars gain their labels as their barriers come, and its
+  instruments' sessions, and every label of a kernel loaded whole, are
+  held ahead of the bar. `SimExecutor::retention_floor` reads the days of
+  the executor's bars from an index kept as the bars come
+  (`SimExecutor::note_days`) and walks them only where the index is not
+  of those bars (an executor read from a checkpoint, before its next
+  bar). Debug builds make both walks beside what is kept and compare.
+  (3) Bind asked the times of the five relations read at their own bars
+  one after another, and for a clock at an offset in the session read
+  `close` whole once more, a series an instrument, for the bars each
+  instrument printed at: 199.6 million rows for 2,484,733 labels. The
+  relations are asked together, each on a thread (`BASE_THREADS`), each
+  answer sorted and made a set as it comes and the sets merged in the
+  relations' order, a refusal being the first in that order; and the
+  scan of `close` names the instrument beside the time, so that its
+  answer is the prints too (L-7.5). Debug builds read the rows as
+  before and compare the prints.
+  Tests: `abt-tests/tests/universe_last_bar.rs` (R8L as written against
+  R8L at the last bar: the run, the view at every session's label and
+  inside an open session with the universe opening inside it; the
+  rules the guard refuses; sessions one inside another; a table's
+  universe on a shared calendar), `abt-tests/tests/retention.rs` (the
+  trimmed runs, with the walks compared at every bar; the kept walk's
+  two conditions each alone, `the_trims_walk_back_is_walked_again_*`);
+  the prints by
+  every test that binds a clock at an offset (`tv.rs`'s golden R8L,
+  `retention.rs`, `universe_last_bar.rs`). Falsified by
+  `scripts/mutations/l-9.3-*.patch` (five), `p-3.1-*.patch` (four) and
+  `l-7.5-prints.patch`.
+- **E-237 (06-performance 3.1, 3.5; a rows window asked behind its
+  group's last bar was walked afresh each time).** Found by MW14's
+  barriers' times on real history: its first trading week took 27.4 of
+  its 122 seconds. Before `first_trade` the book derives nothing; at its
+  first trading week the latch recurses over the year before, and
+  `clenow`, `ma` and `eligible`, whose groups that week had opened, were
+  asked one week lower each time, each request answered by a new walk
+  of 28 to 96 weeks made for it and dropped (262,598 walks). Such a
+  request is now served from the group's state where the walk from the
+  bar asked would solve only bars the state holds (Proposition 3.3), and
+  otherwise the state is extended below by exactly the part of that walk
+  it lacks, solved in the walk's orders, so that it halts where the walk
+  halts (Proposition 3.4); with the two-pass reduction and the whole
+  history only (the guard of 3.5), `ExecConfig::rows_backward` on.
+  Debug builds make the walk beside each request served from a state and
+  compare. What changes is not a result: the walk and solve counters and
+  the coverage counts of what a walk's solves call. Tests:
+  `abt-tests/tests/rows_backward.rs`. Falsified by
+  `scripts/mutations/p-3.5-*.patch` (four).
+  With it, from R8L's profile: a base bar at which no instrument's clock
+  strikes has no observed row of a relation on the decision calendar
+  (E-167), and `outputs::observe_from` no longer clones each observed
+  relation's description and resolves its `where` there (2,484,733 bars
+  a run); the rows are those computed before. Falsified by
+  `scripts/mutations/e-167-quiet-bar.patch`.
+  Measured on the pipeline machine with nothing else running, the build
+  before and the build with it interleaved: MW14 107.9 and 110.4
+  seconds before, 88.3 and 87.1 after (the first trading week 25.7
+  seconds before, 2.9 after); R8L 152.0 before, 147.3 after; the same
+  returns bytes in every run.
+- **E-219 (language-v2 3.1 and Definition 3.2, A-D46, E-105, E-108, E-176,
+  08-levels L-6.1; the civil calendars of futures were UTC periods).**
+  Found by the data audit on the futures store. `days`, `weeks(n)`,
+  `months(n)` and `years(n)` keyed each base bar by the UTC date of its
+  label (`time::period_key`: `day_key`, a Monday-00:00-UTC week, the UTC
+  month), whatever the class, and the kernel made each calendar's labels
+  the last base bar of each key (`Kernel::build`, the civil domains). A CME
+  Globex session opens at 18:00 New York the evening before (22:00 or
+  23:00 UTC) and closes at 17:00, so on futures a `days` bar held two
+  sessions' parts and closed one to two hours into the next session,
+  with a stub "day" of Sunday evening every week; a `weeks(1)` bar took in
+  the next trading week's Sunday-evening open and closed at its Sunday
+  23:59 UTC price; a month took in its next month's first evening. A-D46
+  states futures days by trade date; E-105 had noted the UTC day for the
+  hot store's ladder alone. On ES 2018 to 2024, 361 of 366 engine weeks
+  ended on a Sunday and 357 of 364 weekly closes differed from the
+  trading week's close, by 10.8 points on average (USD 542 a contract),
+  141.75 at most (the week labelled 2020-03-08 23:59 closed at 3,641.50
+  against Friday 2020-03-06's 3,783.25), 19 of 363 weekly returns of the
+  wrong sign; 54 of 82 monthly closes differed (5.2 points on average, 32
+  at most); 37 of the store's 50 roots had a session cut by a UTC Monday
+  every week, and 3,905 of 8,459 root-months a session cut by the month's
+  end. Now a class that trades in sessions (the class has a `session`
+  relation: futures; `Program::trade_dates`, set by the checker) files a
+  bar of its civil calendars under its trade date, `trade_date(t) =` the
+  New York date of `t + 6h15m`, the date the bar's time falls on once
+  moved past the session break at 17:45 New York
+  (`abt_wire::scalar::trade_day`, `TRADE_DATE_BREAK`): a day is a trade
+  date, a week the Monday-based week of the trade date (the session that
+  opens on Sunday evening is Monday's, in Monday's week), a month or a
+  year that of the trade date (`time::period_key_on`, `time::civil_day`).
+  Years change with the rest because a month of trade dates is no union
+  of UTC years (Monday 2024-01-01's session opens on December 31's
+  evening), and `Cal::refines` says months refine years. `day_start(T)`
+  and `month_start(T)` compare the same keys, so that they agree with
+  `days` and `months(1)` (on a sessions calendar of a CME root nothing
+  moves: a session's label is on its trade date). It is one boundary for
+  every instrument, so the civil calendars stay shared, not per
+  instrument. For every CME root the trade date is the date of the bar's
+  own session's label (a session runs 18:00 to 17:00 New York, inside one
+  trade date, and the adapter cuts sessions at the same 17:45 break), so
+  `days` on futures is the sessions, labelled at each session's last bar;
+  a session longer than a day (BTC and ETH, around the clock since June
+  2026) is cut into its trade days, each 24 hours its own. The key is
+  monotone in time (New York's date never steps back; its clock repeats
+  01:00 to 02:00 inside one date), so a label is still the last base bar
+  of its key and a bucket the bars after the label before it. New York's
+  clock is one function of the workspace (`abt_wire::scalar`:
+  `new_york_offset_at`, `new_york_offset_on`), which the futures adapter
+  now reads for its break and its windows (E-176) in place of its own
+  copy; it applies the US rules since 1967 where the copy applied 2007's
+  to every year, which moves nothing the futures store holds (it starts in
+  2010). Equities keep their keys: a daily bar is labelled at its date's
+  00:00 UTC and a minute bar between 09:00 and 21:44 UTC, each on its own
+  date under either rule, and the rule is not applied to their class.
+  The data layer has no key of its own to change: the aggregate pass and
+  a bucket read alone (`agg.rs`: `bucket(C)`, `BucketSpan`) cut a
+  calendar's buckets at the labels the kernel puts under the run's
+  namespace (`kernel.<run>.calendar_label`, `bind::stream_spec`), `(ℓ_prev,
+  ℓ]`, as the kernel's own buckets are (`Kernel::decision_bucket`), so a
+  level and the rows it summarises share one key (L-6.1) by construction;
+  the store's partitions stay UTC days and months (`store::bucket_span`),
+  and a trade day crosses a UTC day and the last evening's session of a
+  month crosses a UTC month, which the pass reads across. Its cache key
+  holds the clock's version, so no answer cut at the old labels is read
+  again. Nesting (L-2.3a, L-9.2: a coarser level made of a finer one,
+  specified, not built): weeks, months and years of trade dates nest in
+  trade days, and trade days in sessions only where a session is at most
+  one trade day; over BTC's and ETH's 24-hour sessions a day level cannot
+  be made of session levels. Guard G6 (each instrument's sessions apart,
+  L-9.3) is about each instrument's own sessions and is unchanged.
+  What changes for existing results: futures programs that use `days`,
+  `weeks(n)`, `months(n)` or `years(n)` (as the clock, a view's calendar,
+  a rule's calendar or a window's), or `day_start` and `month_start` on a
+  futures base calendar: their labels, so their bars, decision times,
+  fills and returns. A daily futures book on `days` decides at each
+  session's last bar (17:00 New York) where it decided at the UTC day's
+  last bar (23:59 UTC, two hours into the next session) and on a Sunday
+  stub day besides; a weekly book decides at Friday's session close, not
+  at Sunday 23:59 UTC. The audit's ES week of 2024-03-04: its bar was
+  labelled 2024-03-10 23:59 (a Sunday) and closed at 5,795.75, the Sunday
+  evening's last price; it is now labelled 2024-03-08 22:00 and closes at
+  5,800.00, Friday's session close, and the week of 2024-03-11 has its
+  bar in a run that ends on Friday 2024-03-15, where it had none. Not
+  changed: `sessions` and `sessions of "ROOT"`, `minutes(n)` and
+  `hours(n)` (UTC periods by E-124), the base calendar, a clock at an
+  offset in the session, daily session bars (`need bars @1d`, E-105:
+  labelled at the session's close, on its trade date), and every equity
+  and option program. Open, outside this change: a run's report on
+  `days` that is not its decision calendar still groups a futures run's
+  bars by UTC date in the query layer (`metrics::grouped`), and its
+  sessions days map a bar to the first session day on or after the bar's
+  UTC date (E-186), which puts a bar after 18:00 New York in the session
+  before its own; the simulator's daily limits count UTC days
+  (`sim/limits.rs`). Tests: `abt-wire` `scalar::tests::{new_yorks_clock_follows_the_us_rules,
+  a_trade_date_turns_at_the_session_break_in_new_york}` (the break in
+  winter and summer, months and years turning inside a session, the
+  equities' dates kept every day of thirty years, the key monotone minute
+  by minute across both changes of the clock); `kernel/time.rs`
+  `tests::a_class_that_trades_in_sessions_keys_its_civil_periods_by_trade_date`;
+  `abt-tests/tests/level_runs.rs`: `a_futures_day_week_and_month_are_of_trade_dates`
+  (a Globex market of two roots, sessions 18:00 to 17:00 New York across
+  the change to daylight time: a day is a session, its open the Sunday
+  evening's first bar and its close the session's last; six weeks, each
+  from a Sunday evening to a Friday close; March from February 29's
+  evening, April from March 31's), `day_start_and_month_start_on_futures_are_of_trade_dates`,
+  `a_futures_run_on_trade_dates_reads_levels_as_the_rows` (books on
+  `days`, `weeks(1)` and `months(1)` on levels, on the rows and with no
+  pushdown, bit for bit, the minutes partitioned by UTC day; on `days`
+  also cut at April 1's label, whose session opened on March 31's
+  evening), `an_equity_run_keeps_its_civil_periods` (an equity book on
+  `days` reading weekly and monthly closes is the same run, byte for
+  byte, with the trade dates' keys). Falsified by
+  `scripts/mutations/e-219-trade-dates.patch` and
+  `e-219-day-start.patch`.
+- **E-232 (language-v2 3.5 and Proposition 3.4, compiler design 3.10; a
+  `lag` by a clock duration on a session label stepped whole sessions,
+  and nothing said so).** Found by the audit on real data (confirmed
+  findings 1, 5 and 97). `session_of(A, T, S)` binds the label of T's
+  session, its last traded bar, and the sessions calendar holds only the
+  labels, so `lag(S, d, S0)` binds the latest label at or before S − d
+  (`kernel/eval.rs`, `Builtin::Lag`): for a clock duration shorter than a
+  session, the session before, the same for `1min` as for `8h`. A
+  model-written study program, `breakout_check_moc`, wrote "the last 8
+  hours of the session" as `lag(S, 8h, Start), lag(S, 1h, End), T >=
+  Start, T < End`: on NQ at 2024-04-10 15:00, S is 2024-04-10 21:00 and
+  Start and End are both 2024-04-09 21:00, so the entry window held at
+  no bar, the program never traded, and it checked clean. The kernel
+  does what section 3.5 says of the sessions calendar (`prev`, `rows` and
+  windows step the instrument's own sessions); the documents did not say
+  it of `lag`, and nothing warned. The semantics are kept. [D] The
+  analysis warns A014 (`analysis/meaning.rs::session_lags`) on a `lag`
+  whose anchor `session_of` binds in the rule or the elaborator puts on a
+  sessions calendar (`Program::var_cals`: a key on `sessions` or
+  `sessions of "R"`, a label `prev` or `lag` steps from one), and whose
+  length has a clock part (`h`, `min`, `s`), written as a literal or a
+  parameter's default or range bound. A whole number of days or months
+  is not warned: on a session label it is the session a calendar day (a
+  month) back, which is what it says (`lag(S, 1d)` is the session
+  before, Friday's over a weekend); a clock part only picks which earlier
+  label the as-of rule lands on, and an author who writes one means a
+  time. The warning names the forms that mean a time: `T1 in session(T,
+  [a, b))`, offsets from the session's open, and `lag(T, d, T0),
+  session_of(A, T0, S0)`, the session of the bar d back. It changes no
+  plan and no result: it is in the analysed stage, among the verifier's
+  tier-1 obligations as a warning, and printed where `abt run` starts
+  (`cli.rs`) whatever the run's options. `language-v2.md` 3.5 now states
+  `lag` on a session label. No corpus program warns (R8L steps its label
+  with `prev`). Tests: `abt-tests/tests/analysis.rs::a_lag_by_a_clock_duration_on_a_session_label_warns`
+  (the audit's rule, a length through a parameter, a key on the sessions
+  calendar), `::the_forms_that_work_on_sessions_do_not_warn`,
+  `::the_corpus_programs_that_warn_a014_and_a015`. Falsified by
+  `scripts/mutations/e-232-session-lag.patch`. Not changed here: finding
+  97's other half, that `session_of` binds a session's label (the time
+  of its last traded bar, which on a root whose last trade often comes
+  before the scheduled close is not known until then) from the session's
+  first bar.
+- **E-236 (K-3.2, compiler design 3.10, E-88, E-182; an equity program
+  over a store's whole population trades future index members, and
+  nothing said so; the data CLI's `--ticks` could not be given).** (1)
+  Found by the audit on real data (confirmed findings 37, 48 and 79). The
+  equity store of the audit holds every name that was ever an S&P 500
+  member over its span, each with its whole history: its population is
+  chosen by later index entry, so `listed` and `traded` on it are a
+  universe that knows the future (756 names; 282,166 of 2,080,091 bars
+  fall before the name's first member day, 181 such names on
+  2014-01-02). An equal-weight book of every listed name returned
+  11.23%/yr against 9.08%/yr for the members of the signal day, 2.15
+  points a year from 2014 to 2026 and positive in every year; a 12-1
+  momentum top-50 book 23.5% against 11.5%. The preconditions of K-3.2
+  check membership rows only for a binding that reads them, and a
+  program that never reads `member` ran without a word. [D] The analysis
+  warns A015 (`analysis/meaning.rs::survivorship`) on a program of the
+  equity class whose universe ranges over what the store holds (no
+  instruments table, no ticker or root in the data block, not every
+  universe rule naming its instrument by `A = "SPY"`, `ticker(A, _,
+  "SPY")` or a ticker in its head, not every decision of a named ticker,
+  a literal or an `Equity` parameter's) when no rule the run derives (a
+  universe or decide rule, or one decide reaches) reads `member`, as a
+  gate or as an exclusion (`not member(A, T, "ETF")`). The warning is
+  about survivorship in general, not about one store: the program cannot
+  know how a store's population was chosen, and over a store whose
+  listed universe no index selected it is right as written; the warning
+  says what to add, `member(A, T, "SPX")` in the universe with `need lists
+  "SPX"`, or the instruments by name. A warning, never a refusal; no plan
+  and no result changes. It is in the analysed stage, among the
+  verifier's tier-1 obligations, and printed where `abt run` starts.
+  Corpus: 16 of the 24 strategy programs warn, every one whose universe
+  is the listed names and that reads no `member` (`breakout_52w`,
+  `cash_buffer`, `long_short_quantile`, `low_vol_portfolio`,
+  `mean_reversion_zscore`, `momentum_top_n`, `monthly_rebalance`,
+  `opening_gap`, `price_floor`, `regime_momentum`, `relative_strength`,
+  `resampled_momentum`, `scale_in`, `sma_crossover`, `trailing_stop`,
+  `volume_spike`); they are examples of the language over synthetic
+  markets and are left as written. The six that gate on `SPX`, the pair
+  and the volatility target (named tickers), MW14 (`not member(A, T,
+  "ETF")`, its `sp1500` gate) and R8L (futures) do not. Tests:
+  `abt-tests/tests/analysis.rs::an_equity_universe_that_never_reads_membership_warns`,
+  `::the_corpus_programs_that_warn_a014_and_a015`. Falsified by
+  `scripts/mutations/e-236-survivorship.patch`. (2) Found by the same
+  audit (finding 72): `abt data query ... --ticks`, in the usage and
+  E-88, could not be given: `ticks` was missing from the data CLI's
+  flags, so given last it was refused as an option with no value and
+  given first it took the query's text as its value. It is a flag, and
+  the databento ingest's refusal of `--ticks` (E-182) reads the flag.
+  Tests: `abt-data/src/cli.rs::tests::ticks_is_a_flag_wherever_it_is_given`,
+  `abt/tests/data_cli.rs::ingest_catalog_stats_and_query_a_store`;
+  falsified by `scripts/mutations/e-236-ticks-flag.patch`.
+- **E-215 (data-bundle doc section 4, semantic model section 6 "order
+  types", K-5.2, E-161; a fill booked after the corporate actions it
+  came before, and the actions dated between two bars dropped).** The
+  executor fills the orders of bar T at the step of the next bar, T+1,
+  and applied T+1's splits and dividends going ex to the book first.
+  Two faults, found by the engine hunt on the synthetic markets (Dec
+  10) and confirmed on the real store by the data-layer audit. (1) An
+  order that executes before T+1 was booked after T+1's actions as if
+  it executed after them. A `moc` decided at T executes at T's close:
+  bought on a split's eve its shares never got the split, sold then it
+  sold the post-split shares at the pre-split close, and the dividend
+  going ex at T+1 went to the seller and not to the buyer. 100 AAPL
+  bought at the close of 2020-08-28 and sold a week later lost 37,829
+  USD where the book gains 1,542; in a five-year study of the S&P 500
+  with `orders moc`, 419 of 34,985 fills were on a dividend's eve
+  (7,498 USD net, 60,465 gross). On a decision calendar coarser than
+  the base, a `moo` decided at a label executes at the open of the
+  bucket's first day, before a split later in the week: TJX's 2:1 of
+  Wednesday 2018-11-07 had the book sell half its position at Monday's
+  pre-split open on a weekly clock. `SimExecutor::fill_early` now
+  fills such an order first, before the step's actions, when its
+  instrument has a split or a dividend going ex after the instant it
+  executes at and up to the step's bar: a working `moc` whose
+  session's last print precedes the step's bar, and on a coarse
+  decision calendar a `moo` or `moo_moc` at the first base bar of the
+  step's bucket. The actions dated up to that instant apply, then the
+  fill, sized against the book's NAV at the last bar at or before the
+  instant and with the other holdings marked there (the decision bar,
+  for a daily `moc`), then the later actions apply to what it left.
+  Every other order fills with the bar's orders, as before: a market
+  order at the bar's close and a daily `moo` at its open execute after
+  the bar's actions. (2) `corporate_actions` read the splits dated
+  exactly at the executor's bar and the dividends whose ex-date was the
+  bar. On a weekly or monthly decision calendar every split and
+  ex-date on another day was dropped for good, about four in five on a
+  weekly clock and twenty in twenty-one on a monthly one: the shares
+  held were marked at the post-split price without the split (a
+  phantom loss of 19% of the NAV in one hunt program, a 2:1 split on a
+  name held at 40%), and the dividends were lost; a dividend going ex
+  on a day with no bar was lost on a daily clock too. E-161 gave the
+  delistings the rows since the previous bar; the splits and the
+  dividends now take the same window (`SimExecutor::dated_actions`,
+  `actions_between`): every split dated, and every dividend going ex,
+  after the instant through which the book carries the actions
+  (`actions_done`, a bar before, now an instant) and up to the bar, in
+  date order, a split before a dividend of its date, each recorded at
+  the bar, a split's fraction of a share cashed and a reinvested
+  dividend bought at the bar's price.
+  What changes for existing results, with `actions apply` (a book with
+  `actions in_price`, as MW14's `book_fixed_base`, reads no action and
+  moves by nothing): every program on a weekly or monthly clock that
+  holds a name through a split or an ex-date off its labels, now
+  multiplied and paid (the test's book: 100 shares and 90,000 in cash,
+  a NAV of 94,950, become 200 shares and 90,100, a NAV of 100,000);
+  every program with `orders moc` whose fill falls on the eve of a split
+  or an ex-date of its own instrument, on any clock (AAPL's 4:1: 100
+  shares bought at 500 on the eve and sold at 127 after the split, a
+  gain of 800 where the book showed a loss of 37,300); and `moo` on a
+  coarse clock across a split in the week. Under `capital ... compounding`
+  a weight target filled first is sized on the NAV at its own execution
+  bar rather than the next bar's (the hunt's look-ahead of moc sizing,
+  removed for these fills alone); under fixed capital, every house
+  preset's, its size is the same. The events of a step move: an order's
+  `replaced` events now come before the step's actions and borrow fees
+  (no number changes). Left open: on a coarse calendar a limit or a stop
+  judged on a bucket with a split inside it (the bucket's open, high and
+  low mix pre- and post-split prices; its level is adjusted, E-216); the
+  options' adjustments (`option_adjustments`) still read the actions at
+  the bar's own date; the interest and the borrow fee of the step are
+  still those of the book before an early fill; the `vol X over N bars`
+  slippage and the ADV still read as-traded prices and volumes across a
+  split (the hunt's slippage finding and the audit's ADV one: a cost
+  model's input, best fixed with a split-continuous series for both)
+  (`actions.rs::{a_moc_bought_on_a_splits_eve_gets_the_split,
+  a_moc_on_a_dividends_eve_gives_the_dividend_to_the_buyer,
+  on_a_weekly_calendar_the_actions_between_two_bars_apply}`;
+  `scripts/mutations/e-215-early-fill.patch`,
+  `e-215-actions-window.patch`).
+- **E-216 (data-bundle doc section 4, semantic model section 6 "order
+  types"; the orders in flight kept their pre-split levels and
+  quantities).** A split multiplied the position and left the orders
+  untouched: the decisions of the bar before (a market order, a `moo`),
+  the working limits and stops and the open targets. A protective sell
+  stop fired on the split day at a phantom 50% fall, a buy limit good
+  till cancelled 10% under the market filled at a price its adjusted
+  level never reached, a sale of the whole position decided on the eve
+  sold the pre-split count (half the shares on a 2:1), and a `moo`
+  target of shares decided on the eve cut the position to 1/F at the
+  split day's open and bought it back the next day (AAPL, 2020-08-28, on
+  the real store). Found by the engine hunt and the data-layer audit
+  (Dec 10). At a split of factor F, `SimExecutor::split_orders` adjusts
+  every order in flight on the instrument, as a broker adjusts its
+  working orders: a limit or stop level divides by F, a quantity of
+  shares (a `trade` delta, a `hold` quantity) multiplies by F, a weight
+  is unchanged; a combo is left as it is. The orders are adjusted in
+  place, so a checkpoint carries them. What changes: any order decided
+  before a split and executed after it, on any clock; with whole lots
+  the adjusted quantity is rounded at the fill as before. A market
+  order of 100 shares decided on AAPL's eve now buys 400 at the split
+  day's close, the trade the strategy decided; it bought 100. One
+  golden run moves, re-blessed with this entry: `cash_buffer` decides
+  `trade(E2, 100)` on 2022-08-12 at a close of 82.04, the eve of E2's
+  2:1 split; the order now buys 200 at the split day's close (41.76,
+  with the slippage and impact of 200 shares) where it bought 100, and
+  the exit of 2022-09-12 sells the 200 held; the book lines from
+  2022-08-15 and the program's record in `golden/study/metrics.json`
+  follow: its total P&L goes from 489.64 to 74.95, a fall of 414.68,
+  200 x (41.7641 - 37.6486) = 823.09 against 100 x (41.7480 - 37.6639)
+  = 408.41 (`actions.rs::orders_in_flight_at_a_split_are_adjusted_to_it`;
+  `scripts/mutations/e-216-split-orders.patch`).
+- **E-233 (data-bundle doc section 4, K-5.1; an exit pending on a
+  delisting bar escaped the haircut).** An order that reduces a
+  position fills at the last price where its bar has none (a halted
+  name). The bar a name is delisted at has no price, and the fills of
+  a step come before its delistings: an exit decided on a bankrupt
+  name's last print sold the position at that print, and the
+  `delisting haircut` of 100% for bankruptcy never applied (the hunt's
+  program: -1,858 against -9,581 with no exit pending). A reducing
+  order with no price on a name delisted by its bar, by a row seen
+  before or one dated since the bar before, is dropped, naming the
+  delisting, which then closes the position at the last price less the
+  haircut for its reason (`SimExecutor::delisted_by`). What changes: an
+  exit or a cover pending on the bar a held name is delisted at; with
+  `delisting last_price` or a reason whose haircut is 0 the close is
+  the delisting's, at the same price and no commission
+  (`actions.rs::an_exit_pending_on_a_bankrupt_names_delisting_bar_takes_the_haircut`;
+  `scripts/mutations/e-233-delisting-exit.patch`).
+- **E-210 (D-2.4, E-104; a bar's definition is the listing of its id that
+  its symbol and its day name).** D-2.4 keys a futures contract by the
+  vendor's `instrument_id` and takes its root and terms from the
+  instrument's definition, and the adapter kept one definition an id (the
+  one received last). Databento gives an expired contract's id to a new
+  contract, of the same root or another: QG's 7706 is QGF2 to 2021-12-28
+  and QGN8 from 2022-11-23. A bar of the old contract then took the new
+  one's root and expiry: QGF2's bars of 2021 took QGN8's expiry of 2028,
+  the volume roll went to them and, never returning to an earlier expiry,
+  QG's series held no bar after 2021-12-28; QM did the same, PL was
+  silent for 17 months, and 6B's 2016 front months were another root's
+  (the data-layer audit of Dec 10, 2026). [D] An id now keeps a
+  definition for each listing (`Raw::defs`: a list an id; `Raw::define`:
+  two definitions of one raw symbol whose spans overlap are one listing,
+  the one received later kept, as before; any other is a listing of its
+  own), and a bar is of one of its id's listings (`Raw::listing`):
+  - a bar whose symbol (its own column's, else the one the data's
+    symbology gives its id at its time) is a listing's of its id is of
+    the listing that symbol names on the bar's day (`Def::named_on`): a
+    symbol of a month and a year digit names the contract of that month
+    that expires next, from ten years before its expiration
+    (`SYMBOL_RETURNS_DAYS`) to 31 days after it (`EXPIRATION_SLACK_DAYS`:
+    the vendor fills in a month's last day as the expiration where it has
+    no definition of the time, and the dairy roots trade up to a week
+    past it). The definition's dates are not the bounds of a contract's
+    bars: RTYH2's activation is five weeks after its first bars, 6L's up
+    to 251 days;
+  - a bar without a symbol, or with one that is no listing's of its id
+    (the parent's, or the continuous symbol a request was made by), is of
+    the listing whose span holds its day (`Def::holds`: from the day
+    before its activation's, a trade date's session opening the evening
+    before, to its expiration's);
+  - among several, the one that expires first, then the one read last.
+  A contract of the read is `(instrument_id, listing)`
+  (`adapters::databento::Contract`), the id first, so the rolls' ties are
+  broken by the id as before. [D] A bar of an id with definitions and of
+  none of its listings is refused, naming the bar and the listings, or
+  under `--undefined drop` left out and counted `outside_definition`
+  (an id without any definition stays `no_definition`). A bar of an id
+  only ever a spread's or an option's is `not_an_outright_future`, as a
+  spread's bar without a definition was (E-104). [D] What it reads:
+  every listing's definition. The pulls kept one definition a raw symbol
+  (`dbn_pull_extra.py` and the pull before it), so of two listings of a
+  one-digit-year symbol (6BM1 in 2011 and 2021) only the later survived,
+  and the earlier one's bars had no definition at all: dropped at ingest
+  (`--undefined drop`), they took 6B's front months of 2016 to 2018, all
+  of MCL's and Z3N's before 2025, and QM's and QG's of 2017 to 2020 (the
+  audit). The pipeline's staging scripts now keep a row for each id,
+  raw symbol and expiration, and `scripts/r8l-views.py` keeps every
+  listing's row with the definitions pulled for the contracts no pull
+  defined (`DEFS`). The views also leave out the vendor's summaries of
+  a trade date, bars stamped 23:59 UTC that carry the day's volume and
+  range: NIYZ4's of 2014-10-15 holds 141,344 contracts where its own
+  minutes of the day hold 3,554. Such a bar is one of an outright at
+  23:59 UTC, not on a Sunday, whose volume is at least 90% of the
+  contract's own bars' in the 24 hours before it, ten bars or more; the
+  views list them (`ROOT.summary-bars.txt`) and `SUMMARY=0` keeps them.
+  On the 50 roots' views of Dec 11, 2026, no bar is without a definition
+  (`no_definition` 0 on every root), and 121 of CL's 32.8 million bars
+  lie outside every listing of their id (`outside_definition`), on no
+  other root. By the narrower rule of 90% to 102% of the day's volume,
+  the summaries are 119 bars on 14 roots, none of the liquid ones (CSC
+  31, CB 22, DC 15, RP 12, DY 11, NIY 10, QM 7, CNH 3, 6Z 3, and one
+  each on UB, QG, 6B, MGC and 6N); NIY and QM hold 88 more each above
+  102%. Rejected: giving each contract of a shared
+  id an id of its own in the views (the earlier `p7/roll-return`
+  branch's `r8l-views.py`, ids of 2^31 and more): the key a store and a
+  run name a contract by would no longer be the vendor's, and the views
+  would have to tell listings apart with no definition to go by;
+  keeping a bar's own symbol as the contract (a bar under the parent's
+  symbol says nothing of its contract).
+  `abt-data/tests/databento.rs::a_bar_is_of_the_listing_of_its_id_that_holds_its_day`,
+  `::a_bar_that_states_its_symbol_is_of_the_listing_the_symbol_names_on_its_day`
+  (through the bucket's Parquet layout: an activation weeks after the
+  first bars, an expiration days before the last, two listings of one
+  symbol and id ten years apart, a parent's symbol; refused and dropped).
+  Falsified: `scripts/mutations/e-210-one-definition-an-id.patch`.
+- **E-211 (D-2.4, A-D24; a vendor key names an instrument over the span
+  of its listing).** D-2.4 gives `vendor_id` a `from` and a `to`: a
+  vendor's key names an instrument over a span. The adapter of keyed
+  rows (`adapter::ingest_keyed_with`) took a key for one instrument for
+  good, and the futures adapter listed each contract from its root's
+  first bar (`from = activation.min(first)`, `first` the root's): a
+  contract was the instrument of the store's first contract with its
+  id, whatever its root and dates. On the served store 100 registry ids
+  named contracts of two roots (201 `future_spec` rows; the kernel keeps
+  one row an id, so SIH6 held ESU1's expiry of 2021 and its point value),
+  and 2,212 tickers named two instruments at once (the audit). [D] A
+  futures read now keys its rows `Keys::Listed`
+  (`adapter::ingest_keyed_spans`): the vendor's own key, each an
+  instrument over the span its security row states.
+  - A security row is the instrument of its key whose span, in the store
+    or stated earlier in the read, overlaps its own, and a new instrument
+    where none does; the n-th security row of a key takes the key's n-th
+    terms.
+  - A row of a relation is the instrument of its key whose span holds
+    the row's time. A key the read's security rows name keeps its rows
+    inside the spans they state: a row outside them is refused, naming
+    it. A key named by rows alone (a live session's `continuous` rows,
+    `databento_live`) is the instrument whose span in the store holds the
+    row, and a new one, listed from that row, where none does.
+  - `Ingested::ids` holds one id a key, the one assigned or read last.
+  A contract's span is its own: from its activation, or its first bar
+  where that is earlier or the definition states none, to its expiration,
+  or its last bar where that is later (at the session level, the close of
+  the last session it is held in); the root's series is listed from its
+  first bar, or its first session's day where that is earlier, so that
+  the rows stated at a session's day lie inside it. `Keys::Vendor` and
+  `ingest_keyed_with` are as they were for every other adapter. [D] Two
+  contracts of one id whose spans overlap would be one instrument: on the
+  50 roots' views of Dec 11, 2026, 137 ids carry two contracts or more
+  with bars, 127 of them contracts of two roots, and no two spans of one
+  id overlap. Open: nothing checks the ticker of the instrument a span
+  joins, so such an overlap would join two contracts in silence.
+  `abt-data/tests/databento.rs::a_reused_instrument_id_is_one_instrument_for_each_contract_it_names`
+  (two roots' reads into one store: two instruments of id 7, each root's
+  bars naming its own; a live row inside a span, after both, refused
+  outside the read's spans), `::a_bar_that_states_its_symbol_is_of_the_listing_the_symbol_names_on_its_day`
+  (the spans). Falsified: `scripts/mutations/e-211-key-for-good.patch`.
+- **E-212 (D-2.4, D-7.7, E-101, E-104; a volume roll that a thin
+  contract does not leave on one session, and that returns to a nearer
+  contract).** By volume (E-104) a session holds the most traded live
+  contract of the latest session in which the contract held traded,
+  never one expiring before it. On a thin root one session takes the
+  series to a far month and that last clause keeps it there: 6LZ5 traded
+  100 contracts against 6LU1's 30 on 2011-07-13, the series rolled to it
+  the next session and held it until 2015-12; on the store staged on Dec
+  1, 2026 from every definition, 8 roots (6L, QM, QG, CNH, DC, CSC, CB, DY)
+  held far months for years. [D] A third roll, `volume_return`
+  (`Roll::VolumeReturn`; `--roll volume_return` of an ingest, `roll` of
+  a source), beside `volume` and `expiry`, which are as they were;
+  `volume` stays the adapter's default. For a session `s` whose series
+  holds contract `p`:
+  1. The pick is `volume`'s: the most traded live contract, not expiring
+     before `p`, of the latest session `k` in which `p` traded, with
+     E-104's cases where nothing traded there or `p` has expired.
+  2. A thin contract does not hand over on one session. Where that pick
+     is another contract and `p` printed fewer than 100 bars in session
+     `k`, the series moves only to a contract that out-traded `p` in
+     each of the three sessions before `s`, the most traded of them in
+     the last; with none it stays on `p`. Such a contract is not `p`, is
+     live at `s`'s open and does not expire before `p`.
+  3. The way back. Where the series then stays on `p`, it returns to a
+     contract expiring before `p`, live at `s`'s open, that out-traded
+     `p` in each of those three sessions, the most traded of them in the
+     last.
+  Rules 2 and 3 read a `p` that has not expired by `s`'s open; an expired
+  one gives way as by volume. [D] The three sessions are the root's
+  sessions `s-1`, `s-2` and `s-3`, whether or not `p` traded in them (its
+  volume is zero where it did not). At a root's second and third sessions
+  they are the one or two there are. Among several such contracts the
+  most traded in `s-1` takes the series, then the earlier expiry, then
+  the smaller id, as rule 1 breaks its ties. Thin is counted in the bars
+  read, in the session rule 1 compares (100 one-minute bars, the minutes
+  with a trade); under session windows (E-176) the bars inside the
+  window; on a schema coarser than a minute every contract is thin. The
+  two numbers are constants of the adapter (`RETURN_SESSIONS`,
+  `THIN_BARS`). [D] Rules 2 and 3 can pick a contract that traded in
+  neither the last session `p` traded in nor `s`: its price at the roll
+  is then its last close before `s` (E-213's fallback). [D] What changes
+  for a reader of a store staged with it: a series can hold a contract
+  twice (A, then B, then A again), and `continuous` names it on both
+  stretches; the expiry of `contract(...)` can go back at a roll; E-72's
+  `roll` is a change of contract either way. The key stays the vendor's
+  `ROOT.v.0` for both volume rolls; the rule that made a series is what
+  its versions state (`roll = volume_return`). [D] The report counts,
+  for each root, the sessions in which the contract held has a bar and
+  those in which no contract traded more (`sessions_with_bars`,
+  `sessions_on_most_traded`) and the rolls to an earlier expiry
+  (`rolls_back`); `abt-data ingest --dry-run` reads, notes and reports,
+  and writes no store, so that a rule is measured on the vendor's files.
+  Measured on the 50 roots' views of Dec 11, 2026 (a dry run of each
+  rule; the share below is of the sessions whose held contract has a
+  bar, those in which no contract traded more): on 25 roots the two
+  rules hold the same contracts (ES, NQ, CL, GC, ZN among them), and on
+  HO, RB, ZS, ZW, ZL, 6N and MGC they differ by a few rolls. Higher with
+  `volume_return`: QG 0.483 to 0.946 (a bar of the held contract in
+  1,157 and 4,111 of its 4,201 sessions), QM 0.608 to 0.949, DC 0.033
+  to 0.719, CNH 0.679 to 0.822, HE 0.890 to 0.967, LE 0.873 to 0.970, ZC
+  0.949 to 0.976, NIY 0.975 to 0.984. Lower: Z3N 0.984 to 0.967, 6L
+  0.935 to 0.915 (a bar in 3,162 and 4,097 of 4,154 sessions), RP and
+  RY 0.984 to 0.978, 6Z 0.975 to 0.968, MGC 0.981 to 0.977: a thin
+  contract held three sessions longer. On CB, CSC and DY neither rule
+  makes a series a program can trade: CB 0.030 and 0.293, with 132 and
+  599 rolls, 248 of the latter back to an earlier expiry; DY 118 and
+  533 rolls; CSC 0.024 and 0.452. The rule was chosen by a simulation of 23 rules over the 50
+  roots' sessions (Dec 1, 2026, the `p7/roll-return` branch; not in the
+  repository): rejected there, the most traded contract either way
+  (9,392 rolls on the thin roots, 3,144 of them undone within five
+  sessions), three sessions asked of every hand-over (every roll of the
+  29 liquid roots later), the way back alone. Open: no test runs a book
+  over a series that returns to an earlier contract (the kernel's roll
+  tests roll forward).
+  `abt-data/tests/databento.rs::a_far_month_that_out_trades_a_thin_contract_in_one_session_does_not_take_the_series`,
+  `::a_series_in_a_far_month_returns_to_the_near_one_once_it_out_traded_it_in_three_sessions`
+  (the two gaps and the adjusted prices by hand),
+  `::a_contract_that_printed_a_hundred_bars_hands_over_on_the_session_volume_rolls_on`,
+  `::a_thin_contract_hands_over_after_three_consecutive_sessions_out_traded_and_not_after_two`,
+  `::of_the_contracts_that_out_traded_a_thin_one_the_most_traded_in_the_last_session_takes_the_series`,
+  `::a_roll_to_a_contract_without_a_bar_at_either_end_takes_its_last_close_before`,
+  `::the_roll_setting_names_the_three_rules_and_an_ingest_states_the_one_it_was_given`
+  (through `abt-data ingest`, a dry run's report included). Falsified:
+  `scripts/mutations/e-212-no-way-back.patch`,
+  `e-212-thin-hands-over.patch`.
+- **E-213 (D-2.4, K-5.4, E-68, E-101; a roll's gap is the two contracts'
+  prices of one minute).** At a roll from O to N the series before the
+  roll is shifted by the gap, N's last close less O's last close in the
+  last session O traded in. On a root whose contracts stop printing at
+  different times those two closes are hours apart, and the gap takes in
+  the market's move between them: on BTC's and ETH's expiry Fridays the
+  old contract trades until 16:00 London while the new one printed its
+  last bar of the session hours before or after, and the back-adjusted
+  series lost the new contract's move on every expiry (the audit; on
+  6L, CNH and thin roots up to 8.6 hours apart). [D] The gap is now N's
+  close less O's close in the last minute both printed, in that session;
+  without such a minute, N's last close at or before O's last bar there
+  less O's last close; without that, as before: N's last close of the
+  session (its first open in the roll's session when it did not trade
+  before it, E-68, E-101, and its last close before that session when it
+  traded in neither, E-212) less O's last close. The report counts each
+  root's rolls by the way their gap was measured (`gaps_same_minute`,
+  `gaps_at_or_before`) and names the others with the minutes between the
+  two prices (`gaps_apart`). On the 50 roots' views of Dec 11, 2026,
+  under `volume_return`, every roll's gap is of one minute on 43 roots;
+  the others are thin (6L 180 of 196, Z3N 25 of 29, 6Z 64 of 68, CNH 98
+  of 153, CSC 299 of 415, CB 356 of 599, DY 185 of 533). Rejected: a session's VWAP of
+  each contract (a thin contract's few prints, hours apart again).
+  `abt-data/tests/databento.rs::a_rolls_gap_is_the_two_contracts_prices_of_one_minute`
+  (by hand: the same minute, the new contract's close before the old
+  one's last bar, and the fallback). Falsified:
+  `scripts/mutations/e-213-last-closes.patch`.
+- **E-214 (D-2.3, D-2.4, E-102; a point value by day for a root quoted in
+  another currency).** The engine converts no currency, so a root quoted
+  in another currency has its exchange rate in its point value, and the
+  staging stated one rate for all history (NIY 500 yen at 150 to the
+  dollar, 3.33): NIY's and RY's dollar P&L and sizing were 43% to 47% too
+  small in 2010 to 2012 and 25% to 30% in 2014 to 2021, RP's up to 21%,
+  CNH's up to 14% (the audit). [D] `Options::point_series`
+  (`--point-value-series FILE` of an ingest, `point_value_series` of a
+  source): lines `ROOT,YYYY-MM-DD,VALUE`, each value in force from its
+  day until the root's next; the days of a root in order, each value a
+  positive finite number, else the file is refused before anything is
+  read. A session's day takes the value in force on it in
+  `future.point_value`; a day before the root's first line takes the
+  root's value of `point_values`, and is refused without one. A
+  contract's terms (`future_spec.point_value`, the instrument's
+  multiplier) are one number: the value in force when its terms were
+  first known (the series' first where that is earlier); the root's
+  instrument's multiplier is its last session's. The report and a note
+  count the sessions that took a dated value (`point_values_dated`).
+  From the vendor's 6J, 6B and CNH closes (each day's value the median
+  of the last 15 closes of the previous UTC day's most traded outright;
+  NIY = 500 x 6J, RY = 125,000 x 6J, RP = 125,000 x 6B, CNH = 100,000 /
+  CNH), the values run from 5.47 (2010) to 3.14 (2026) for NIY, 1,368
+  to 786 for RY, 180,825 to 163,838 for RP and 16,015 (2013) to 15,032
+  for CNH, against the constants staged before, 3.33, 833, 162,500 and
+  13,889. Open, for the kernel: the simulator values a position by the
+  instrument's multiplier (`Kernel::multiplier`, one number an
+  instrument), not by the day's `future.point_value`, so the P&L of
+  these roots is at the root's last session's rate whatever the series
+  states; only what reads `future.point_value` (a program's sizing) is
+  by day. `abt-data/tests/databento.rs::a_root_quoted_in_another_currency_takes_its_point_value_by_day`,
+  `::the_point_value_series_option_of_an_ingest_is_read_noted_and_stored`
+  (through `abt-data ingest`; the malformed files refused). Falsified:
+  `scripts/mutations/e-214-one-value.patch`. The kernel's part is
+  E-240.
+- **E-240 (K-5.1, K-5.2, K-5.4, K-5.6, D-2.3, E-10, E-214; a future's
+  P&L at one point value for all history).** The simulator valued a
+  futures position, a fill's cash, its basis-point commission, the
+  sizing of a weight, the limits and the margin models' terms by
+  `Kernel::multiplier`, one number an instrument (the registry's
+  terms), and read `future.point_value` nowhere: only a program's rules
+  did. A root whose point value changes by day (the four roots quoted in
+  another currency on a store staged with a dated series, E-214: NIY from
+  5.47 a point in 2012 to 3.14 in 2025) had all its history's P&L at the
+  rate of its last session, a 1,000-point move of NIY in 2012 worth
+  3,140 instead of 5,470 (43% too small, the audit's figure). [D]
+  - **The executor reads the point values for itself.** The bind reads
+    the binding's `future.point_value` rows whole into `Bound::point_values`
+    (by root: `(t, r, value)`, a value that is not a positive number left
+    out), whatever levels the rules are served and whatever the stores'
+    retention keeps of the program's own relation. A data block that does
+    not ask for `point_value` gets an optional need of it, `point_value
+    where held`, as `settlement` and `margin` are asked where the
+    executor reads them; the relation is not put in the rules' scope (a
+    rule reading it still needs `need point_value`).
+  - **The value in force at a bar** (`Kernel::multiplier_at`): of the
+    root's rows keyed at or before the bar, the last received by it; the
+    instrument's multiplier where there is none (equities, options, a
+    contract traded itself, whose rows are its root's, a store without the
+    relation). The adapter states one row a session, keyed and received
+    at the session's UTC day (00:00): a bar takes the row of the UTC day it
+    falls in, its session's for every bar after midnight. The bars a
+    session holds before midnight (the evening open of the CME's
+    sessions) take the previous day's row: the session's own is received
+    only at midnight, and reading it before would read a row before its
+    receipt. What that changes is the rate's move over the hour or so
+    before midnight, on those bars only.
+  - **The book carries a point value** (`SimExecutor::repointed`, the bar
+    of its last step, part of the executor's checkpoint; `SimExecutor::pv`):
+    every valuation of the step is at the point value in force at that
+    bar, the NAV and the gross and net exposure, a margined future's
+    variation and settlement, a fill's cash, its basis-point commission
+    and its fee, the slippage and impact counted, a weight's sizing, the
+    pre-trade limits, the margin models' `Terms::Future` (`approx`,
+    `span`), a split's cash fraction and a delisting's proceeds. The fills
+    of a step are booked at its bar's value, those executing at an earlier
+    mark within it too (E-215).
+  - **A change of point value moves no NAV.** At the first step of a bar
+    (its fills', else `open_actions`) a root held whose value at the bar
+    differs from the book's is revalued: a `point_value` event (K-5.2;
+    `quantity`, `price` the last step's mark, `from`, `to`) moves the
+    difference between the position's value at the two to cash, `Q · P ·
+    (from − to)` fully paid, `Q · (P − reference) · (from − to)` margined
+    daily (E-10), which is zero when the reference is that mark. The P&L
+    of a bar is then `Q × price change × the point value in force at the
+    bar`. The kernel's NAV invariant (`inv.nav`) values the book at
+    `multiplier_at`.
+  - **A point value that never changes values as before, to the bit**: a
+    root whose rows state its multiplier at every bar is valued at the
+    same numbers in the same operations, and no event is added.
+
+  What changes for existing results: the P&L of a program on a root whose
+  stored point value differs at some bar from the instrument's
+  multiplier, and only there: the roots staged with a dated series
+  (E-214), and a root whose contracts' definitions state different sizes
+  (the adapter's row of a session is its held contract's size, the
+  multiplier the last held contract's). The store served when this was
+  written holds no dated series; whether a root of it has contracts of
+  different sizes was not checked (a query of `future.point_value`'s
+  distinct values by root against the registry's multiplier says). A
+  futures program whose data block does not name `point_value` binds the
+  relation now, so its binding and run id change though its results do
+  not; a program that names it (the house idiom, R8L) keeps them. Open:
+  the fills table's `multiplier` and the trades read back from the fills
+  (`RunResult::multipliers`) keep one number an instrument; the live
+  executor's own sizing and leverage estimate read the multiplier, and a
+  broker's fill reported before its bar's `open_actions` is booked at the
+  last step's value; the `contract` relation states the contract's terms'
+  point value. `abt-tests/tests/futures.rs::a_point_value_that_doubles_mid_history_values_each_bar_at_its_own`
+  (worked by hand in its comment, both settlements, with and without
+  `need point_value`),
+  `::a_constant_point_value_values_as_the_multiplier_did_to_the_bit`
+  (a store stating the multiplier every day against one with no
+  `point_value`: the same events, curve, exposure and cash, both
+  settlements, through a roll), `::a_run_resumed_across_a_change_of_point_value_is_the_unbroken_run`
+  (a checkpoint at every bar). Falsified:
+  `scripts/mutations/e-240-one-rate.patch`,
+  `scripts/mutations/e-240-checkpoint.patch`.
+- **E-217 (Q-3.1, E-95, K-5.2; a split during a held position, and a
+  reversal, were no round trip).** The round trips (`trades`,
+  `profit_factor`, `hit_rate`, `avg_win_loss`, `avg_trade`,
+  `largest_loss`, `trade_skew`, the `contribution` table,
+  `top_market_share`, `profitable_market_share`, the trades of
+  `subperiods`, and the summary's `trades`, `profit_factor` per trade and
+  `win_rate`) built a security's position as the sum of its fills and
+  closed a trade where that sum came back to zero. Equities are stored as
+  traded and the executor applies a split to the book without a fill: it
+  logs a `split` event carrying the new position and the cash paid for a
+  fraction a whole lot cannot keep (`sim/equity.rs`), and `Run::read`
+  dropped it. After a 4:1 split the sale of the 400 shares never brought
+  the sum to zero, so the trade merged into the name's next ones and the
+  name closed no trade again for the rest of the run. Found by the second
+  engine hunt and the data-layer audit (Dec 10 to 11): on the S&P store,
+  72 names with 87 splits; on a study holding every name, 51 of 719
+  traded names lost trades, 2,199 of 62,116 trades in all. Separately, a
+  fill that took a position from +100 to -100 never passed through zero,
+  so an always-in-market long/short program reported no trade at all (850
+  fills, 0 trades, a null profit factor and an empty contribution table in
+  the audit's case). E-95's definition is amended: a round trip is a
+  security's position *as the book holds it* from flat back to flat.
+  `Run::read` now loads the events that set a position without a fill,
+  `split` and `dividend_reinvested` (`PositionEvent`: the position after
+  it and its cash flow), and `metrics::trades::round_trips` walks them and
+  the fills together in the log's order: an event sets the open position
+  to the one it carries and adds its cash to the trade's flow (a trade it
+  takes to zero closes at its time); a fill that crosses zero closes the
+  trade with the part of it that reaches zero, its commission and fee
+  shared by quantity, and opens the next trade with the rest.
+  `convention_metrics_on` called a copy of the old walk; it now calls
+  `round_trips`, so the summary and the plan's rows are one
+  implementation. No store or kernel rerun is needed: the books were
+  right, and every stored run reads the new trades at its next report.
+  What changes for existing results: the trade rows above, for every run
+  that held a stock across a split or reinvested a dividend (more trades,
+  each a whole round trip) and for every run that reverses a position in
+  one fill (each reversal one trade more). A run with neither reads the
+  same numbers, to the bit (the walk is the one it was). Worked example,
+  the synthetic daily market (`splits.rs`): 100 shares of each of two
+  names bought at the first bar and sold at the 301st, the second split
+  2:1 at bar 160 and sold as 200 shares (seed 7, `equity_default`).
+  E1 bought at 49.9163 and sold at 44.3510, a commission of 1 each:
+  -558.52. E2 bought 100 at 60.0685 and sold 200 at 22.0699: -1,594.86.
+  Before: one trade (E1's), the hit rate 0, E2 absent from the
+  contribution table and its loss from every trade row although the book
+  ended flat. After: two trades, both losses (profit factor 0, hit rate
+  0), E2's -1,594.86 in the contribution table, the trades' sum equal to
+  the run's closed P&L. On the audit's five-name
+  study holding split names (its own recount, not rerun here): 71 trades,
+  profit factor 2.78 and a top-market share of 40.0% before; 160 trades,
+  2.22 and 44.4% after. Also changed: the frozen study metrics of the
+  golden plans (`tests/golden/study/metrics.json`, blessed with this
+  change): only `trades`, `profit_factor_trades` and `win_rate` move,
+  in ten programs on the synthetic market with its 2:1 split and their
+  reversals: `long_short_quantile` 20 trades to 25 (per-trade profit
+  factor 2.17 to 1.51), `short_term_reversal` 17 to 27 (1.66 to 1.62),
+  `size_proxy` 3 to 6, `scale_in` 10 to 12, `monthly_rebalance` 4 to
+  6, `total_return_momentum` 22 to 25, `low_vol_portfolio`,
+  `momentum_12_1`, `price_floor` and `relative_strength` one more each
+  (`trailing_stop`'s whole record moves with E-218). Tests: `abt-query/tests/trades.rs` (a hand-built
+  ledger of fills and a split, a reverse split paying its fraction, three
+  reversals, each worked in its comment) and
+  `splits.rs::a_name_held_across_a_split_closes_its_trade_in_the_stored_run`;
+  falsified by `scripts/mutations/e-217-split-position.patch` and
+  `e-217-reversal.patch`. Left open: the walk sets no position for an
+  option's exercise, assignment or expiry, nor for a futures contract's
+  expiry or roll, which also move a position without a fill of the
+  instrument; a cash dividend is no part of a trade's P&L, while a
+  reinvested one is through the shares it added.
+- **E-218 (language-v2 section 7, the `catalog`, `bars` and `state`
+  modules; the library's bars and state across a split).** The bars
+  library's `true_range`, `gap_points`, `gap`, `price_return` and
+  `log_price_return` compare a bar with the previous close as traded: an
+  equity's prices are as traded, so across a 10:1 split the true range is
+  the price's fall, and the house equity sizing `shares = risk / (2 x
+  ATR20)` read as traded was off by 2x to 135x for up to 20 bars after
+  most of the S&P store's 146 splits (the data-layer audit). The catalog
+  offered `adj_close` and no adjusted open, high, low or range. The bars
+  library is written for every class (`class any`) and may not read
+  `split`, an equity's catalog relation (a futures program has none), so
+  it stays as traded and its header says which relations an equity reads
+  instead. The catalog module (equities, `need actions`) gains: `adj_open`,
+  `adj_high`, `adj_low` in `adj_close`'s basis (times `cum_split`);
+  `split_prev_close`, the previous row's close over the `split_factor`
+  taking effect at the bar (new shares per old, as `split` is stored), and
+  on it `split_true_range`, `split_gap_points`, `split_gap`,
+  `split_price_return`, `split_log_price_return`; and `split_atr[N]`, the
+  mean of the last N `split_true_range`s each times its row's `cum_split`
+  over the bar's, the range in the bar's shares to size or stop on. Where
+  no split takes effect in the window they are the bars library's to the
+  bit (the factor is 1 and the ratio of cumulative factors is 1). Dollar
+  volume (price times volume) is unchanged by a split and keeps its
+  definition. The state library's `entry_price` and `high_since_entry`
+  carried a price from bar to bar unchanged across a split, so a 2:1 split
+  fired the library's own trailing stop (the corpus's `trailing_stop` sold
+  its second name at the synthetic market's split), and they reset or
+  vanished at an addition or a partial sale while still held. The module
+  is also written for every class, so it reads the split from the book:
+  `held_split` is the position before the bar's fill over the previous
+  bar's position, 1 where the book applied none. `entry_price` is now the
+  average price of the units held, in the bar's units: the opening fill's
+  price, carried over `held_split`, an addition on the same side averaged
+  in at its fill price, a reduction keeping it, a fill that crosses zero
+  opening the rest at its price. `high_since_entry` starts at the opening
+  fill's price of a long, and is the high carried over `held_split`
+  against each close through an addition or a partial sale. Where nothing
+  splits, adds or sells in part they are the old values to the bit. Two
+  limits of reading the book: under whole lots a split that pays a
+  fraction in cash reads the whole units kept (off by less than one unit
+  of the position held, 1% on a reverse split of 100 shares), and under
+  dividend reinvestment a reinvested dividend reads as a split. What
+  changes for existing results: a program that reads `entry_price` or
+  `high_since_entry` on a name that split while held, or that adds to or
+  sells part of a position. The corpus's `trailing_stop` sold its
+  second name on the synthetic market's split day (2022-08-15, -200
+  shares) and now holds it to 2022-09-02; its fills from there on, its
+  program hash (`state` is linked into it) and its study metrics change
+  (18 trades to 19, per-trade profit factor 0.76 to 0.71); a
+  program that reads the bars library on equities changes only if it
+  moves to the new relations, which an equity program sizing on ATR
+  should. Blessed with it: `tests/golden/trailing_stop.txt`, its line of
+  `program_hashes.tsv` and its record in `study/metrics.json`; the
+  graph of `trailing_stop` now labels `high_since_entry` keyed by guard
+  (its two rules are complementary), where it was keyed at runtime
+  (`state.rs::the_graph_shows_the_compiler_facts`). Tests (`splits.rs`): the bar
+  relations across a 4:1 split by hand; on the synthetic market every bar
+  relation and `split_atr` against the bars library's to the bit except
+  the split name's rows a window reaches across its split; the entry
+  price and the high through an addition, a split and a partial sale by
+  hand, the trailing stop not firing; and both relations against the old
+  rules to the bit on the trailing stop's names that do not split.
+  Falsified by `scripts/mutations/e-218-split-prev-close.patch`,
+  `e-218-split-atr.patch`, `e-218-held-split.patch` and
+  `e-218-high-through-fills.patch`. For the pipeline (not this
+  repository): the house rule's equity sizing and the example program
+  that sizes on `true_range` should read `split_atr[20]`.
 - **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
   E-117, E-190; an observation's `where A = "TICKER"` named no
   instrument).** `Kernel::build` resolves the equity literals of the
@@ -7318,7 +8415,9 @@ batch driver agree on every corpus program. Each bless since:
     guideline uses.
   - The round trips (`convention_metrics`'s: a security's position from
     flat back to flat among the fills kept, its P&L the cash flows net
-    of commissions and fees, closed at its last fill): `trades`,
+    of commissions and fees, closed at its last fill; amended by E-217:
+    the position is the book's, a split sets it, and a fill that crosses
+    zero closes one trade and opens the next): `trades`,
     `profit_factor` (the winners' P&L over the losers'; ∞ without a
     loss, NaN without a trade), `hit_rate` (a trade of exactly zero is
     no win), `avg_win_loss`, `avg_trade`, `avg_trade_to_cost` (over

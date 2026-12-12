@@ -1,0 +1,16 @@
+# proposition: 08-levels L-7.5 (E-231): the prints of a clock at an offset, taken from the scan of `close`'s times, are the prints of its rows
+# mutation: the first row of each batch of the scan is left out of the prints
+# test: cargo test -p abt-tests --test universe_last_bar r8ls_universe
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/bind.rs b/crates/abt-kernel/src/kernel/bind.rs
+--- a/crates/abt-kernel/src/kernel/bind.rs
++++ b/crates/abt-kernel/src/kernel/bind.rs
+@@ -1364,7 +1364,7 @@
+                 let ts = times(col(&b, &t)?);
+                 if let Some(printed) = printed.as_mut() {
+                     for (i, x) in ts.iter().enumerate() {
+-                        if let (Some(sym), Some(x)) = (entity_sym(&b, &e, i), *x) {
++                        if let (Some(sym), Some(x)) = (entity_sym(&b, &e, i).filter(|_| i > 0), *x) {
+                             printed.push((sym, x));
+                         }
+                     }

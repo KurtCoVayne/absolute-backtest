@@ -1,0 +1,16 @@
+# proposition: E-217 (a split sets the round trip's position: the book's, not the fills' sum)
+# mutation: the walk ignores the position a split carries
+# test: cargo test -p abt-query --test trades a_split_while_held_is_one_trade_closed_by_the_sale_of_the_split_shares
+# Applied by scripts/mutate.sh; the test must fail under it (no trade closes, as before E-217).
+diff --git a/crates/abt-query/src/metrics/trades.rs b/crates/abt-query/src/metrics/trades.rs
+--- a/crates/abt-query/src/metrics/trades.rs
++++ b/crates/abt-query/src/metrics/trades.rs
+@@ -170,7 +170,7 @@
+             let e = &events[j];
+             j += 1;
+             let (pos, flow) = open.entry(e.instrument).or_insert((0.0, 0.0));
+-            *pos = e.position;
++            let _ = e.position;
+             *flow += e.cash;
+             (e.instrument, e.t, (pos.abs() < 1e-9).then_some(*flow))
+         } else {

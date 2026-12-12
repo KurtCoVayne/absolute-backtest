@@ -655,6 +655,7 @@ fn load_dataset(args: &Args, prog: &crate::check::Program) -> (crate::kernel::Da
 fn exec_config(args: &Args, prog: &crate::check::Program) -> ExecConfig {
     let mut cfg = ExecConfig::from_program(prog);
     cfg.pushdown = !args.flags.contains("no-pushdown");
+    cfg.last_bar = cfg.pushdown;
     (cfg.set_eval, cfg.block_eval) = match args.opts.get("evaluator").map(|s| s.as_str()) {
         None | Some("set") => (true, false),
         Some("tuple") => (false, false),
@@ -1338,6 +1339,34 @@ pub fn main_with(raw: Vec<String>) {
                 Some((&dataset, bundle_label.as_deref().unwrap_or(if args.flags.contains("synthetic") { "synthetic" } else { "data" }))),
             );
             let compiled = crate::compiler::compile(&prog, &opts);
+            // The levels this run reads in place of the base rows asked
+            // (A012; 08-levels, section 11), said where the run starts as
+            // the checker's warnings are. Not where the run's own options
+            // keep the rows: no pushdown, a ledger or the state tables read
+            // after it, a broker's executor, a replay of a recording (which
+            // reads what the recorded stream made).
+            let on_rows = args.flags.contains("no-pushdown")
+                || args.opts.contains_key("ledger")
+                || args.opts.contains_key("tables")
+                || args.opts.contains_key("replay-of")
+                || args.opts.get("mode").is_some_and(|m| m == "live-broker");
+            if !on_rows {
+                for w in compiled.analysis.warnings.iter().filter(|w| w.code == "A012" && !w.note) {
+                    eprintln!("{}", w);
+                }
+            }
+            // The universe's views read at their buckets' last bars (A013,
+            // 08-levels L-9.3): whatever the run's mode, a session's too.
+            if !args.flags.contains("no-pushdown") {
+                for w in compiled.analysis.warnings.iter().filter(|w| w.code == "A013") {
+                    eprintln!("{}", w);
+                }
+            }
+            // A program that does not mean what it says (A014, A015; E-232,
+            // E-236), said where the run starts whatever its options.
+            for w in compiled.analysis.warnings.iter().filter(|w| w.code == "A014" || w.code == "A015") {
+                eprintln!("{}", w);
+            }
             let lowered = compiled.lowered.clone();
             // The batch kernel takes the facts over when nothing reads the
             // dataset after the run (one copy of the data in memory).

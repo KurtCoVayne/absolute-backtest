@@ -1,0 +1,16 @@
+# proposition: 08-levels L-10.3: a covered relation's row is sent when it was received after the barrier of its bucket's label
+# mutation: a row received at the barrier's instant is sent too
+# test: cargo test -p abt-data --test live_levels a_replay_sends_the_late_rows_of_a_covered_relation_with_their_seqs
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/stream.rs b/crates/abt-data/src/stream.rs
+--- a/crates/abt-data/src/stream.rs
++++ b/crates/abt-data/src/stream.rs
+@@ -335,7 +335,7 @@
+     /// label at or after its time. A row no label follows, or whose
+     /// bucket's barrier is at or after its receipt, is counted.
+     fn late(&self, t: i64, r: i64) -> bool {
+-        self.labels.get(self.labels.partition_point(|l| l.0 < t)).is_some_and(|l| r > l.1)
++        self.labels.get(self.labels.partition_point(|l| l.0 < t)).is_some_and(|l| r >= l.1)
+     }
+ 
+     /// The counted tuples before `key` in the canonical order. A late row

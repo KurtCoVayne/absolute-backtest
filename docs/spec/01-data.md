@@ -161,6 +161,8 @@ Queries are typed requests (P-3.2), not text; `abt data query` accepts a text fo
 | `subscribe` | stream, `from_seq`, filters | section 5 | |
 | `explain` | any of the above | the estimated rows and bytes and the partitions touched | O(partitions) |
 
+**Changes (08-levels L-7.7, ERRATA E-230).** A `series`, a `scan` or a `catalog` may be asked for its *changes*: of the rows it answers, in their order, a row is left out when the row before it of the same instrument has the same value in every column but the time, the receipt and the sequence number, was received no later and is of an earlier time. What is left gives, at every instant and under every receipt bound, the values the whole gives (Theorem L-7.7). An answer in which an instrument's rows are not in time order, and a relation whose facts are keyed by more than one instrument column, are answered whole; another form is refused. The cost is the form's: the rows are read and compared, and only the answer is smaller.
+
 **Definition 4.1 (predicate).** A predicate is a conjunction of disjunctions of atoms, an atom being `column op constant` with `op ∈ {=, ≠, <, ≤, >, ≥}`, `column in {constants}`, or `column is null`. No joins, no arithmetic: a join is the kernel's, and an arithmetic condition is a rule.
 
 ### 4.2 The receipt filter

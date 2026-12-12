@@ -1,0 +1,16 @@
+# proposition: 06-performance 3.5, guard: under running sums a moment aggregate behind its group's last bar is served by the walk
+# mutation: a moment aggregate under running sums is served from the state
+# test: cargo test -p abt-tests --test rows_backward
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -3483,7 +3483,7 @@
+         // A request below the state's held bars (its first anchored bar,
+         // or the group's first bar where it reaches it) is the walk's.
+         let held = original.as_ref().is_some_and(|st| st.from_start || st.anchors.front().is_some_and(|&first| first <= t));
+-        if backward && held && self.cfg.rows_backward && !self.cfg.trim_stores && !(self.cfg.running_sums && moment_aggregate(agg)) {
++        if backward && held && self.cfg.rows_backward && !self.cfg.trim_stores {
+             let st = original.take().expect("a backward request has a state");
+             return match self.rows_serve_behind(cr, &plan, env, st, t, n, agg, f, args, min_count) {
+                 Ok((st, served)) => {

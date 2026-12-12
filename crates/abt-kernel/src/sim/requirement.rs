@@ -50,7 +50,7 @@ impl SimExecutor {
                     style: o.style,
                 }
             } else if k.is_future(sym) {
-                Terms::Future { point_value: k.multiplier(sym) }
+                Terms::Future { point_value: self.pv(k, sym) }
             } else {
                 Terms::Stock
             };
@@ -223,7 +223,7 @@ impl SimExecutor {
                     let qty = -pos.signum() * units;
                     let commission = self.commission(k, sym, qty, p);
                     let flow = self.traded_cash(k, sym, qty, p) + commission;
-                    let m = k.multiplier(sym);
+                    let m = self.pv(k, sym);
                     result.costs.commissions += commission;
                     result.costs.turnover += qty.abs() * p * m;
                     k.stores[fill_rel].insert(t, smallvec::smallvec![Value::Equity(sym), Value::Time(t), Value::Num(qty), Value::Num(p)]);

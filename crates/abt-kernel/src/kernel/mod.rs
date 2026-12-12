@@ -28,6 +28,7 @@ pub mod events;
 
 pub mod fold;
 pub mod hash;
+pub mod levels;
 pub mod outputs;
 pub mod parallel;
 pub mod pushdown;
@@ -1076,6 +1077,12 @@ pub struct RelationCoverage {
     pub calls: usize,
     pub nonempty: usize,
     pub tuples: usize,
+    /// A stored relation the run read through its levels alone: the stream
+    /// counted its tuples and carried none (08-levels, L-7.1), so `tuples`
+    /// counts only the rows of the buckets no level answered (a session's,
+    /// L-10.3) and says nothing of what the data holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_levels: bool,
 }
 
 /// Serde for an `f64` that may be infinite (JSON has no infinity): null
@@ -1280,6 +1287,30 @@ pub struct ExecConfig {
     /// identity: both give the same bits.
     #[serde(skip, default = "pushdown_on")]
     pub deliver: bool,
+    /// A session's run, live or the replay of its recording, reads the
+    /// levels its stream makes at each decision barrier and no row of a
+    /// relation only they read (08-levels, L-10; ERRATA E-226). The run
+    /// sets it from the two switches above, which it then turns off for
+    /// what else they govern (E-69): a pushed aggregate answered as a table
+    /// is the bucket's end's, not the barrier's instant's. Not part of the
+    /// configuration's identity: both give the same bits.
+    #[serde(skip)]
+    pub session_levels: bool,
+    /// Read the universe's view on a coarser calendar at each bucket's last
+    /// bar where the universe holds on in every bucket (08-levels L-9.3,
+    /// rewrite R10); off only to compare the two (`--no-pushdown`). It
+    /// reads nothing of the data layer, so a session's run keeps it. Not
+    /// part of the configuration's identity: both give the same bits
+    /// (Proposition L-9.3).
+    #[serde(skip, default = "pushdown_on")]
+    pub last_bar: bool,
+    /// A rows window asked at a bar behind its group's last bar is served
+    /// from the group's state, extended below it where the walk a new group
+    /// makes would reach further (06-performance 3.5, ERRATA E-237); off
+    /// only to compare the two. Not part of the configuration's identity:
+    /// both give the same bits (06-performance, Propositions 3.3 and 3.4).
+    #[serde(skip, default = "pushdown_on")]
+    pub rows_backward: bool,
     /// Solve rule bodies over blocks of bindings (the set evaluator, M-8)
     /// rather than one environment at a time; off only to compare the two
     /// (`--evaluator tuple`, `tests/eval_set.rs`). Not part of the
@@ -1502,6 +1533,9 @@ impl Default for ExecConfig {
             window_cache: true,
             pushdown: true,
             deliver: true,
+            session_levels: false,
+            last_bar: true,
+            rows_backward: true,
             set_eval: true,
             block_eval: false,
             block_identity: false,
@@ -2768,6 +2802,11 @@ pub(crate) struct CompiledRule {
     /// The slot of the head's first entity variable: the instrument whose
     /// sessions a per-instrument calendar ranges over.
     pub entity_slot: Option<usize>,
+    /// The universe's view on a coarser calendar whose bucket window ranges
+    /// over the bucket's last bar (08-levels L-9.3, rewrite R10): the
+    /// universe holds on in every bucket, by its rules and, where one reads
+    /// `session_of`, by the sessions this kernel was given (guard G6).
+    pub last_bar: bool,
     /// The parameters of the rule's unit by name, with the values the run
     /// uses (the overrides applied): what a parameter in the rule evaluates
     /// to, read on every row that tests one.
@@ -2820,6 +2859,18 @@ impl std::fmt::Display for Explanation {
             }
         }
     }
+}
+
+/// One walk of `Kernel::rows_back_from` kept by the trim (`rows_back_trim`).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RowsBack {
+    /// The labels the window's calendar had.
+    labels: usize,
+    /// The bar walked from, and the first bar from which the walk may differ.
+    from: i64,
+    until: i64,
+    /// The bar reached; `None` where the calendar had too few labels.
+    back: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -2925,6 +2976,37 @@ pub struct Kernel<'p> {
     pub(crate) cfg: ExecConfig,
     /// The pushed-down aggregate literals' answers, by (rule, literal).
     pub(crate) pushed: FxHashMap<(usize, usize), Arc<pushdown::Pushed>>,
+    /// The kernel's stores for the executor's bar levels (08-levels, L-5;
+    /// ERRATA E-222): per role, the role's relation and the store of its
+    /// level, whether or not a run delivers it.
+    pub(crate) level_stores: Vec<(levels::Role, usize, usize)>,
+    /// Per role, the store the stream fills with the role's level in this
+    /// run: its own, or a delivered literal's that asked the same request.
+    /// The accessors read it at the decision bar and no base bar.
+    pub(crate) bar_levels: [Option<usize>; 5],
+    /// The cache objects the stream carries for a bar level alone, each
+    /// with the store its rows go to (`bind::Decoder`).
+    pub(crate) level_objects: Vec<(String, usize)>,
+    /// A session on levels (08-levels, L-10; ERRATA E-226): whether this
+    /// run reads the levels its stream makes; the program's relations they
+    /// cover, whose rows the stream counts, and the stored names of those;
+    /// the relation each covered one's buckets without a level arrive in,
+    /// with the program's name of the relation they are rows of; the level
+    /// rows the stream withdrew, by store, label and instrument; and the
+    /// tuples the stream carried beyond the session's own (a bucket's rows
+    /// sent again, a withdrawal), which a late record's seq leaves out.
+    pub(crate) session_levels: bool,
+    pub(crate) covered: Vec<bool>,
+    pub(crate) covered_stored: Vec<String>,
+    pub(crate) rows_objects: Vec<(String, String)>,
+    pub(crate) level_gone: FxHashSet<(usize, i64, Sym)>,
+    pub(crate) session_extra: u64,
+    /// The stored relations the fold drops and the stream counts without
+    /// carrying (E-158, E-220): every reader of each reads a level.
+    pub(crate) left: Vec<bool>,
+    /// A bar level read at an instant that is no decision bar, noted for
+    /// the fold to halt on: a level answers its labels alone.
+    pub(crate) off_level: Arc<std::sync::Mutex<Option<(usize, i64)>>>,
     /// The instant of the last barrier the fold passed: every tuple received
     /// by it is held, so a pushed answer that waits on no later receipt is
     /// what the kernel computes (ERRATA E-47). Before the first barrier (a
@@ -3037,6 +3119,9 @@ pub struct Kernel<'p> {
     /// futures model reads (M-7d).
     #[allow(dead_code)]
     pub(crate) rolls: FxHashMap<Sym, Vec<bind::Roll>>,
+    /// Each futures root's point value by day `(t, r, value)`, in the order
+    /// of `t` (`multiplier_at`, ERRATA E-240).
+    pub(crate) point_values: FxHashMap<Sym, Vec<(i64, i64, f64)>>,
     /// Under `greeks data`, each contract's rows `(t, r, values)`.
     pub(crate) greeks_rows: FxHashMap<Sym, Vec<(i64, i64, [f64; 6])>>,
     /// The program's chains (D-7.2): what its `chain` relation holds.
@@ -3098,6 +3183,13 @@ pub struct Kernel<'p> {
     /// Per `rows_lookback` entry, the latest bar of its calendar the
     /// eviction last walked back from and the bar it reached.
     pub(crate) rows_back: Vec<(i64, i64)>,
+    /// Per `rows_lookback` entry, the trim's own walk (`trim_stores`, a
+    /// slack further back than the eviction's): the labels its calendar
+    /// had and the bar it was walked from, the bar before which the walk
+    /// from any later bar is the same walk (the next label of the calendar
+    /// or of an instrument's own), and the bar it reached, or that the
+    /// calendar had too few labels.
+    pub(crate) rows_back_trim: Vec<RowsBack>,
     /// The bar the chains of reads were last followed back from, and the
     /// bar they reached (`chain_floor`); `chain_from` is, per relation, the
     /// earliest bar a derivation of it was asked for at along them. A
@@ -3449,6 +3541,7 @@ impl<'p> Kernel<'p> {
                 )
             })
             .collect();
+        let point_values: FxHashMap<Sym, Vec<(i64, i64, f64)>> = dataset.point_values.iter().map(|(s, v)| (remap[*s as usize], v.clone())).collect();
         let greeks_rows: FxHashMap<Sym, Vec<(i64, i64, [f64; 6])>> = dataset.greeks.iter().map(|(s, v)| (remap[*s as usize], v.clone())).collect();
         let chain_needs: Vec<ChainNeed> = prog
             .demand
@@ -3500,6 +3593,23 @@ impl<'p> Kernel<'p> {
                 inputs: vec![],
                 stored: true,
                 cal,
+                rules: vec![],
+                entity_positions: vec![0],
+                identity: vec![0],
+            }));
+        }
+        // And one for each bar relation the executor may read over a
+        // decision bucket (08-levels, L-5; ERRATA E-222), holding the
+        // bucket's summary by label.
+        let mut level_stores = Vec::new();
+        for (role, name) in levels::candidates(prog, cfg.price_relation.as_deref(), cfg.volume_relation.as_deref()) {
+            level_stores.push((role, rel_ids[&name], rels.len()));
+            rels.push(Arc::new(RelInfo {
+                name: levels::level_name(&name, role),
+                key_pos: 1,
+                inputs: vec![],
+                stored: true,
+                cal: prog.decision_cal.clone(),
                 rules: vec![],
                 entity_positions: vec![0],
                 identity: vec![0],
@@ -3557,10 +3667,15 @@ impl<'p> Kernel<'p> {
                     let sym = sessions_root(&securities, &symbols, root, as_of.unwrap_or(0));
                     sym.and_then(|s| sessions.get(&s)).map(|v| v.iter().map(|(_, l)| *l).collect()).unwrap_or_default()
                 }
+                // On a class that trades in sessions a civil period is one
+                // of trade dates (ERRATA E-219). The key is monotone in the
+                // bar, so a period is the bars after the label before its
+                // own, the bucket the kernel and the data layer's pass read
+                // at the label (`decision_bucket`, `bucket(C)`).
                 civil => {
                     let mut last: BTreeMap<i64, i64> = BTreeMap::new();
                     for &t in &base_bars {
-                        let k = time::period_key(civil, t);
+                        let k = time::period_key_on(civil, t, prog.trade_dates);
                         let e = last.entry(k).or_insert(t);
                         if t > *e {
                             *e = t;
@@ -3579,6 +3694,15 @@ impl<'p> Kernel<'p> {
             d.clear();
         }
         // Compiled rules: variable slots.
+        // The universe's views read at their buckets' last bars (08-levels
+        // L-9.3): where the rules show the universe to hold on in a bucket,
+        // and, for a rule that reads `session_of`, where each instrument's
+        // sessions are apart (guard G6: a session opens before its label
+        // and no earlier than the label of the one before it), so that
+        // every bar of an instrument's session bucket is a bar of that
+        // session.
+        let sessions_apart = sessions.values().all(|v| v.iter().all(|(open, label)| open < label) && v.windows(2).all(|w| w[0].1 <= w[1].0));
+        let last_bars: FxHashSet<usize> = crate::analysis::levels::last_bars(prog).into_iter().filter(|l| !l.sessions || sessions_apart).map(|l| l.rule).collect();
         let mut compiled = Vec::new();
         for (i, rule) in prog.rules.iter().enumerate() {
             let mut slots: FxHashMap<String, usize> = FxHashMap::default();
@@ -3599,6 +3723,7 @@ impl<'p> Kernel<'p> {
                 nslots,
                 label: prog.rule_label(i),
                 entity_slot,
+                last_bar: last_bars.contains(&i),
                 params: FxHashMap::default(),
             });
         }
@@ -4010,6 +4135,17 @@ impl<'p> Kernel<'p> {
             sessions,
             cfg,
             pushed: Default::default(),
+            level_stores,
+            bar_levels: [None; 5],
+            level_objects: Vec::new(),
+            session_levels: false,
+            covered: Vec::new(),
+            covered_stored: Vec::new(),
+            rows_objects: Vec::new(),
+            level_gone: FxHashSet::default(),
+            session_extra: 0,
+            left: Vec::new(),
+            off_level: Default::default(),
             now: i64::MIN,
             received_r: i64::MIN,
             received: Vec::new(),
@@ -4034,6 +4170,7 @@ impl<'p> Kernel<'p> {
             contracts,
             chains,
             rolls,
+            point_values,
             greeks_rows,
             chain_needs,
             last_price: Default::default(),
@@ -4077,6 +4214,7 @@ impl<'p> Kernel<'p> {
             floors: Vec::new(),
             behind: Default::default(),
             rows_back: Vec::new(),
+            rows_back_trim: Vec::new(),
             chain_back: (i64::MIN, i64::MIN),
             chain_from: Vec::new(),
             reach_seen: Vec::new(),
@@ -4444,6 +4582,23 @@ impl<'p> Kernel<'p> {
         Some(back)
     }
 
+    /// The first bar after `t` from which `rows_back_from` may walk other
+    /// bars than from `t`, the calendar's labels staying what they are: the
+    /// next label of the calendar, and on a calendar each instrument has of
+    /// its own the next label of any of them. Between `t` and that bar the
+    /// labels at or before the bar walked from are the same labels, the
+    /// calendar's and every instrument's, so the walk is the same walk.
+    pub(crate) fn rows_back_until(&self, res: &Cal, t: i64) -> i64 {
+        let after = |labels: &BTreeSet<i64>| labels.range((std::ops::Bound::Excluded(t), std::ops::Bound::Unbounded)).next().copied().unwrap_or(i64::MAX);
+        let mut until = self.domains.get(res).map_or(i64::MAX, after);
+        if res.per_entity() {
+            for labels in self.session_domains.values() {
+                until = until.min(after(labels));
+            }
+        }
+        until
+    }
+
     /// What every relation derived so far (section 7, diagnostics): the
     /// counts behind the coverage report, in relation id order.
     pub fn coverage(&self) -> Vec<RelationCoverage> {
@@ -4462,6 +4617,7 @@ impl<'p> Kernel<'p> {
                     calls,
                     nonempty,
                     tuples,
+                    on_levels: info.stored && self.left.get(rel).copied().unwrap_or(false),
                 }
             })
             .collect()
@@ -5029,8 +5185,39 @@ impl<'p> Kernel<'p> {
         self.stats.warm_secs += started.elapsed().as_secs_f64();
         let started = std::time::Instant::now();
         let mut cutoff = (t - h).min(executor_floor).min(self.chain_floor(t).saturating_sub(LINK_GAP));
-        for (res, n) in &self.rows_lookback {
-            match self.rows_back_from(res, t, n + eval::ROWS_SLACK + 3) {
+        for (i, (res, n)) in self.rows_lookback.iter().enumerate() {
+            // The walk back over a window's bars, once per bar of its
+            // calendar as the eviction's is: a barrier between two of them
+            // (a minute of a session calendar) finds the same bar. The
+            // walk reads the labels at or before the bar, the calendar's
+            // and each instrument's: it is the walk kept while the
+            // calendar has the labels it had (it only gains them, as its
+            // barriers come) and none already held lies between the two
+            // bars (an instrument's sessions, and every label of a kernel
+            // loaded whole, are held ahead of the bar).
+            let labels = self.domains.get(res).map_or(0, |d| d.len());
+            let back = match self.rows_back_trim.get(i) {
+                Some(w) if w.labels == labels && w.from <= t && t < w.until => {
+                    // Debug builds (the tests) walk it too: the walk kept
+                    // is the walk from this bar.
+                    debug_assert_eq!(
+                        w.back,
+                        self.rows_back_from(res, t, n + eval::ROWS_SLACK + 3),
+                        "the trim's walk kept from {} is not the walk from {}",
+                        w.from,
+                        t
+                    );
+                    w.back
+                }
+                _ => {
+                    let back = self.rows_back_from(res, t, n + eval::ROWS_SLACK + 3);
+                    let until = self.rows_back_until(res, t);
+                    self.rows_back_trim.resize(self.rows_lookback.len(), RowsBack::default());
+                    self.rows_back_trim[i] = RowsBack { labels, from: t, until, back };
+                    back
+                }
+            };
+            match back {
                 Some(b) => cutoff = cutoff.min(b),
                 None => return,
             }
@@ -5078,6 +5265,35 @@ impl<'p> Kernel<'p> {
     /// (`bind::stream_spec`) and what the fold lets in at its door.
     pub fn read_relations(&self) -> FxHashSet<usize> {
         self.read_rels.iter().enumerate().filter(|(_, read)| **read).map(|(id, _)| id).collect()
+    }
+
+    /// The labels this kernel holds of a calendar the program names (tests).
+    pub fn labels_of(&self, calendar: &str) -> Vec<i64> {
+        self.prog
+            .calendars
+            .get(calendar)
+            .and_then(|c| self.domains.get(c))
+            .map(|d| d.iter().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// The universe's views this kernel reads at their buckets' last bars
+    /// (08-levels L-9.3, rewrite R10), by name: those the rules admit, on
+    /// the sessions the kernel was given (guard G6).
+    pub fn last_bar_views(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.compiled.iter().filter(|c| c.last_bar).map(|c| self.prog.rules[c.idx].head.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// The relations this run reads through their levels and delivered
+    /// answers alone, whose rows the stream counts and does not carry
+    /// (`unread_after_delivery`; 08-levels, L-7.1), by name.
+    pub fn left_relations(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.left.iter().enumerate().filter(|(_, left)| **left).map(|(id, _)| self.rels[id].name.clone()).collect();
+        names.sort();
+        names
     }
 
     /// Keep every relation, read or not (tests that prove the projection
@@ -5160,9 +5376,27 @@ impl<'p> Kernel<'p> {
     /// executor reads (`Executor::reads_stores`), or every relation when a
     /// command reads the kernel after the run (`Replay::read_after`,
     /// `Replay::read_after_any`).
-    pub(crate) fn unread_after_delivery(&self, keep: &[String]) -> Vec<usize> {
+    ///
+    /// The executor's own reads no longer keep a bar relation it reads
+    /// through the accessors alone (`bars`, `Executor::reads_bars`) when
+    /// every role it reads of the relation has its level delivered
+    /// (08-levels, L-5; ERRATA E-222): the accessors then read the level,
+    /// and the price relation is dropped as any other. A relation no rule
+    /// reads is dropped on its levels alone.
+    pub(crate) fn unread_after_delivery(&self, keep: &[String], bars: &[String]) -> Vec<usize> {
         let delivered: FxHashSet<(usize, usize)> = self.pushed.iter().filter(|(_, p)| p.delivered.is_some()).map(|(&at, _)| at).collect();
-        if delivered.is_empty() {
+        // The roles the accessors read of each relation, and whether each
+        // is read from a level in this run.
+        let roles: [(levels::Role, Option<usize>); 5] = [
+            (levels::Role::Price, self.price_rel.filter(|&id| self.rels[id].stored)),
+            (levels::Role::Volume, self.volume_rel),
+            (levels::Role::Open, self.open_rel.map(|(id, _)| id)),
+            (levels::Role::High, self.high_rel.map(|(id, _)| id)),
+            (levels::Role::Low, self.low_rel.map(|(id, _)| id)),
+        ];
+        let served = |id: usize| roles.iter().filter(|(_, rel)| *rel == Some(id)).all(|(role, _)| self.bar_levels[role.index()].is_some());
+        let levelled: Vec<usize> = roles.iter().filter(|(role, _)| self.bar_levels[role.index()].is_some()).filter_map(|(_, rel)| *rel).collect();
+        if delivered.is_empty() && levelled.is_empty() {
             return Vec::new();
         }
         // Every relation each rule reads, and whether inside a delivered
@@ -5203,13 +5437,16 @@ impl<'p> Kernel<'p> {
             .values()
             .filter(|p| p.delivered.is_some())
             .filter_map(|p| self.rel_ids.get(&p.shape.relation).copied())
+            .chain(levelled)
             .filter(|&id| {
                 let name = self.rels[id].name.as_str();
+                // The executor's reads of it, all through levels.
+                let through_levels = bars.iter().any(|n| n == name) && served(id);
                 self.read_rels[id]
                     && only_inside(name)
-                    && !keep.iter().any(|n| n == name)
+                    && (through_levels || !keep.iter().any(|n| n == name))
                     && !self.prog.observes.iter().any(|o| o.rel == name)
-                    && self.price_rel != Some(id)
+                    && (through_levels || self.price_rel != Some(id))
                     && self.clock_rel != Some(id)
             })
             .collect();
@@ -5223,7 +5460,7 @@ impl<'p> Kernel<'p> {
     /// E-158): the fold does not keep it, and it is a delivered literal's
     /// relation.
     pub(crate) fn left_for_delivery(&self, rel: usize) -> bool {
-        !self.read_rels.get(rel).copied().unwrap_or(true) && self.pushed.values().any(|p| p.delivered.is_some() && p.shape.relation == self.rels[rel].name)
+        self.left.get(rel).copied().unwrap_or(false)
     }
 
     /// A stored relation's rows, for a reader. A relation dropped for its
@@ -5246,16 +5483,7 @@ impl<'p> Kernel<'p> {
     /// limit or stop: the default order kind, or an order named in a
     /// decide rule's head.
     pub(crate) fn orders_read_companions(&self) -> bool {
-        fn names(t: &Term) -> bool {
-            match t {
-                Term::Ctor(c, subs, _) => matches!(c.as_str(), "moo" | "moo_moc" | "limit" | "stop") || subs.iter().any(names),
-                Term::Lit(Lit::Label(s) | Lit::Str(s), _) => matches!(s.as_str(), "moo" | "moo_moc" | "limit" | "stop"),
-                // A bare order kind in a head is a parameter term (check/rule.rs).
-                Term::Param(p, _) => matches!(p.as_str(), "moo" | "moo_moc" | "limit" | "stop"),
-                _ => false,
-            }
-        }
-        matches!(self.prog.default_order.as_str(), "moo" | "moo_moc") || self.prog.rules.iter().filter(|r| r.head.name == "decide").any(|r| r.head.terms.iter().any(names))
+        levels::orders_fill_in_the_bar(self.prog)
     }
 
     /// The relations by the seconds spent deriving them (callees excluded),
@@ -5518,8 +5746,15 @@ impl<'p> Kernel<'p> {
     /// A field of `sym`'s bar at decision bar `t` from a companion of the
     /// price relation: the tuple at `t`, or over the fine tuples of its
     /// bucket the first (`open`), the largest (`high`) or the smallest (`low`).
-    fn bar_field(&self, rel: Option<(usize, usize)>, sym: Sym, t: i64, pick: fn(Option<f64>, f64) -> f64) -> Option<f64> {
+    fn bar_field(&self, role: levels::Role, rel: Option<(usize, usize)>, sym: Sym, t: i64, pick: fn(Option<f64>, f64) -> f64) -> Option<f64> {
         let (id, col) = rel?;
+        match self.bar_level(role, sym, t) {
+            // A session's bucket without a level is on rows: the stream
+            // sent them, and the fold below reads them (L-10.3).
+            Some(None) if self.session_levels => {}
+            Some(level) => return level,
+            None => {}
+        }
         let info = &self.rels[id];
         let entity_pos = *info.entity_positions.first()?;
         if info.cal == self.prog.decision_cal {
@@ -5543,17 +5778,65 @@ impl<'p> Kernel<'p> {
         acc
     }
 
+    /// A role's level of `sym` at decision bar `t`, where the stream
+    /// delivers the role's level (08-levels, L-5; ERRATA E-222): the
+    /// bucket's summary, none where the bucket holds no bar of the
+    /// instrument. `None` when this run reads the role from its base bars.
+    /// A level answers at its labels alone: a read at another instant is
+    /// noted, and the fold halts on it at the bar's end.
+    fn bar_level(&self, role: levels::Role, sym: Sym, t: i64) -> Option<Option<f64>> {
+        let store = self.bar_levels[role.index()]?;
+        if !self.domains.get(&self.prog.decision_cal).is_some_and(|d| d.contains(&t)) {
+            if let Ok(mut first) = self.off_level.lock() {
+                first.get_or_insert((store, t));
+            }
+            return Some(None);
+        }
+        // A level the session's stream withdrew answers nothing (L-10.3).
+        if !self.level_gone.is_empty() && self.level_gone.contains(&(store, t, sym)) {
+            return Some(None);
+        }
+        let key = Value::Equity(sym);
+        Some(self.stores[store].by_time.get(&t).and_then(|tus| tus.iter().find(|tu| tu[0] == key)).and_then(|tu| tu[2].as_f64()))
+    }
+
+    /// What a tuple of a session's stream is besides a relation's own
+    /// (08-levels, L-10): a covered relation's row, which the stream sends
+    /// only late, or a row of a bucket the stream sent as rows.
+    pub(crate) fn session_kind(&self, stored_rel: &str) -> Option<bind::SessionTuple> {
+        if self.covered_stored.iter().any(|c| c == stored_rel) {
+            Some(bind::SessionTuple::Late)
+        } else if self.rows_objects.iter().any(|(object, _)| object == stored_rel) {
+            Some(bind::SessionTuple::Row)
+        } else {
+            None
+        }
+    }
+
+    /// The read of a bar level off its labels noted since the last call,
+    /// as the error that halts the run (the fold asks at each bar's end).
+    pub fn off_level_read(&self) -> Option<RunError> {
+        let noted = self.off_level.lock().ok().and_then(|mut first| first.take());
+        noted.map(|(store, t)| {
+            RunError::Internal(format!(
+                "`{}` was read at {}, which is no bar of the decision calendar: a level answers at its labels alone (ERRATA E-222)",
+                self.rels[store].name,
+                time::format_timestamp(t)
+            ))
+        })
+    }
+
     /// The open of `sym`'s bar at `t` (the first fine open of its bucket).
     pub fn bar_open(&self, sym: Sym, t: i64) -> Option<f64> {
-        self.bar_field(self.open_rel, sym, t, |acc, v| acc.unwrap_or(v))
+        self.bar_field(levels::Role::Open, self.open_rel, sym, t, |acc, v| acc.unwrap_or(v))
     }
 
     pub fn bar_high(&self, sym: Sym, t: i64) -> Option<f64> {
-        self.bar_field(self.high_rel, sym, t, |acc, v| acc.map(|a| a.max(v)).unwrap_or(v))
+        self.bar_field(levels::Role::High, self.high_rel, sym, t, |acc, v| acc.map(|a| a.max(v)).unwrap_or(v))
     }
 
     pub fn bar_low(&self, sym: Sym, t: i64) -> Option<f64> {
-        self.bar_field(self.low_rel, sym, t, |acc, v| acc.map(|a| a.min(v)).unwrap_or(v))
+        self.bar_field(levels::Role::Low, self.low_rel, sym, t, |acc, v| acc.map(|a| a.min(v)).unwrap_or(v))
     }
 
     /// The last decision bar at or after `t` within `t`'s session (the
@@ -5602,6 +5885,21 @@ impl<'p> Kernel<'p> {
         self.contracts.get(&sym).map(|c| c.multiplier).unwrap_or(1.0)
     }
 
+    /// Currency per point per unit held at bar `t`, what the simulator
+    /// values a position and a fill at (ERRATA E-240): a futures root's
+    /// `point_value` in force at the bar (of its rows keyed at or before
+    /// `t`, the last received by `t`), else `multiplier`. A root whose
+    /// rows state its multiplier at every bar is valued as before.
+    pub fn multiplier_at(&self, sym: Sym, t: i64) -> f64 {
+        if let Some(v) = self.point_values.get(&sym) {
+            let end = v.partition_point(|x| x.0 <= t);
+            if let Some(x) = v[..end].iter().rev().find(|x| x.1 <= t) {
+                return x.2;
+            }
+        }
+        self.multiplier(sym)
+    }
+
     /// A future: sold short without a borrow, priced back-adjusted.
     pub fn is_future(&self, sym: Sym) -> bool {
         self.contracts.get(&sym).map(|c| c.future).unwrap_or(false)
@@ -5631,6 +5929,15 @@ impl<'p> Kernel<'p> {
             return self.quote_scan(sym, t).and_then(|q| q.volume);
         }
         let id = self.volume_rel?;
+        // The bucket's summed volume as its level gives it. The fold below
+        // starts at `0.0` and the pass's at the first value, and the two
+        // differ only where every value is the negative zero: adding the
+        // level to `0.0` is the fold's sum for every bucket (L-6.1).
+        match self.bar_level(levels::Role::Volume, sym, t) {
+            Some(None) if self.session_levels => {}
+            Some(level) => return level.map(|v| 0.0 + v),
+            None => {}
+        }
         let info = &self.rels[id];
         let entity_pos = *info.entity_positions.first()?;
         let col = self.volume_col;
@@ -5760,7 +6067,13 @@ impl<'p> Kernel<'p> {
         let info = self.rels[id].clone();
         let entity_pos = *info.entity_positions.first()?;
         let col = self.price_col;
-        let found = if !info.stored {
+        let level = match self.bar_level(levels::Role::Price, sym, t) {
+            Some(None) if self.session_levels => None,
+            level => level,
+        };
+        let found = if let Some(level) = level {
+            level
+        } else if !info.stored {
             // A derived price relation (a total-return index): its tuple at
             // the decision bar, evaluated on demand.
             let width = self.prog.relations[&info.name].args.len();
@@ -6523,6 +6836,7 @@ pub fn replay_observed<'p>(
             )));
         }
         bound.base_bars = bind::session_bars(client, session)?;
+        cfg.session_levels = cfg.pushdown && cfg.deliver;
         cfg.pushdown = false;
         cfg.deliver = false;
     }
@@ -6530,6 +6844,7 @@ pub fn replay_observed<'p>(
         let (clock, bars) = bind::recorded_clock(client, run)?;
         bound.base_bars = bars;
         recorded = Some(clock);
+        cfg.session_levels = cfg.pushdown && cfg.deliver;
         cfg.pushdown = false;
         cfg.deliver = false;
     }
@@ -6610,10 +6925,19 @@ pub fn replay_observed<'p>(
             }
             let mut to_seq = opts.to_seq;
             let mut end_label: Option<i64> = None;
+            // The decision barrier a hold-out or a horizon cuts the stream
+            // at, when this run finds the cut itself.
+            let mut cut_label: Option<i64> = None;
             if opts.horizon.is_some() || opts.received_by.is_some() || opts.to_seq.is_some() {
-                // The cut is a seq of this stream, which a delivered answer would
-                // move: a run with a cut reads every answer as a table (E-157).
-                cfg.deliver = false;
+                // A cut the caller gives is a seq of this stream, which a
+                // delivered answer would move: such a run reads every answer
+                // as a table (E-157). A cut this run finds is a decision
+                // barrier, and the barrier has a seq in the stream that
+                // carries the answers too: found again there once the
+                // answers are in (08-levels, L-7.2; ERRATA E-224).
+                if opts.to_seq.is_some() {
+                    cfg.deliver = false;
+                }
                 let dcal = prog.decision_cal.to_string();
                 let index = client.stream_index(spec.clone())?;
                 let mut cut = |at: Option<&bind::IndexRow>| {
@@ -6630,6 +6954,9 @@ pub fn replay_observed<'p>(
                     cut(index.iter().rfind(|r| r.calendar == dcal && r.at <= rb));
                 }
                 end_label = index.iter().filter(|r| to_seq.is_none_or(|s| r.seq <= s)).map(|r| r.label).max();
+                if opts.to_seq.is_none() {
+                    cut_label = to_seq.and_then(|s| index.iter().find(|r| r.calendar == dcal && r.seq == s)).map(|r| r.label);
+                }
             }
             drop(probe);
             if let Some(end) = end_label.or(opts.horizon) {
@@ -6655,13 +6982,40 @@ pub fn replay_observed<'p>(
             // so a run with one keeps every relation, as a run that keeps every
             // relation does.
             let pushing = std::time::Instant::now();
-            let keep: Vec<String> = if opts.keep_unread || opts.read_after_any || !opts.read_after.is_empty() {
-                prog.relations.keys().cloned().collect()
+            // A relation the executor reads through the accessors alone is
+            // read from its level where one is delivered (E-222), unless a
+            // command reads the kernel after the run.
+            let (keep, bars): (Vec<String>, Vec<String>) = if opts.keep_unread || opts.read_after_any || !opts.read_after.is_empty() {
+                (prog.relations.keys().cloned().collect(), Vec::new())
             } else {
-                exec.reads_stores(&kernel)
+                (exec.reads_stores(&kernel), exec.reads_bars(&kernel))
             };
-            for message in bind::push_down(&mut kernel, &bound, client, &mut spec, &keep)? {
+            let carried = |s: &abt_wire::generated::abt::wire::StreamSpec| -> BTreeSet<String> { s.relations.iter().flatten().chain(s.counted.iter().flatten()).map(|v| v.relation.clone()).collect() };
+            let before = carried(&spec);
+            // A session's run reads the levels its stream makes, a replay
+            // of its recording those that stream made (08-levels, L-10).
+            let session_levels = match (opts.mode.session(), &opts.replay_of) {
+                (Some(_), _) => Some(bind::SessionLevels::Live(run.clone())),
+                (None, Some(recorded)) => Some(bind::SessionLevels::Recorded(recorded.clone())),
+                _ => None,
+            };
+            for message in bind::push_down(&mut kernel, &bound, client, &mut spec, &keep, &bars, session_levels.as_ref())? {
                 kernel.run_warnings.push(RunWarning { bias: "pushdown".into(), message });
+            }
+            // The cut barrier's seq in the stream the run reads: the answers
+            // it now carries are merged before their labels' barriers, so the
+            // barrier is the same one, later in the order by the answers
+            // before it. The events at or before it are those the run
+            // without delivery reads to its cut, and the answers of the
+            // labels it reads (E-224).
+            if let Some(label) = cut_label.filter(|_| carried(&spec) != before) {
+                let dcal = prog.decision_cal.to_string();
+                let index = client.stream_index(spec.clone())?;
+                let at = index
+                    .iter()
+                    .find(|r| r.calendar == dcal && r.label == label)
+                    .ok_or_else(|| RunError::Internal(format!("the stream with its answers has no barrier of `{}` at {}", dcal, time::format_timestamp(label))))?;
+                to_seq = Some(at.seq);
             }
             // Before its window opens a run that keeps only its window
             // keeps what the window can reach: the earliest key of each
@@ -6909,6 +7263,8 @@ pub fn load<'p>(prog: &'p Program, lowered: Option<&'p crate::lower::Lowered>, c
                     kernel.insert_fact(rel, tuple, r)?;
                 }
                 bind::StreamEvent::Barrier { cal, label, .. } => kernel.open_bucket(&cal, label),
+                // No session's level is asked here: its stream carries none.
+                bind::StreamEvent::Session { .. } => {}
             }
         }
     }

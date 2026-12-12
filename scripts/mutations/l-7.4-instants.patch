@@ -1,0 +1,16 @@
+# proposition: 08-levels L-7.4: the instants a counted relation's partition is counted by are those of its rows, every revision at its own receipt
+# mutation: a superseded row of a hot version is counted at the receipt of the row that replaced it
+# test: cargo test -p abt-data --test column_reads the_instants_a_partition_is_counted_by_are_those_of_its_rows
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/hot/version.rs b/crates/abt-data/src/hot/version.rs
+--- a/crates/abt-data/src/hot/version.rs
++++ b/crates/abt-data/src/hot/version.rs
+@@ -914,7 +914,7 @@
+                     // The superseded rows admitted, then the current one.
+                     for x in self.revisions_at(inst.id, t) {
+                         if f.r_max.is_none_or(|m| x.r <= m) && f.as_of_seq.is_none_or(|n| x.seq <= n) {
+-                            out.push(if receipt { x.r } else { t });
++                            out.push(if receipt { r } else { t });
+                         }
+                     }
+                 }

@@ -200,7 +200,14 @@ table Factor {
 // bucket window. Protocol 1.3 appends `factor` (the value aggregated is a
 // product of two relations) and `entities` (the instruments the pass
 // reads, ERRATA E-99); a request without them has the canonical form, and
-// so the cache key, it had under 1.2.
+// so the cache key, it had under 1.2. Protocol 1.5 appends `ordered` (a row
+// whose aggregated value the order leaves out, a NaN or the negative zero,
+// is inexact: a maximum or minimum of the others is one value wherever a
+// fold starts and in whatever order it goes), `own_buckets`
+// (the bucket calendar is each entity's own: the view names the relation of
+// their labels, and the bucket of an entity's label is its rows after the
+// label's open); a request without them keeps its key (ERRATA E-220,
+// E-221).
 table AggregateRequest {
   relation: string (required);
   column: string (required);
@@ -222,11 +229,42 @@ table AggregateRequest {
   output: string;
   factor: Factor;
   entities: [ulong];
+  ordered: bool = null;
+  own_buckets: bool = null;
 }
 
 // ---------------------------------------------------------------- streams
 
 enum ClockSource : ubyte { Replay = 0, Live = 1 }
+
+// Protocol 1.5, a session's levels (08-levels, L-10; ERRATA E-226). A live
+// stream makes each level it names: when the barrier of a label of the
+// request's calendar is emitted, the request's answer at that label over
+// the rows the session has accepted is put in `into`, under the session's
+// source, received at the barrier's instant, and the stream carries it
+// before the barrier. `request` is a bucket window on `calendar`, grouped
+// per entity, over one column.
+table LiveLevel {
+  request: AggregateRequest (required);
+  into: string (required);
+}
+
+// A relation read through levels on `calendar` and counted (`counted`):
+// its rows take their places in the order and are not sent, but for a row
+// received after the barrier of its bucket's label on `calendar`, which is
+// sent where it stands (a late row, K-4.4). A bucket of an entity that no
+// level answers exactly (a null, a value the order leaves out) has no row
+// in any level of the relation, and its rows are put in `rows`, a relation
+// of the covered relation's columns, received at the barrier's instant. A
+// late row is followed by its bucket's levels made again, or, where they
+// are no longer exact, by a row without a value in each and the bucket's
+// rows in `rows`. A replay stream reads what a live stream put: it applies
+// the rule of the late row and makes nothing.
+table LiveCover {
+  relation: string (required);
+  calendar: string (required);
+  rows: string (required);
+}
 
 // D-5.1: the relations a stream carries, the calendars it emits barriers on
 // (in the order barriers of one instant are emitted, E-13), its receipt
@@ -251,6 +289,16 @@ table StreamSpec {
   // row; barriers are unaffected. Absent: every tuple.
   from: long = null;
   whole: [string];
+  // Protocol 1.5: relations whose tuples take their places in the order
+  // and are not sent. Every event the stream sends has the seq it has in
+  // the stream that carries them (ERRATA E-220): a run that reads a
+  // relation only through its levels names it here.
+  counted: [VersionRef];
+  // The levels a live stream makes and the counted relations they cover
+  // (ERRATA E-226). Absent: the stream makes none and every counted
+  // relation's rows are counted.
+  levels: [LiveLevel];
+  covers: [LiveCover];
 }
 
 // ---------------------------------------------------------- demands, bindings
@@ -385,6 +433,11 @@ table QueryRequest {
   // ST-10.4: price and quantity columns as `Decimal128(18, s)` ticks rather
   // than their `Float64` view.
   ticks: bool;
+  // 08-levels L-7.7 (protocol 1.5): of the rows of a `series`, a `scan` or
+  // a `catalog`, a row may be left out when the row before it of the same
+  // instrument, in time order, has its values, was received no later and
+  // is of an earlier time: the answer is the rows at which a fact changes.
+  changes: bool;
 }
 
 table ExplainResponse {

@@ -250,7 +250,7 @@ fn the_stream_carries_the_programs_primitives_in_receipt_order_with_its_barriers
     let seqs: Vec<u64> = events
         .iter()
         .map(|e| match e {
-            StreamEvent::Tuple { seq, .. } | StreamEvent::Barrier { seq, .. } => *seq,
+            StreamEvent::Tuple { seq, .. } | StreamEvent::Barrier { seq, .. } | StreamEvent::Session { seq, .. } => *seq,
         })
         .collect();
     assert_eq!(seqs, (1..=events.len() as u64).collect::<Vec<_>>());
@@ -467,12 +467,25 @@ fn a_stream_whose_aggregates_are_delivered_carries_their_answers_and_not_their_i
     // A weekly book that reads the daily bars only through weekly answers
     // the stream delivers (E-157): its weekly first open and the weekly last
     // close it is priced at. With market orders nothing else reads the
-    // daily open and close, and the fold drops both (E-158); when an
-    // order fills at the open the executor reads the open there, and it
-    // stays (`Executor::reads_stores`). The daily volume stays in both, as
-    // every fill records its participation of the bar's volume. Each run is
-    // the run that keeps every relation.
-    let book = |orders: &str| {
+    // daily open and close, and the fold drops both (E-158). When an
+    // order fills at the open the executor reads the week's first open
+    // through `bar_open`: the level the rule's own literal asks, so one
+    // answer serves both and the daily open is dropped all the same
+    // (08-levels, L-5; ERRATA E-222). Every fill records its participation
+    // of the bar's volume, read through `bar_volume`: the week's summed
+    // volume comes as its level, and the daily volume is dropped too. Each
+    // run is the run that keeps every relation.
+    let book_of = |orders: &str, last_high: bool| {
+        // With `last_high`, a rule reads the week's last daily high as well,
+        // through an answer the stream delivers.
+        let (high_rule, high_read) = if last_high {
+            (
+                "\n    rel week_high(A: Equity, @T, H: Price<USD>)\n    week_high(A, T, H) :- universe(A, T), H = last(X) over (T1 in bucket(weekly, T), high(A, T1, X)).",
+                "week_high(A, T, H), H >= P, ",
+            )
+        } else {
+            ("", "")
+        };
         let src = common::StrategyParts {
             name: format!("open_{}", orders),
             needs: "need bars @1d   need listing".into(),
@@ -480,42 +493,86 @@ fn a_stream_whose_aggregates_are_delivered_carries_their_answers_and_not_their_i
             clock: "decide on weekly".into(),
             universe: "universe(A, T) :- listed@weekly(A, T).".into(),
             params: "    qty : Quantity<Shares> = 10 shares".into(),
-            rules: "    rel week_open(A: Equity, @T, O: Price<USD>)\n    week_open(A, T, O) :- universe(A, T), O = first(X) over (T1 in bucket(weekly, T), open(A, T1, X)).".into(),
+            rules: format!("    rel week_open(A: Equity, @T, O: Price<USD>)\n    week_open(A, T, O) :- universe(A, T), O = first(X) over (T1 in bucket(weekly, T), open(A, T1, X)).{}", high_rule),
             orders: orders.into(),
-            decides: "    decide(T, trade(A, qty)) :- week_open(A, T, O), close@weekly(A, T, P), P > O, flat(A, T).\n    decide(T, trade(A, Q)) :- held(A, T, Q0), week_open(A, T, O), close@weekly(A, T, P), P < O, Q = -Q0.".into(),
+            decides: format!("    decide(T, trade(A, qty)) :- week_open(A, T, O), close@weekly(A, T, P), {}P > O, flat(A, T).\n    decide(T, trade(A, Q)) :- held(A, T, Q0), week_open(A, T, O), close@weekly(A, T, P), P < O, Q = -Q0.", high_read),
             report: "calendar weekly   periods 52 per year".into(),
             ..Default::default()
         }
         .render();
         common::program(&src, &format!("open_{}", orders))
     };
+    let book = |orders: &str| book_of(orders, false);
     let ds = synthetic_daily(&SYMS, (2022, 1, 3), 160, 3);
-    for (orders, open_kept) in [("market", false), ("moo", true)] {
+    for orders in ["market", "moo"] {
         let p = book(orders);
         let (projected, rels) = carried(&p, &ds, false);
         let (whole, all) = carried(&p, &ds, true);
         assert!(rels.iter().filter(|n| n.starts_with("pushed.")).count() == 2, "{}: {:?}", orders, rels);
-        assert!(all.contains("open") && all.contains("close"), "{}: {:?}", orders, all);
+        assert!(all.contains("open") && all.contains("close") && all.contains("volume"), "{}: {:?}", orders, all);
         assert_eq!(
             (rels.contains("open"), rels.contains("close"), rels.contains("volume")),
-            (open_kept, false, true),
+            (false, false, false),
             "{}: {:?}",
             orders,
             rels
         );
+        // The volume's level is the executor's own; the open's is the
+        // rule's literal's, asked once. An order at the open is filled
+        // within the bar's range, so it reads the week's high and low too,
+        // which no rule asks.
+        let levels: Vec<&str> = rels.iter().filter(|n| n.starts_with("level.")).map(|n| n.as_str()).collect();
+        let expected: &[&str] = if orders == "moo" {
+            &["level.high.max", "level.low.min", "level.volume.sum"]
+        } else {
+            &["level.volume.sum"]
+        };
+        assert_eq!(levels, expected, "{}: {:?}", orders, rels);
+        assert!(projected.fills.len() > 5, "{}: {} fills", orders, projected.fills.len());
+        assert_eq!(digest(&projected), digest(&whole), "{}", orders);
+    }
+    // A daily high that is no number, in a book whose rule reads the week's
+    // last high through a delivered answer. The week's maximum over ordered
+    // values has an inexact row (08-levels L-3, G5), so that level is not
+    // delivered and an order at the open reads the daily highs through
+    // `bar_high`. The delivered answer is then the only rule reader of
+    // `high`, which stays in the stream because the executor names it
+    // (E-158); a book of market orders, which reads no high, drops it. The
+    // low comes as its level all the same.
+    let mut odd = ds.clone();
+    let highs = odd.facts.get_mut("high").unwrap();
+    // A row that is not the last of its week, so that the rule's answer is
+    // a number: a Tuesday or a Wednesday of the fixture's weeks.
+    let k = (0..highs.len())
+        .find(|&i| {
+            let day = highs[i][1].as_time().unwrap().div_euclid(86_400_000_000_000);
+            i > highs.len() / 2 && matches!((day + 4).rem_euclid(7), 2 | 3)
+        })
+        .expect("a mid-week bar");
+    let value = highs[k].len() - 1;
+    highs[k][value] = Value::Num(f64::NAN);
+    for orders in ["market", "moo"] {
+        let p = book_of(orders, true);
+        let (projected, rels) = carried(&p, &odd, false);
+        let (whole, _) = carried(&p, &odd, true);
+        assert_eq!(rels.iter().filter(|n| n.starts_with("pushed.")).count(), 3, "{}: {:?}", orders, rels);
+        assert!(!rels.contains("level.high.max"), "{}: {:?}", orders, rels);
+        assert_eq!(rels.contains("high"), orders == "moo", "{}: {:?}", orders, rels);
+        assert_eq!((rels.contains("low"), rels.contains("level.low.min")), (false, orders == "moo"), "{}: {:?}", orders, rels);
+        assert!(!rels.contains("open"), "{}: {:?}", orders, rels);
         assert!(projected.fills.len() > 5, "{}: {} fills", orders, projected.fills.len());
         assert_eq!(digest(&projected), digest(&whole), "{}", orders);
     }
     // The weekly book: its weekly last close, its weekly count of bars and
     // its weekly mean dollar volume are delivered, the count in the last
-    // close's answer (E-159); its daily close and volume stay, the
-    // membership test reading the name's last daily close of the week as
-    // of the label (E-160).
+    // close's answer (E-159); its daily close stays, the membership test
+    // reading the name's last daily close of the week as of the label
+    // (E-160); its daily volume comes as the week's level (E-222).
     let (p, ds) = common::golden_inputs(&common::corpus_dir().join("company").join("mw14.dsl")).unwrap();
     let (projected, rels) = carried(&p, &ds, false);
     let (whole, _) = carried(&p, &ds, true);
     assert_eq!(rels.iter().filter(|n| n.starts_with("pushed.")).count(), 2, "{:?}", rels);
-    assert!(rels.contains("close") && rels.contains("volume"), "{:?}", rels);
+    assert!(rels.contains("close") && !rels.contains("volume") && rels.contains("level.volume.sum"), "{:?}", rels);
     assert!(projected.fills.len() > 10, "the book trades: {} fills", projected.fills.len());
     assert_eq!(digest(&projected), digest(&whole));
 }

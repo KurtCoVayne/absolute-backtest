@@ -1,0 +1,16 @@
+# proposition: 08-levels L-7.5: a scan of a hot relation's times and instruments answered from its presence is the row read's answer
+# mutation: the presence is read to the version's last label, past the end of the scan's window
+# test: cargo test -p abt-data --test column_reads a_scan_of_a_hot_relations_times_is_answered_from_its_presence_as_the_row_read
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-data/src/hot/version.rs b/crates/abt-data/src/hot/version.rs
+--- a/crates/abt-data/src/hot/version.rs
++++ b/crates/abt-data/src/hot/version.rs
+@@ -937,7 +937,7 @@
+             return None;
+         }
+         let presence = &self.levels[0].presence;
+-        let (lo, hi) = presence.label_range(f.t0, f.t1);
++        let (lo, hi) = presence.label_range(f.t0, None);
+         let mut count = vec![0usize; hi.saturating_sub(lo) as usize + 1];
+         // (label index from `lo`, ordinal), an instrument at a time.
+         let mut marks: Vec<(u32, u32)> = Vec::new();

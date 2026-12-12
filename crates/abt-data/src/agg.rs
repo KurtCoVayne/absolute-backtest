@@ -123,6 +123,65 @@ pub fn calendar_labels(store: &Store, view: &ResolvedView, calendar: &str) -> Re
     Ok(out)
 }
 
+/// The relation of a view that holds each entity's own labels of a
+/// calendar (protocol 1.5, ERRATA E-221): `own_label`, or a namespace's
+/// (`kernel.<run>.own_label`).
+pub const OWN_LABELS: &str = "own_label";
+
+/// Whether a relation of a view holds entities' own labels.
+pub fn is_own_labels(relation: &str) -> bool {
+    relation == OWN_LABELS || relation.ends_with(".own_label")
+}
+
+/// The version read and each entity's own buckets, as (open, label).
+type OwnBuckets = (String, IdMap<Vec<(i64, i64)>>);
+
+/// Each entity's own buckets of a calendar, as (open, label) in label
+/// order: the rows of the view's own-labels relation under the calendar's
+/// name. An entity's bucket at one of its labels is its rows after the
+/// label's open and at or before the label; a label of another entity's is
+/// none of its own (ERRATA E-221).
+fn own_buckets(store: &Store, view: &ResolvedView, calendar: &str) -> Result<OwnBuckets, DataError> {
+    let version = view
+        .versions
+        .iter()
+        .find(|(r, _)| is_own_labels(r))
+        .map(|(_, v)| v.clone())
+        .ok_or_else(|| DataError::Malformed("a request of each entity's own buckets names the relation of their labels in its view".into()))?;
+    let m = store.manifest(&version)?;
+    let s = &m.schema;
+    let col = |name: &str| {
+        s.columns
+            .iter()
+            .position(|c| c.name == name)
+            .ok_or_else(|| DataError::Schema(format!("`{}` has no column `{}`", s.name, name)))
+    };
+    let (cc, ec, oc) = (col("calendar")?, col("entity")?, col("open")?);
+    let lc = layout(s).t;
+    let code = store.registry.label_code(calendar);
+    let mut out: IdMap<Vec<(i64, i64)>> = Default::default();
+    let filter = RowFilter {
+        latest_only: true,
+        ..RowFilter::default()
+    };
+    for b in &store.read(&version, &filter)? {
+        let cals = b.column(cc).as_primitive::<arrow::datatypes::UInt32Type>();
+        let ids = b.column(ec).as_primitive::<arrow::datatypes::UInt64Type>();
+        let labels = rows::times(b, lc);
+        let opens = rows::times(b, oc);
+        for i in 0..b.num_rows() {
+            if Some(cals.value(i)) == code && !opens.is_null(i) {
+                out.entry(ids.value(i)).or_default().push((opens.value(i), labels.value(i)));
+            }
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_unstable_by_key(|&(_, l)| l);
+        v.dedup_by_key(|&mut (_, l)| l);
+    }
+    Ok((version, out))
+}
+
 /// What a cache key hashes: the request and the versions it reads.
 #[derive(serde::Serialize)]
 struct KeyForm<'a> {
@@ -237,6 +296,11 @@ pub fn prepare(store: &Store, view: &ResolvedView, request: &AggregateRequest) -
     }
     if let Some(f) = &request.factor {
         versions.push((f.relation.clone(), view.version(store, &f.relation)?));
+    }
+    if request.own_buckets == Some(true) {
+        let own = view.versions.iter().find(|(r, _)| is_own_labels(r)).map(|(_, v)| v.clone());
+        let own = own.ok_or_else(|| DataError::Malformed("a request of each entity's own buckets names the relation of their labels in its view".into()))?;
+        versions.push((OWN_LABELS.to_string(), own));
     }
     let key = cache_key(&request, &versions)?;
     if let Some(a) = store.cache_get(&key).and_then(|v| answered(store, &key, &v)) {
@@ -571,9 +635,58 @@ fn batches(store: &Store, view: &ResolvedView, request: &AggregateRequest, s: &R
     Ok(Some(ids))
 }
 
+/// One bucket of a calendar, read alone (08-levels, L-10; ERRATA E-226):
+/// the rows after `open` (from the first when none) and at or before
+/// `label`, and the labels of the request's `calendar`, in order.
+#[derive(Clone, Copy, Debug)]
+pub struct BucketSpan<'a> {
+    pub open: Option<i64>,
+    pub label: i64,
+    pub labels: &'a [i64],
+}
+
+/// What a bucket read alone gives a request for one entity with a row in
+/// it: the value at the bucket's label, none where the window holds fewer
+/// rows than `min` or its arithmetic fails; the rows the window holds; and
+/// the entity's inexact rows in the bucket, as the pass counts them but for
+/// the receipts, which the reader of a bucket knows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Level {
+    pub entity: u64,
+    pub value: Option<f64>,
+    pub count: i64,
+    pub inexact: u64,
+}
+
+/// A request's answer over one bucket alone (08-levels, L-10; ERRATA
+/// E-226), by entity: the pass itself, its scan cut to the bucket's span,
+/// so that a value is the bits the pass over the whole relation gives at
+/// that label from the same rows.
+pub fn bucket(store: &Store, view: &ResolvedView, request: &AggregateRequest, span: &BucketSpan<'_>) -> Result<Vec<Level>, DataError> {
+    if request.window != WindowKind::Bucket || request.group != Grouping::PerEntity || request.factor.is_some() || request.own_buckets == Some(true) || request.calendar.is_none() {
+        return Err(DataError::Malformed(
+            "a level is a bucket window of one relation's column on a named calendar, grouped per entity".into(),
+        ));
+    }
+    Ok(pass(store, view, request, Some(span))?.levels)
+}
+
+/// What a pass gives: the whole relation's answer rows with the texts of
+/// the labels that key a per-label grouping, or one bucket's levels.
+struct Passed {
+    out: Out,
+    names: BTreeMap<u64, String>,
+    levels: Vec<Level>,
+}
+
 /// The pass: the request's rows, in (t, group) order, and the texts of the
 /// labels that key a per-label grouping.
 fn compute(store: &Store, view: &ResolvedView, request: &AggregateRequest) -> Result<(Out, BTreeMap<u64, String>), DataError> {
+    pass(store, view, request, None).map(|p| (p.out, p.names))
+}
+
+/// The pass over the whole relation, or over one bucket alone.
+fn pass(store: &Store, view: &ResolvedView, request: &AggregateRequest, alone: Option<&BucketSpan<'_>>) -> Result<Passed, DataError> {
     let f = Function::parse(&request.function, request.level).map_err(|e| DataError::Malformed(e.to_string()))?;
     let version = view.version(store, &request.relation)?;
     let m = store.manifest(&version)?;
@@ -613,12 +726,28 @@ fn compute(store: &Store, view: &ResolvedView, request: &AggregateRequest) -> Re
     if request.factor.is_some() && (request.group != Grouping::PerEntity || f.arity() == 2) {
         return Err(DataError::Malformed("a product of two relations is joined per entity and aggregated by a one-column function".into()));
     }
+    // Each entity's own buckets are a bucket window's, grouped per entity.
+    let own = request.own_buckets == Some(true);
+    if own && (request.window != WindowKind::Bucket || request.group != Grouping::PerEntity) {
+        return Err(DataError::Malformed("each entity's own buckets are a bucket window's, grouped per entity".into()));
+    }
+    // A value the order leaves out, a NaN or the negative zero that equals
+    // the positive one, is inexact when the request asks (protocol 1.5,
+    // ERRATA E-221): over the others a maximum or a minimum is one value
+    // whatever it is folded from and in whatever order, which a reader
+    // that folds from its first row relies on.
+    let ordered = request.ordered == Some(true);
+    if ordered && request.factor.is_some() {
+        return Err(DataError::Malformed("`ordered` reads one relation's column, not a product".into()));
+    }
     // `count` counts the window's rows, with a value or not, as the
     // kernel's `count` does.
     let counted = f == Function::Count;
     // The rows admitted by the receipt filter, latest revision of each fact,
     // of the request's instruments.
     let filter = RowFilter {
+        t0: alone.and_then(|a| a.open).map(|open| open.saturating_add(1)),
+        t1: alone.map(|a| a.label),
         r_max: request.receipt_filter.as_ref().and_then(|r| r.r_max),
         as_of_seq: view.as_of_seq,
         latest_only: true,
@@ -736,6 +865,9 @@ fn compute(store: &Store, view: &ResolvedView, request: &AggregateRequest) -> Re
                     series.ticks.push((t, [units(b, vc, i), wc.map(|w| units(b, w, i)).unwrap_or(0)]));
                 } else {
                     let x = [value(b, vc, i), wc.map(|w| value(b, w, i)).unwrap_or(0.0)];
+                    if ordered && (x[0].is_nan() || (x[0] == 0.0 && x[0].is_sign_negative())) {
+                        series.inexact += 1;
+                    }
                     series.rows.push((t, x));
                 }
                 if !named {
@@ -753,18 +885,28 @@ fn compute(store: &Store, view: &ResolvedView, request: &AggregateRequest) -> Re
         slots.sort_unstable_by_key(|(g, _)| *g);
         Ok((slots, times, inexact, scales))
     };
-    // The labels the windows walk, with their barriers' instants.
+    // The labels the windows walk, with their barriers' instants. A bucket
+    // read alone brings its calendar's labels and is the one bucket.
     let calendar = match &request.calendar {
-        Some(c) => Some(calendar_labels(store, view, c)?),
-        None => None,
+        Some(c) if alone.is_none() => Some(calendar_labels(store, view, c)?),
+        _ => None,
     };
-    let bucket_labels = if request.window == WindowKind::Bucket {
+    let bucket_labels = if let Some(a) = alone {
+        Some(vec![(a.label, a.label)])
+    } else if request.window == WindowKind::Bucket {
         let c = request.bucket.as_deref().ok_or_else(|| DataError::Malformed("a bucket window names its calendar".into()))?;
         Some(calendar_labels(store, view, c)?)
     } else {
         None
     };
     let buckets: Vec<i64> = bucket_labels.iter().flatten().map(|&(l, _)| l).collect();
+    // Each entity's own buckets of the bucket calendar, when asked.
+    let own_buckets = if own {
+        let c = request.bucket.as_deref().ok_or_else(|| DataError::Malformed("a bucket window names its calendar".into()))?;
+        Some(own_buckets(store, view, c)?.1)
+    } else {
+        None
+    };
     // The barriers an answer is read at: a bucket's, else the labels' when
     // the request names their calendar.
     let barriers = bucket_labels.as_deref().or(calendar.as_deref());
@@ -790,7 +932,9 @@ fn compute(store: &Store, view: &ResolvedView, request: &AggregateRequest) -> Re
             request,
             labels,
             buckets: &buckets,
+            own: own_buckets.as_ref(),
             barriers,
+            alone: false,
             t0,
             t1,
         };
@@ -811,6 +955,30 @@ fn compute(store: &Store, view: &ResolvedView, request: &AggregateRequest) -> Re
             handles.into_iter().map(|h| h.join().expect("an aggregate thread")).collect()
         })
     };
+    // One bucket alone: its rows read once and each entity's walked by the
+    // pass's own walk, on this thread.
+    if let Some(a) = alone {
+        let (slots, _, _, scales) = gather(request.entities.as_ref())?;
+        let ctx = Ctx {
+            f,
+            mode,
+            scales,
+            exact: exact_ticks,
+            request,
+            labels: a.labels,
+            buckets: &buckets,
+            own: None,
+            barriers: None,
+            alone: true,
+            t0,
+            t1,
+        };
+        return Ok(Passed {
+            out: Out::default(),
+            names: BTreeMap::new(),
+            levels: slots.iter().map(|(g, series)| ctx.level(*g, series)).collect(),
+        });
+    }
     let (out, inexact, names) = match (batches(store, view, request, s, &version)?, &calendar) {
         // A batch of instruments at a time: its rows read, its groups
         // reduced and its rows let go before the next batch is read. The
@@ -847,7 +1015,7 @@ fn compute(store: &Store, view: &ResolvedView, request: &AggregateRequest) -> Re
     };
     let mut out = time_major(out);
     out.inexact += inexact;
-    Ok((out, names))
+    Ok(Passed { out, names, levels: Vec::new() })
 }
 
 /// The pass's rows in (t, group) order. Each part holds whole groups, the
@@ -974,9 +1142,15 @@ struct Ctx<'a> {
     request: &'a AggregateRequest,
     labels: &'a [i64],
     buckets: &'a [i64],
+    /// Each entity's own buckets, (open, label) in label order, when the
+    /// request asks them (ERRATA E-221).
+    own: Option<&'a IdMap<Vec<(i64, i64)>>>,
     /// The labels an answer is read at and their barriers' instants: the
     /// buckets', else the labels' when the request names their calendar.
     barriers: Option<&'a [(i64, i64)]>,
+    /// The pass reads one bucket alone (ERRATA E-226): the reader of the
+    /// bucket knows its rows' receipts, and none is counted late.
+    alone: bool,
     t0: i64,
     t1: i64,
 }
@@ -1003,8 +1177,32 @@ impl Ctx<'_> {
     /// The rows of a group received after the barrier of the first label
     /// at or after their time, the first an answer that waits on them is
     /// read at; every row when the request names no barrier calendar.
-    fn late(&self, all: &Series) -> u64 {
+    fn late(&self, g: GroupKey, all: &Series) -> u64 {
+        if self.alone {
+            return 0;
+        }
         let Some(barriers) = self.barriers else { return all.recv.len() as u64 };
+        // Under its own buckets a row waits on the barrier of the entity's
+        // bucket that holds it; a row in none is in no answer.
+        if let Some(own) = self.own {
+            let none: &[(i64, i64)] = &[];
+            let sessions = own.get(&g).map_or(none, |v| v.as_slice());
+            let late = all.recv.iter().filter(|&&(t, r)| {
+                let Some(&(open, label)) = sessions.get(sessions.partition_point(|&(_, l)| l < t)) else {
+                    return false;
+                };
+                if t <= open {
+                    return false;
+                }
+                // A label the clock does not hold has no barrier to wait on:
+                // inexact, so that nothing is read from it.
+                match barriers.binary_search_by_key(&label, |b| b.0) {
+                    Ok(i) => r > barriers[i].1,
+                    Err(_) => true,
+                }
+            });
+            return late.count() as u64;
+        }
         let late = all.recv.iter().filter(|&&(t, r)| {
             let first = barriers.partition_point(|b| b.0 < t);
             barriers.get(first).is_some_and(|b| r > b.1)
@@ -1012,9 +1210,30 @@ impl Ctx<'_> {
         late.count() as u64
     }
 
+    /// One entity's level over the one bucket of a pass read alone: the
+    /// row the walk gives at the bucket's label, the rows its window holds
+    /// (the entity's rows with values at the calendar's labels), and what
+    /// the walk and the read found inexact.
+    fn level(&self, g: GroupKey, all: &Series) -> Level {
+        let mut out = Out::default();
+        self.group(&mut out, g, all);
+        let at_label = |t: i64| self.labels.binary_search(&t).is_ok();
+        let held = if self.exact {
+            all.ticks.iter().filter(|x| at_label(x.0)).count()
+        } else {
+            all.rows.iter().filter(|x| at_label(x.0)).count()
+        };
+        Level {
+            entity: g,
+            value: out.value.first().copied().flatten(),
+            count: held as i64,
+            inexact: out.inexact,
+        }
+    }
+
     /// One group's answer rows, in time order, after `out`'s.
     fn group(&self, out: &mut Out, g: GroupKey, all: &Series) {
-        out.inexact += all.inexact + self.late(all);
+        out.inexact += all.inexact + self.late(g, all);
         if self.exact {
             self.walk(out, g, all, &all.ticks)
         } else {
@@ -1089,6 +1308,28 @@ impl Ctx<'_> {
                         }
                     }
                     i = j;
+                }
+            }
+            WindowKind::Bucket if self.own.is_some() => {
+                // The entity's own buckets: its rows after a label's open,
+                // at or before the label, whatever the other entities'
+                // labels (ERRATA E-221).
+                let min = r.min.map(|m| m as usize).unwrap_or(1);
+                let none: &[(i64, i64)] = &[];
+                let sessions = self.own.and_then(|o| o.get(&g)).map_or(none, |v| v.as_slice());
+                for &(open, l) in sessions {
+                    let lo = series.partition_point(|x| x.0 <= open);
+                    let hi = series.partition_point(|x| x.0 <= l);
+                    let mut w = WindowState::<V>::with_scales(self.f, Mode::TwoPass, self.scales);
+                    for row in series.get(lo..hi).unwrap_or(&[]) {
+                        if at_label(row.0) {
+                            w.push(row.0, &row.1);
+                        }
+                    }
+                    if !w.is_empty() {
+                        let v = w.value(min);
+                        self.emit(out, all, &received, l, g, w.len(), v);
+                    }
                 }
             }
             WindowKind::Bucket => {

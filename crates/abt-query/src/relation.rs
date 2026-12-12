@@ -120,7 +120,12 @@ impl Rows {
 /// A relation's rows read back: every batch of its current version
 /// concatenated, none when the store has no such relation.
 pub fn read(data: &crate::data::Data, relation: &str) -> Result<Option<RecordBatch>, Error> {
-    let batches = match data.scan(relation) {
+    read_span(data, relation, None, None)
+}
+
+/// `read`, of the rows whose event time lies in `[t0, t1]` (`Data::scan_span`).
+pub fn read_span(data: &crate::data::Data, relation: &str, t0: Option<i64>, t1: Option<i64>) -> Result<Option<RecordBatch>, Error> {
+    let batches = match data.scan_span(relation, t0, t1) {
         Ok(b) => b,
         Err(Error::Missing(_)) => return Ok(None),
         Err(e) => return Err(e),

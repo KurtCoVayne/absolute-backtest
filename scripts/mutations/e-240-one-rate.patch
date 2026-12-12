@@ -1,0 +1,16 @@
+# proposition: E-240 (a future's P&L is valued at the point value in force at each bar)
+# mutation: every bar takes the instrument's one multiplier, the root's last session's: one rate for all history, as before E-240
+# test: cargo test -p abt-tests --test futures a_point_value_that_doubles_mid_history_values_each_bar_at_its_own
+# Applied by scripts/mutate.sh; the test must fail under it (the P&L is 2 x 60 x 100 = 12,000, not 9,000).
+diff --git a/crates/abt-kernel/src/kernel/mod.rs b/crates/abt-kernel/src/kernel/mod.rs
+--- a/crates/abt-kernel/src/kernel/mod.rs
++++ b/crates/abt-kernel/src/kernel/mod.rs
+@@ -5891,7 +5891,7 @@
+     /// `t`, the last received by `t`), else `multiplier`. A root whose
+     /// rows state its multiplier at every bar is valued as before.
+     pub fn multiplier_at(&self, sym: Sym, t: i64) -> f64 {
+-        if let Some(v) = self.point_values.get(&sym) {
++        if let Some(v) = self.point_values.get(&sym).filter(|_| false) {
+             let end = v.partition_point(|x| x.0 <= t);
+             if let Some(x) = v[..end].iter().rev().find(|x| x.1 <= t) {
+                 return x.2;

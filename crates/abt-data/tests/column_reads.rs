@@ -5,7 +5,10 @@
 //! names its columns. Each on stores with a revision, a superseded row and,
 //! for the hot version, sealed append blocks and unsealed tails, over the
 //! whole history and over windows; and each declined where a column cannot
-//! answer (a receipt or sequence cut, a label that is a value, a hot scan).
+//! answer (a receipt or sequence cut, a label that is a value, a hot scan of
+//! a value or of a version with appended rows). A published hot version's
+//! scan of its times and instruments is answered from its presence, and the
+//! instants a stream counts a partition by are held equal to its rows'.
 //! And the predicate seen to keep no row (E-139): a comparison every value
 //! of the column is above, by a hot version's block headers or a Parquet
 //! version's statistics, answered as the row read answers it, under every
@@ -275,8 +278,143 @@ fn a_cut_by_receipt_sequence_or_identity_is_not_answered_from_columns() {
             assert_eq!(store.distinct_times(version, &f).unwrap(), None, "{:?}", f);
         }
     }
-    // A hot version's scan reads its blocks, not columns of a file.
+    // A hot version holding appended rows reads its blocks: the read alone
+    // admits and places the rows of its overlay.
     declined(&s, &ResolvedView::default(), &scan(CLOSE, whole, None, Some(&["A"])), None, false);
+    declined(&s, &ResolvedView::default(), &scan(CLOSE, whole, None, Some(&["T"])), None, false);
+}
+
+/// The closes of `closes` as published, before any append: a hot version
+/// with superseded rows and no appended row, and the Parquet store of the
+/// same rows. Returns the stores, their versions, the first day and the
+/// days.
+fn published() -> (Store, String, Store, String, i64, i64) {
+    let mut rng = Rng(7);
+    let ids = [3u64, 5, 8, 13, 21];
+    let (start, days) = (18_000i64, 1_000i64);
+    let t = |d: i64| (start + d) * DAY;
+    let mut base = market(&mut rng, &ids, start, days);
+    let alone = (34u64, t(500) + HOUR, t(500) + 2 * HOUR, 7.25);
+    base.push(alone);
+    let revised = *base.iter().find(|r| r.0 == 3 && r.1 >= t(400)).expect("a published row of instrument 3");
+    let corrections = [(alone.0, alone.1, alone.2 + DAY, 7.5), (revised.0, revised.1, revised.2 + DAY, revised.3 + 1.0)];
+    let mut hot_store = Store::temporary("columns-published-hot").unwrap();
+    let mut cold = Store::temporary("columns-published-cold").unwrap();
+    hot_store.ingest(CLOSE, &[close_rows(&base)], "test", hot()).unwrap();
+    cold.ingest(CLOSE, &[close_rows(&base)], "test", BTreeMap::new()).unwrap();
+    let vh = hot_store.ingest(CLOSE, &[close_rows(&corrections)], "test", hot()).unwrap();
+    let vc = cold.ingest(CLOSE, &[close_rows(&corrections)], "test", BTreeMap::new()).unwrap();
+    (hot_store, vh, cold, vc, start, days)
+}
+
+/// 08-levels L-7.5: a scan of a published hot relation that names its time
+/// and its instrument alone is answered from the version's presence, as
+/// the row read answers it, of every instrument and of the ones a
+/// predicate names; a scan that names a value reads the blocks.
+#[test]
+fn a_scan_of_a_hot_relations_times_is_answered_from_its_presence_as_the_row_read() {
+    let (s, v, _, _, start, days) = published();
+    {
+        let h = s.hot(&v).unwrap();
+        assert!(!h.manifest.revisions.is_empty(), "a superseded row");
+        assert!(h.overlay.lock().unwrap().is_empty(), "no appended row");
+    }
+    let named = all_of(vec![("A", Op::In, vec![entity(3), entity(34), entity(77)])]);
+    let one = all_of(vec![("A", Op::Eq, vec![entity(13)])]);
+    let alone = (start + 500) * DAY + HOUR;
+    let mut rng = Rng(23);
+    let mut spans = windows(&mut rng, start, days);
+    spans.push((alone, alone));
+    for w in spans {
+        for p in [None, Some(named.clone()), Some(one.clone())] {
+            let times = times_of(&same(&s, &scan(CLOSE, w, p.clone(), Some(&["T"]))));
+            // One row a fact: the revised label and the lone one are each
+            // answered once, in time order.
+            assert!(times.windows(2).all(|x| x[0] <= x[1]), "in time order in {:?}", w);
+            let f = RowFilter {
+                t0: Some(w.0),
+                t1: Some(w.1),
+                identity: match &p {
+                    None => None,
+                    Some(q) if *q == one => Some(vec![13]),
+                    Some(_) => Some(vec![3, 34, 77]),
+                },
+                latest_only: true,
+                ..RowFilter::default()
+            };
+            let rows: usize = s.read(&v, &f).unwrap().iter().map(|b| b.num_rows()).sum();
+            assert_eq!(times.len(), rows, "a row a fact in {:?}", w);
+            same(&s, &scan(CLOSE, w, p.clone(), Some(&["A", "T"])));
+            same(&s, &scan(CLOSE, w, p.clone(), Some(&["T", "A"])));
+            same(&s, &scan(CLOSE, w, p.clone(), Some(&["A"])));
+        }
+    }
+    let view = ResolvedView::default();
+    let whole = (i64::MIN, i64::MAX);
+    declined(&s, &view, &scan(CLOSE, whole, None, Some(&["A", "P"])), None, false);
+    declined(&s, &view, &scan(CLOSE, whole, Some(named.clone()), Some(&["P"])), None, false);
+    declined(&s, &view, &scan(CLOSE, whole, Some(all_of(vec![("P", Op::Le, vec![number(30.0)])])), Some(&["T"])), None, false);
+    declined(&s, &view, &scan(CLOSE, whole, Some(named), Some(&["T"])), Some((start + 300) * DAY), false);
+}
+
+/// 08-levels L-7.4: the instants of a partition's rows, which a stream
+/// counts a relation by, are those of the rows `read_partition_rows` gives,
+/// every revision of each, under every cut: of a published hot version
+/// from its presence and its receipt lane, of a hot version with appended
+/// rows and of a Parquet version from their rows.
+#[test]
+fn the_instants_a_partition_is_counted_by_are_those_of_its_rows() {
+    let (ph, vph, pc, vpc, start, _) = published();
+    let (ah, vah, _, _, _, _) = closes();
+    let mut revised = 0usize;
+    for (store, version) in [(&ph, &vph), (&pc, &vpc), (&ah, &vah)] {
+        let m = store.manifest(version).unwrap();
+        let lay = abt_data::rows::layout(&m.schema);
+        let filters = [
+            RowFilter::default(),
+            RowFilter {
+                identity: Some(vec![3, 34, 77]),
+                ..RowFilter::default()
+            },
+            RowFilter {
+                r_max: Some((start + 500) * DAY + 3 * HOUR),
+                ..RowFilter::default()
+            },
+            RowFilter {
+                identity: Some(vec![13, 3]),
+                r_max: Some((start + 450) * DAY),
+                t0: Some((start + 380) * DAY),
+                ..RowFilter::default()
+            },
+            RowFilter {
+                as_of_seq: Some(900),
+                t1: Some((start + 520) * DAY),
+                ..RowFilter::default()
+            },
+        ];
+        for (i, f) in filters.iter().enumerate() {
+            for instant in [lay.r.expect("a receipt column"), lay.t] {
+                let (mut rows, mut facts) = (0usize, std::collections::BTreeSet::new());
+                for p in &m.partitions {
+                    let batch = store.read_partition_rows(&m, p, f).unwrap();
+                    let mut want: Vec<i64> = batch.column(instant).as_primitive::<arrow::datatypes::TimestampNanosecondType>().values().to_vec();
+                    want.sort_unstable();
+                    let mut got = store.partition_instants(&m, p, f, instant).unwrap();
+                    got.sort_unstable();
+                    assert_eq!(got, want, "version {} filter {} column {} bucket {}", version, i, instant, p.bucket);
+                    rows += want.len();
+                    let ids = batch.column(lay.identity[0]).as_primitive::<arrow::datatypes::UInt64Type>();
+                    let ts = batch.column(lay.t).as_primitive::<arrow::datatypes::TimestampNanosecondType>();
+                    facts.extend((0..batch.num_rows()).map(|k| (ids.value(k), ts.value(k))));
+                }
+                assert!(rows > 0, "version {} filter {}: rows", version, i);
+                revised += rows - facts.len();
+            }
+        }
+    }
+    // The stores are the ones the count is for: some of the rows counted
+    // are superseded ones.
+    assert!(revised > 0, "a superseded row among the counted");
 }
 
 #[test]

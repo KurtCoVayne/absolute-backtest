@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/kernel/fold.rs b/crates/abt-kernel/src/kernel/fold.rs
 --- a/crates/abt-kernel/src/kernel/fold.rs
 +++ b/crates/abt-kernel/src/kernel/fold.rs
-@@ -514,7 +514,7 @@
-                     // as a run that reads its answers as tables numbers it:
-                     // their rows are merged among the others by receipt, and
-                     // each is held in its store (ERRATA E-157).
--                    let delivered: u64 = self.kernel.stores.iter().skip(self.kernel.prog.relations.len()).map(|s| s.inserted).sum();
-+                    let delivered: u64 = self.kernel.stores.iter().skip(self.kernel.prog.relations.len()).map(|_| 0).sum();
-                     self.result.late.push(super::LateRecord {
-                         seq: seq - delivered,
-                         relation: self.kernel.rels[rel].name.clone(),
+@@ -711,7 +711,7 @@
+     /// withdrawals (L-10.3). An event's seq less them is its seq in the
+     /// stream that run reads.
+     fn beside(&self) -> u64 {
+-        let delivered: u64 = self.kernel.stores.iter().skip(self.kernel.prog.relations.len()).map(|s| s.inserted).sum();
++        let delivered: u64 = self.kernel.stores.iter().skip(self.kernel.prog.relations.len()).map(|_| 0).sum();
+         delivered + self.kernel.session_extra
+     }
+ 

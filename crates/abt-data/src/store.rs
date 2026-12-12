@@ -939,6 +939,30 @@ impl Store {
         rows::concat(&stored, &out)
     }
 
+    /// The instants of one partition's rows the filter admits (the column
+    /// at `instant`: the receipt, else the time), every revision, in no
+    /// order: `read_partition_rows` less every other column (08-levels,
+    /// L-7.4). A hot version answers from its presence and its receipt
+    /// lane; any other version, and a hot one holding appended rows, from
+    /// the rows.
+    pub fn partition_instants(&self, m: &Manifest, p: &PartitionRef, f: &RowFilter, instant: usize) -> Result<Vec<i64>, DataError> {
+        let lay = layout(&m.schema);
+        if m.hot && (instant == lay.t || Some(instant) == lay.r) {
+            let (_, from, to) = bucket_span(m.schema.calendar.as_deref(), p.t_min);
+            let every = RowFilter {
+                latest_only: false,
+                t0: Some(f.t0.map_or(from, |t| t.max(from))),
+                t1: Some(f.t1.map_or(to - 1, |t| t.min(to - 1))),
+                ..f.clone()
+            };
+            if let Some(instants) = self.hot(&m.version)?.instants(&every, Some(instant) == lay.r) {
+                return Ok(instants);
+            }
+        }
+        let batch = self.read_partition_rows(m, p, f)?;
+        Ok(rows::times(&batch, instant).values().to_vec())
+    }
+
     /// Every row of a version as one batch.
     pub fn read_all(&self, version: &str) -> Result<RecordBatch, DataError> {
         let m = self.manifest(version)?;

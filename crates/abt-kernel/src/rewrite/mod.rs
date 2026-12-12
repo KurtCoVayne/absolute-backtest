@@ -1,7 +1,9 @@
 //! The Rewrite stage (compiler design, section 4): six rewrites on the
 //! normal form, each licensed by a stated law, with a termination measure
 //! and one log entry per application, applied in the fixed order R6, R1,
-//! R2, R5, R3, R4 to a fixpoint of the whole sequence.
+//! R2, R5, R3, R4 to a fixpoint of the whole sequence; then the level
+//! rewrites R7 to R9 (section 4.9, 08-levels), which change what a read
+//! of the bars is answered from and no literal, once.
 //!
 //! The result is `NIR'`: the normal form with its literals hoisted (R1),
 //! its infeasible rules flagged (R2), its parametric relations specialised
@@ -17,6 +19,7 @@ pub mod demand;
 pub mod fold;
 pub mod fuse;
 pub mod hoist;
+pub mod levels;
 pub mod merge;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -129,6 +132,9 @@ pub fn rewrite(prog: &Program, nir: &Nir, analysis: &Analysis, dead: &[DeadVerdi
             break;
         }
     }
+    // R7 and R9 (section 4.9): what the reads of the bars are answered
+    // from. They change no literal, so they run once, after the fixpoint.
+    levels::levels(prog, &analysis.levels, &mut log);
     Rewritten {
         nir,
         log,

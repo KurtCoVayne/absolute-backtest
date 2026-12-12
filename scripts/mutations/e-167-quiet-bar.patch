@@ -1,0 +1,16 @@
+# proposition: ERRATA E-167: a relation on the decision calendar is observed at the bars an instrument's clock strikes at, and only there
+# mutation: the bars skipped as quiet are those some clock strikes at
+# test: cargo test -p abt-tests --test outputs an_observation_under_a_session_clock
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/outputs.rs b/crates/abt-kernel/src/kernel/outputs.rs
+--- a/crates/abt-kernel/src/kernel/outputs.rs
++++ b/crates/abt-kernel/src/kernel/outputs.rs
+@@ -808,7 +808,7 @@
+         // No bar to read, or a clock bar no clock strikes at: no row, and
+         // nothing below is read for it (what follows reads, and writes
+         // only rows).
+-        if bars.is_empty() || (at_clock && *quiet.get_or_insert_with(|| k.clock_syms_at(t).is_some_and(|syms| syms.is_empty()))) {
++        if bars.is_empty() || (at_clock && *quiet.get_or_insert_with(|| k.clock_syms_at(t).is_some_and(|syms| !syms.is_empty()))) {
+             continue;
+         }
+         let info = k.rels[rel].clone();

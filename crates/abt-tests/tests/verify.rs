@@ -159,6 +159,28 @@ fn tier2_margin_feasible_ranges_and_nonlinear_parts() {
     assert!(report.text().contains("tier 2 linear feasibility"));
 }
 
+/// `trailing_stop` with its high-water mark written as the two rules the
+/// `state` library held before E-218, under the program's own name
+/// `trail_high`: the opening fill's price, then the greatest close while
+/// held without a fill. The wildcards keep the pair from syntactic
+/// complementarity, so the relation is keyed at runtime and tiers 3 and 4
+/// have a pair to prove; the library's `high_since_entry` is now keyed by
+/// guard (`state.rs`).
+fn trailing_stop_keyed_at_runtime() -> (Program, Vec<Diagnostic>) {
+    let src = common::corpus_source("strategies", "trailing_stop");
+    let decide = "high_since_entry(A, T, H)";
+    assert_eq!(src.matches(decide).count(), 1, "trailing_stop reads the library's high-water mark once");
+    let rules = "    rel strong(A: Equity, @T)\n    strong(A, T) :- momentum(A, T, M), M > threshold.\n";
+    assert!(src.contains(rules), "trailing_stop's rules block");
+    let src = src.replace(decide, "trail_high(A, T, H)").replace(
+        rules,
+        &format!(
+            "{rules}\n    rel trail_high(A: Equity, @T, H: Price<USD>)\n    trail_high(A, T, H) :- fill(A, T, Q, P), Q > 0 units, H = P.\n    trail_high(A, T, H) :- held(A, T, _), not fill(A, T, _, _), prev(T, T0), trail_high(A, T0, H0), close(A, T, P), H = greatest(H0, P).\n"
+        ),
+    );
+    program(&src, "trailing_stop")
+}
+
 /// The replay files of tier 3 and tier 4, written without a solver: the
 /// guard-disjointness script of a relation keyed at runtime aligns the
 /// heads, carries the complete relation's membership as a Boolean, and
@@ -167,7 +189,7 @@ fn tier2_margin_feasible_ranges_and_nonlinear_parts() {
 /// steps the bar through `prev`, and queries the candidate bound.
 #[test]
 fn the_scripts_of_tiers_3_and_4_replay_from_their_files() {
-    let (p, diags) = corpus_program("strategies", "trailing_stop");
+    let (p, diags) = trailing_stop_keyed_at_runtime();
     let dir = scratch("scripts");
     let opts = CompileOptions {
         replay_dir: Some(dir.clone()),
@@ -175,7 +197,7 @@ fn the_scripts_of_tiers_3_and_4_replay_from_their_files() {
     };
     let mut compiled = compile(&p, &opts);
     assert_eq!(
-        compiled.analysis.relation("high_since_entry").unwrap().keyedness,
+        compiled.analysis.relation("trail_high").unwrap().keyedness,
         Keyedness::AtRuntime,
         "the wildcards keep the pair from syntactic complementarity"
     );
@@ -217,14 +239,14 @@ fn the_scripts_of_tiers_3_and_4_replay_from_their_files() {
         "an assignment alone is no guard"
     );
     let t4 = report.tier(4).unwrap();
-    let inv = t4.obligations.iter().find(|o| o.id == "t4-high_since_entry-H-ge-1").expect("the lower-bound candidate");
-    assert!(inv.statement.contains("`high_since_entry.H ≥ 0`"), "{}", inv.statement);
+    let inv = t4.obligations.iter().find(|o| o.id == "t4-trail_high-H-ge-1").expect("the lower-bound candidate");
+    assert!(inv.statement.contains("`trail_high.H ≥ 0`"), "{}", inv.statement);
     assert_eq!(inv.verdict, Verdict::Undecided);
     let text = fs::read_to_string(inv.replay_file.as_ref().unwrap()).unwrap();
     assert!(text.contains("(set-logic HORN)"), "{}", text);
-    assert!(text.contains("(declare-fun P_high_since_entry (Int Real) Bool)"), "{}", text);
-    assert!(text.contains("(= c_T0 (- c_T 1))") && text.contains("(P_high_since_entry c_T0 c_H0)"), "{}", text);
-    assert!(text.contains("(=> (and (P_high_since_entry b v2) (not (>= v2 0.0))) false)"), "{}", text);
+    assert!(text.contains("(declare-fun P_trail_high (Int Real) Bool)"), "{}", text);
+    assert!(text.contains("(= c_T0 (- c_T 1))") && text.contains("(P_trail_high c_T0 c_H0)"), "{}", text);
+    assert!(text.contains("(=> (and (P_trail_high b v2) (not (>= v2 0.0))) false)"), "{}", text);
     assert!(text.contains("(get-model)"), "{}", text);
     let _ = fs::remove_dir_all(&dir);
 }
@@ -242,11 +264,11 @@ fn a_solver_subprocess_settles_the_obligations() {
     let fake = dir.join("fake-solver");
     fs::write(
         &fake,
-        "#!/bin/sh\nf=\"$1\"\nfor a in \"$@\"; do f=\"$a\"; done\ncase \"$f\" in\n  *t3-o4*) echo sat ;;\n  *-ge-*) echo sat; echo '(model (define-fun P_high_since_entry ((b Int) (h Real)) Bool (>= h 0.0)))' ;;\n  *-le-*) echo unsat ;;\n  *t3-o1*|*t3-o2*|*t3-o3*) echo unsat ;;\n  *) echo unknown ;;\nesac\n",
+        "#!/bin/sh\nf=\"$1\"\nfor a in \"$@\"; do f=\"$a\"; done\ncase \"$f\" in\n  *t3-o4*) echo sat ;;\n  *-ge-*) echo sat; echo '(model (define-fun P_trail_high ((b Int) (h Real)) Bool (>= h 0.0)))' ;;\n  *-le-*) echo unsat ;;\n  *t3-o1*|*t3-o2*|*t3-o3*) echo unsat ;;\n  *) echo unknown ;;\nesac\n",
     )
     .unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let (p, diags) = corpus_program("strategies", "trailing_stop");
+    let (p, diags) = trailing_stop_keyed_at_runtime();
     let opts = CompileOptions {
         solver: Some(fake.display().to_string()),
         replay_dir: Some(dir.clone()),
@@ -274,19 +296,19 @@ fn a_solver_subprocess_settles_the_obligations() {
     let pair = t3.obligations.iter().find(|o| o.kind == "guard disjointness").unwrap();
     assert_eq!(pair.verdict, Verdict::Proved, "{:?}", pair);
     assert!(pair.elapsed_ms <= pair.budget_ms + 500);
-    assert_eq!(compiled.analysis.relation("high_since_entry").unwrap().keyedness, Keyedness::ByGuard);
+    assert_eq!(compiled.analysis.relation("trail_high").unwrap().keyedness, Keyedness::ByGuard);
     assert!(t3.notes.iter().any(|n| n.contains("upgraded to keyed by guard")), "{:?}", t3.notes);
     assert!(t3.notes.iter().any(|n| n.contains("conflict-free by guard")), "{:?}", t3.notes);
     assert!(t3.obligations.iter().filter(|o| o.kind.starts_with("rewrite equivalence")).all(|o| o.verdict == Verdict::Proved));
     let t4 = report.tier(4).unwrap();
-    let ge = t4.obligations.iter().find(|o| o.id == "t4-high_since_entry-H-ge-1").unwrap();
+    let ge = t4.obligations.iter().find(|o| o.id == "t4-trail_high-H-ge-1").unwrap();
     assert_eq!(ge.verdict, Verdict::Proved, "{:?}", ge);
     assert!(ge.evidence.contains("certificate"), "{}", ge.evidence);
-    let cert = dir.join("trailing_stop-t4-high_since_entry-H-ge-1.model");
+    let cert = dir.join("trailing_stop-t4-trail_high-H-ge-1.model");
     assert!(fs::read_to_string(&cert).unwrap().contains("define-fun"));
-    let le = t4.obligations.iter().find(|o| o.id == "t4-high_since_entry-H-le-1").unwrap();
+    let le = t4.obligations.iter().find(|o| o.id == "t4-trail_high-H-le-1").unwrap();
     assert_eq!(le.verdict, Verdict::NotProved, "{:?}", le);
-    let h = &compiled.analysis.relation("high_since_entry").unwrap().columns[2];
+    let h = &compiled.analysis.relation("trail_high").unwrap().columns[2];
     assert_eq!(h.value.interval.lo, 0.0, "the proved invariant refines the interval: {:?}", h.value);
     assert!(t4.notes.iter().any(|n| n.contains("refined")), "{:?}", t4.notes);
     assert_eq!(report.counts().get("undecided"), None, "{:?}", report.counts());

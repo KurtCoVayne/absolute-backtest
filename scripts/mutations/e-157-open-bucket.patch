@@ -5,12 +5,12 @@
 diff --git a/crates/abt-kernel/src/kernel/pushdown.rs b/crates/abt-kernel/src/kernel/pushdown.rs
 --- a/crates/abt-kernel/src/kernel/pushdown.rs
 +++ b/crates/abt-kernel/src/kernel/pushdown.rs
-@@ -375,7 +375,7 @@
+@@ -417,7 +417,7 @@
      // (`bucket(session, S)` with `session_of(A, T, S)` decided at every
      // bar), is read before its label's barrier, from the rows received so
      // far, where the pass has no answer yet.
--    if !matches!(&shape.window, WindowKind::Bucket(c) if *c == prog.decision_cal) || !shape.base_at_head {
+-    if !matches!(&shape.window, WindowKind::Bucket(c) if *c == shape.cal) || !shape.base_at_head {
 +    if !matches!(&shape.window, WindowKind::Bucket(_)) {
-         return Err("its bucket is not the decision calendar's at the rule's own label, so it can be read while it is open".into());
+         return Err("its bucket is not its rule's calendar's at the rule's own label, so it can be read while it is open".into());
      }
      Ok(())

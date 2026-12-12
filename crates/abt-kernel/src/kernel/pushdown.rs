@@ -399,21 +399,35 @@ pub fn deliverable(shape: &Shape, prog: &Program) -> Result<(), String> {
         return Err(format!("`{}` can meet partial arithmetic", shape.function));
     }
     // Rules are evaluated at the decision barriers alone, so a label of the
-    // decision calendar is read once its bucket is closed; a label of
-    // another calendar can be read while its bucket is open, from the rows
-    // received so far.
-    if shape.cal != prog.decision_cal {
-        return Err("its rule is not on the decision calendar, whose labels alone are read closed".into());
+    // decision calendar is read once its bucket is closed. So is a label
+    // of a finer calendar whose periods the decision's are unions of
+    // (`Cal::refines`, Proposition 3.3): a decision bar is then the last
+    // bar of its own period of the finer calendar, a label of it, and no
+    // bucket of the finer calendar is open at a decision barrier
+    // (08-levels, Proposition L-4.2; ERRATA E-225). A label of any other
+    // calendar can be read while its bucket is open, from the rows
+    // received so far (a week's view read on a day inside it).
+    if !closed_at_decisions(&shape.cal, prog) {
+        return Err(
+            "its rule is on a calendar whose buckets a decision bar can fall inside: neither the decision calendar nor one its periods are unions of, whose labels alone are read closed".into(),
+        );
     }
-    // The bucket read closed is the decision calendar's at the label the
+    // The bucket read closed is the rule's own calendar's at the label the
     // rule is derived at. Another bucket, or one at a label the body binds
     // (`bucket(session, S)` with `session_of(A, T, S)` decided at every
     // bar), is read before its label's barrier, from the rows received so
     // far, where the pass has no answer yet.
-    if !matches!(&shape.window, WindowKind::Bucket(c) if *c == prog.decision_cal) || !shape.base_at_head {
-        return Err("its bucket is not the decision calendar's at the rule's own label, so it can be read while it is open".into());
+    if !matches!(&shape.window, WindowKind::Bucket(c) if *c == shape.cal) || !shape.base_at_head {
+        return Err("its bucket is not its rule's calendar's at the rule's own label, so it can be read while it is open".into());
     }
     Ok(())
+}
+
+/// Whether every bucket of `cal` that holds a bar received by a decision
+/// barrier is closed at it: the decision calendar, or a calendar of its
+/// own (not the base, whose bars are the rows themselves) that refines it.
+pub fn closed_at_decisions(cal: &Cal, prog: &Program) -> bool {
+    *cal == prog.decision_cal || (*cal != Cal::Base && cal.refines(&prog.decision_cal))
 }
 
 /// The instrument's session labelled `label`, of its sessions `own` (open

@@ -1,0 +1,16 @@
+# proposition: E-213 (a roll's gap is the two contracts' prices of one minute)
+# mutation: the gap from the two contracts' last closes of the session, hours apart, as before E-213
+# test: cargo test -p abt-data --test databento a_rolls_gap_is_the_two_contracts_prices_of_one_minute
+# Applied by scripts/mutate.sh; the test must fail under it (BTC's gap is -445, not 505).
+diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
+--- a/crates/abt-data/src/adapters/databento.rs
++++ b/crates/abt-data/src/adapters/databento.rs
+@@ -1328,7 +1328,7 @@
+                 found
+             };
+             let before = old.last().and_then(|ob| new.iter().rev().find(|nb| nb.t <= ob.t).map(|nb| (*ob, *nb)));
+-            let ((o_last, o_t), (n_at, n_t)) = match (same, before) {
++            let ((o_last, o_t), (n_at, n_t)) = match (same.filter(|_| false), before.filter(|_| false)) {
+                 (Some((ob, nb)), _) => {
+                     gaps_same_minute += 1;
+                     ((ob.close, Some(ob.t)), (nb.close, Some(nb.t)))

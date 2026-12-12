@@ -1,0 +1,16 @@
+# proposition: 08-levels L-9.3: the view is read at the last bar of a shared calendar's bucket
+# mutation: the view is read at the bucket's first bar
+# test: cargo test -p abt-tests --test universe_last_bar
+# Applied by scripts/mutate.sh; the test must fail under it.
+diff --git a/crates/abt-kernel/src/kernel/eval.rs b/crates/abt-kernel/src/kernel/eval.rs
+--- a/crates/abt-kernel/src/kernel/eval.rs
++++ b/crates/abt-kernel/src/kernel/eval.rs
+@@ -2117,7 +2117,7 @@
+                 }
+                 let start = self.domain_for(c, entity)?.range(..t).next_back().map(|p| p + 1).unwrap_or(i64::MIN);
+                 if last_bar {
+-                    return Ok(self.domains.get(&Cal::Base).and_then(|d| d.range(start..=t).next_back().copied()).into_iter().collect());
++                    return Ok(self.domains.get(&Cal::Base).and_then(|d| d.range(start..=t).next().copied()).into_iter().collect());
+                 }
+                 Ok(self.domains.get(&Cal::Base).map(|d| d.range(start..=t).copied().collect()).unwrap_or_default())
+             }

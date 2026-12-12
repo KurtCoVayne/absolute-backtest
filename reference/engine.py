@@ -23,7 +23,9 @@ Conventions of the contract, in the order the bar runs them:
    margin rate on a debit); then T's corporate actions, once a bar: splits
    multiply the position at the ex-date (a whole-lot remainder is cashed at
    the price) and dividends going ex are receivables paid at the pay date,
-   so the borrow fee and the orders see the post-split book; then the
+   so the borrow fee and the orders see the post-split book, and the orders
+   in flight on a name that splits have their share quantities multiplied
+   by the factor (E-216); then the
    borrow fee by ADV bucket and the rebate on short notional; the book is
    marked at T;
    orders that reduce a position go first (symbol order within each
@@ -406,6 +408,13 @@ class Reference:
             self.fills.append(Fill(t, sym, qty, price, commission, 0.0, 0.0, 0.0, 0.0, True, False, True))
             self.actions.append((t, sym, "delisting", f"{reason} {haircut}", proceeds))
 
+    def delisted_by(self, sym: str, t: int, tn: int) -> bool:
+        """Whether `sym` is delisted by the bar `tn`: a delisting already
+        applied, or one dated after the previous bar `t` and up to `tn`."""
+        if sym in self.delisted_done:
+            return True
+        return any(s == sym for k, rows in self.data.delisted.items() if t < k <= tn for s, _ in rows)
+
     # ---- filling ----
 
     def fill(self, t: int, tn: int, decisions: list[tuple]):
@@ -423,6 +432,19 @@ class Reference:
         # over the interval: the borrow fee and the orders are sized against
         # the post-split book at the bar's prices.
         self.corporate_actions_at(tn)
+        # The orders in flight on an instrument that splits at the bar are
+        # adjusted to the split, as a broker adjusts its working orders
+        # (E-216): a quantity of shares (a `trade` delta, a `hold` quantity)
+        # multiplies by the factor, a weight is unchanged.
+        factors = {sym: f for sym, f in self.data.splits.get(tn, []) if f > 0.0 and f != 1.0}
+        if factors:
+            decisions = [
+                (sym, ctor, amount * factors[sym] if sym in factors and ctor in ("trade", "hold_quantity") else amount, rule)
+                for sym, ctor, amount, rule in decisions
+            ]
+            for sym, d in list(self.open_targets.items()):
+                if sym in factors and d[1] == "hold_quantity":
+                    self.open_targets[sym] = (d[0], d[1], d[2] * factors[sym], d[3])
         for sym, q in self.sorted_positions():
             if q >= 0.0:
                 continue
@@ -532,6 +554,13 @@ class Reference:
             reduces = pos != 0.0 and (pos + qty) * pos >= 0.0 and abs(pos + qty) < abs(pos)
             if bar_price is not None:
                 p, at_last = bar_price, False
+            elif reduces and self.delisted_by(sym, t, tn):
+                # A name delisted by the bar has no last print to sell at: the
+                # delisting closes it at its last price less the haircut for its
+                # reason (E-233).
+                self.open_targets.pop(sym, None)
+                self.dropped.append((t, sym, ctor, amount, f"{sym} is delisted by {stamp(tn)}"))
+                continue
             elif reduces and sym in self.last_price:
                 p, at_last = self.last_price[sym], True
             else:

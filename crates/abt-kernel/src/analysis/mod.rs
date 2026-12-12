@@ -8,6 +8,8 @@
 
 pub mod ai;
 pub mod domains;
+pub mod levels;
+pub mod meaning;
 pub mod structure;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -155,6 +157,9 @@ pub struct Analysis {
     pub demanded: BTreeSet<String>,
     pub never_true: Vec<NeverTrue>,
     pub warnings: Vec<Warning>,
+    /// The level demand (08-levels, L-4): who reads each bar relation the
+    /// program asks at its base, and as what.
+    pub levels: levels::LevelFacts,
     pub thresholds: Vec<f64>,
     pub statistics: String,
     pub bundle_relative: bool,
@@ -164,7 +169,15 @@ pub struct Analysis {
 /// keyedness comparisons and, optionally, the bound data's statistics.
 pub fn analyse(prog: &Program, nir: &Nir, stats: Option<&Statistics>, margin_log2: i32) -> Analysis {
     let st = structure::structure(prog, nir, stats);
-    ai::interpret(prog, st, stats, margin_log2)
+    let mut a = ai::interpret(prog, st, stats, margin_log2);
+    a.levels = levels::levels(prog);
+    a.warnings.extend(levels::warnings(&a.levels));
+    // A014 and A015 (E-232, E-236): a program that does not mean what it
+    // says; one warning per distinct text (a library rule's instances).
+    let mut seen: BTreeSet<String> = a.warnings.iter().map(|w| w.to_string()).collect();
+    let more = meaning::session_lags(prog).into_iter().chain(meaning::survivorship(prog, &a.demanded));
+    a.warnings.extend(more.filter(|w| seen.insert(w.to_string())));
+    a
 }
 
 impl Analysis {
@@ -255,6 +268,16 @@ impl Stage for Analysis {
                 w.k.map(|x| format!("{}", x)).unwrap_or_else(|| "?".into()),
                 w.warmup.map(|x| format!(", {} warm-up bars", x)).unwrap_or_default()
             ));
+        }
+        if !self.levels.relations.is_empty() {
+            out.push_str(&format!("\nlevels (bars asked {}, decided on `{}`):\n", self.levels.base, self.levels.decision));
+            out.push_str(&self.levels.text());
+        }
+        if !self.levels.last_bars.is_empty() {
+            out.push_str("\nthe universe on coarser calendars (read at each bucket's last bar, L-9.3):\n");
+            for l in &self.levels.last_bars {
+                out.push_str(&format!("  {} on `{}`  <- {}: {}\n", l.relation, l.calendar, l.who, l.what));
+            }
         }
         out.push_str("\nrules (the abstract state after each literal):\n");
         for r in &self.rules {

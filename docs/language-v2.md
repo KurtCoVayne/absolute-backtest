@@ -160,8 +160,8 @@ Calendars are declared, not fixed. The declarable constructors are:
 | --- | --- | --- |
 | `base` | singletons | the bar |
 | `minutes(n)`, `hours(n)` (for a sub-daily base whose bar divides them) | the base bars whose closes fall in one UTC period of n minutes (`hours(n)`: 60n), `(k·n, (k+1)·n]` from the epoch: `hours(2)` holds the bars closing after 12:00 up to 14:00 (E-124) | the period's last bar |
-| `days` (for a sub-daily base) | the base bars of one civil date | the day's last bar |
-| `weeks(n)`, `months(n)`, `years(n)` | n consecutive civil weeks, months, years, anchored at the domain's first element or at a named anchor date | the period's last bar |
+| `days` (for a sub-daily base) | the base bars of one civil date: the UTC date, and on a class that trades in sessions (futures) the trade date, the New York date of the bar's time moved past the session break at 17:45 New York (a session that opens on Sunday evening is Monday's; E-219) | the day's last bar |
+| `weeks(n)`, `months(n)`, `years(n)` | n consecutive civil weeks, months, years, anchored at the domain's first element or at a named anchor date; on a class that trades in sessions, of trade dates (a week, a month, a year is that of the bar's trade date, so each is a union of trade days; E-219) | the period's last bar |
 | `sessions` (a class property, futures and intraday equities) | the base bars of one trading session of the instrument | the session's last bar |
 | `on(E)` for an event relation E(@T) | the bars from one event to the next | the bar before the next event |
 
@@ -277,6 +277,12 @@ derives S1 < Open(S) < T, so S1 is a causal key for session-calendar
 relations. A rule at a base bar that reads `atr(A, S, V)` at its own session
 is rejected by WF-6, which is the static form of the as-of fix recorded in
 `docs/assessment.md` ("a minute rule could read the day's own bar intraday").
+`lag(S, d, S0)` on a session label steps the sessions calendar too: S0 is
+the latest label at or before S − d, so for a clock duration shorter than a
+session (`8h`, `1min`) it is the session before, never a time d before the
+close; the analysis warns (A014, E-232). A time within the session is
+`T1 in session(T, [a, b))`, and the session of the bar d back is
+`lag(T, d, T0), session_of(A, T0, S0)`.
 
 A signature may list a finite set of calendars, `@X: session | base`; the
 rule is instantiated on each (calendar polymorphism over a listed finite set,
@@ -776,11 +782,11 @@ returns and dollar volumes at any calendar.
 | Module | Relations | Treatment |
 | --- | --- | --- |
 | `calendar` | `bar`, `prev_row`, `first_row`, `row_number` | the decision calendar's bars and an entity's own rows (7.1); `prev`, `lag`, `month_start`, `day_start`, `session_of` and the bar views `close@C`, `traded@C` are builtins |
-| `catalog` | `split_factor`, `cum_split`, `adj_close`, `dividend_at`, `dividend_or_zero`, `dividend_reinvested`, `total_return`, `log_return`, `tr_index` | corporate actions applied causally (B-3); a dividend reinvested at the close of its ex-date, as a daily total-return series compounds (ERRATA E-163); `tr_index` replaces the `trclose` data of R2 |
+| `catalog` | `split_factor`, `cum_split`, `adj_close`, `adj_open`, `adj_high`, `adj_low`, `split_prev_close`, `split_true_range`, `split_gap_points`, `split_gap`, `split_price_return`, `split_log_price_return`, `split_atr[N]`, `dividend_at`, `dividend_or_zero`, `dividend_reinvested`, `total_return`, `log_return`, `tr_index` | corporate actions applied causally (B-3); a dividend reinvested at the close of its ex-date, as a daily total-return series compounds (ERRATA E-163); `tr_index` replaces the `trclose` data of R2 |
 | `stat` | `mean_rows[N, R]`, `sum_rows`, `std_rows`, `max_rows`, `min_rows`, `median_rows[N, K, R]`, `mean_window[δ, K, R]`, `sum_window`, `std_window`, `max_window`, `min_window`, `max_prior_window`, `mean_prior_window`, `zscore_rows`, `zscore_window`, `cumsum[R]`, `cumprod[R]`, `ewm[λ, R]` | rolling and recursive moments and order statistics over any relation of the shape (entity, key, value) and any dimension; the aggregate classes of F-8 decide their cost |
-| `bars` | `true_range`, `range`, `gap_points`, `gap`, `price_return`, `log_price_return`, `dollar_volume`, `adv[N]`, `liquid[Floor]` | bar-level identities and the liquidity floor |
+| `bars` | `true_range`, `range`, `gap_points`, `gap`, `price_return`, `log_price_return`, `dollar_volume`, `adv[N]`, `liquid[Floor]` | bar-level identities and the liquidity floor, on the previous close as traded; an equity's across a split are the catalog's `split_` relations, and its range to size on `split_atr[N]` (ERRATA E-218) |
 | `xsec` | `decile[R]`, `zscore_xs[R]`, `share_above[R, Th]` | cross-sectional operators, each `within` an explicit group; `rank`, `rank_average` and `top[k]` are forms of the language |
-| `state` | `latch[enter, stay]`, `bars_held`, `entry_price`, `high_since_entry` | keyed temporal recursions (F-4.6) written once |
+| `state` | `latch[enter, stay]`, `bars_held`, `held_split`, `entry_price`, `high_since_entry` | keyed temporal recursions (F-4.6) written once; the entry price (the average price of the units held) and the high since entry in the bar's units, through a split, an addition and a partial sale (ERRATA E-218) |
 | `book` | `held`, `short`, `in_book`, `flat`, `weight_now`, `exposure`, `nav_return`, `peak_nav`, `drawdown`, `nav_vol[N]`, `bought_within[δ]` | views of the executor relations; `weight_now` reads the `execution` block's price and capital; `bought_within` reads the strategy's own decisions |
 | `execution` | the presets `equity_default`, `book_fixed_base`, `futures_fixed_base` | named execution blocks a strategy names and may override field by field (4.3) |
 

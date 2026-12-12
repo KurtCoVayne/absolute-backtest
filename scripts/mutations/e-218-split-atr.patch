@@ -1,0 +1,16 @@
+# proposition: E-218 (split_atr reads each past true range in the bar's shares)
+# mutation: the past true ranges are averaged in the shares of their own rows
+# test: cargo test -p abt-tests --test splits the_bar_relations_across_a_split_read_the_previous_close_in_the_bars_shares
+# Applied by scripts/mutate.sh; the test must fail under it (the mean of three after the split is 6.5 / 3, not 3.5 / 3).
+diff --git a/corpus-v2/lib/catalog.dsl b/corpus-v2/lib/catalog.dsl
+--- a/corpus-v2/lib/catalog.dsl
++++ b/corpus-v2/lib/catalog.dsl
+@@ -53,7 +53,7 @@
+     # shares of their own rows and reads the price's fall at a split: for N
+     # rows after one it is off by up to the split's factor.
+     rel split_atr[N: Count](A: Equity, @T, V: Price<USD>)
+-    split_atr[N](A, T, V) :- cum_split(A, T, C), V = mean(R * (C1 / C)) over (T1 in rows[N], split_true_range(A, T1, R), cum_split(A, T1, C1)).
++    split_atr[N](A, T, V) :- cum_split(A, T, C), V = mean(R * (C1 / C) / (C1 / C)) over (T1 in rows[N], split_true_range(A, T1, R), cum_split(A, T1, C1)).
+ 
+     # The dividends going ex in T's bucket, announced at or before T: after the
+     # calendar's previous bar and at or before T (3.3), so on a weekly calendar
