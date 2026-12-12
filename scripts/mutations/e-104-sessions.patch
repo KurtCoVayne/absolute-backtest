@@ -3,15 +3,14 @@
 # test: cargo test -p abt-data --test databento a_thin_nights_gaps_stay_inside_the_trade_date
 # Applied by scripts/mutate.sh; the test must fail under it.
 diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
-index e3388c3..b66da9b 100644
 --- a/crates/abt-data/src/adapters/databento.rs
 +++ b/crates/abt-data/src/adapters/databento.rs
-@@ -870,7 +870,7 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
-         let mut sessions: Vec<Session> = Vec::new();
-         for b in &rbars {
-             match sessions.last_mut() {
--                Some(s) if b.t - s.close <= opts.session_gap || !ends_session(s.close, b.start, opts.session_break) => {
-+                Some(s) if b.t - s.close <= opts.session_gap => {
+@@ -1152,7 +1152,7 @@
+             match (sessions.last_mut(), opened) {
+                 (Some(s), Some(open)) if s.open == open => s.close = s.close.max(b.t),
+                 (_, Some(open)) => sessions.push(Session { open, close: b.t }),
+-                (Some(s), None) if b.t - s.close <= opts.session_gap || !ends_session(s.close, b.start, opts.session_break) => {
++                (Some(s), None) if b.t - s.close <= opts.session_gap => {
                      s.close = s.close.max(b.t);
                      s.open = s.open.min(b.start);
                  }

@@ -5,11 +5,11 @@
 diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
 --- a/crates/abt-data/src/adapters/databento.rs
 +++ b/crates/abt-data/src/adapters/databento.rs
-@@ -921,7 +921,6 @@
+@@ -1136,7 +1136,6 @@
          let windows = opts.session_windows.get(root);
          if let Some(w) = windows {
              let before = rbars.len();
--            rbars.retain(|b| window_at(w, b.start).is_some_and(|(open, close)| open <= b.start && b.t <= close));
+-            rbars.retain(|(_, b)| window_at(w, b.start).is_some_and(|(open, close)| open <= b.start && b.t <= close));
              *report.dropped.entry("outside_session_window".into()).or_default() += before - rbars.len();
              if rbars.is_empty() {
                  continue;

@@ -131,6 +131,49 @@ pub(crate) fn known_ids(store: &Store, vendor: &str) -> Result<BTreeMap<String, 
     Ok(out)
 }
 
+/// A vendor key's spans, as `vendor_id` holds them: `(from, to, id)`, `to` the
+/// last instant of the span (none while it runs), in the order of their
+/// starts. A vendor that gives a key to one instrument for good has one span
+/// a key; one that gives an expired contract's key to a new contract
+/// (Databento's `instrument_id`) has one for each (ERRATA E-211).
+pub(crate) type KeySpans = BTreeMap<String, Vec<(i64, Option<i64>, u64)>>;
+
+/// The spans a read's security rows state for each key, each with its row
+/// (E-211).
+type StatedSpans<'a> = BTreeMap<&'a str, Vec<(i64, Option<i64>, usize)>>;
+
+/// The store's [`KeySpans`] of a vendor.
+pub(crate) fn known_spans(store: &Store, vendor: &str) -> Result<KeySpans, DataError> {
+    let mut out = KeySpans::new();
+    let Some(v) = store.registry.current("vendor_id", Some(REGISTRY_SOURCE)) else { return Ok(out) };
+    let Some(code) = store.registry.label_code(vendor) else { return Ok(out) };
+    let s = store.schema("vendor_id")?;
+    let pos = |n: &str| s.columns.iter().position(|c| c.name == n).expect("the registry's vendor_id");
+    for b in store.read(
+        v,
+        &RowFilter {
+            latest_only: true,
+            ..RowFilter::default()
+        },
+    )? {
+        let ids = b.column(pos("id")).as_primitive::<arrow::datatypes::UInt64Type>();
+        let from = b.column(pos("from")).as_primitive::<arrow::datatypes::TimestampNanosecondType>();
+        let to = b.column(pos("to")).as_primitive::<arrow::datatypes::TimestampNanosecondType>();
+        let vendors = b.column(pos("vendor")).as_primitive::<arrow::datatypes::UInt32Type>();
+        let keys = b.column(pos("key")).as_primitive::<arrow::datatypes::UInt32Type>();
+        for i in 0..b.num_rows() {
+            if vendors.value(i) == code {
+                let key = store.registry.label_text(keys.value(i)).unwrap_or("").to_string();
+                out.entry(key).or_default().push((from.value(i), (!to.is_null(i)).then(|| to.value(i)), ids.value(i)));
+            }
+        }
+    }
+    for spans in out.values_mut() {
+        spans.sort();
+    }
+    Ok(out)
+}
+
 /// The registry's ticker spans by symbol: `(from, to, id)`, `to` the last
 /// instant carried (none while carried), in the order of their starts.
 pub type TickerSpans = BTreeMap<String, Vec<(i64, Option<i64>, u64)>>;
@@ -216,9 +259,68 @@ pub fn ingest_keyed_with(
     attributes: &BTreeMap<String, String>,
     per: &BTreeMap<String, BTreeMap<String, String>>,
 ) -> Result<Ingested, DataError> {
+    ingest_keyed_scoped(store, vendor, securities, terms, relations, source, attributes, per, false)
+}
+
+/// [`ingest_keyed_with`] for a vendor that gives a key to one instrument
+/// and later to another (Databento's `instrument_id`, an expired
+/// contract's given to a new one; ERRATA E-211). A key names an instrument
+/// over a span, as D-2.4 has it (`vendor_id`'s `from` and `to`):
+///
+/// - a security row is the instrument of its key whose span, in the store
+///   or stated earlier in `securities`, overlaps its own, and a new
+///   instrument where none does (under [`ingest_keyed_with`] a key is one
+///   instrument, whatever the spans);
+/// - a row of a relation is the instrument of its key whose span holds
+///   the row's time. A key `securities` names keeps its rows inside the
+///   spans it states: a row outside them is refused, naming it. A key
+///   named by rows alone is the instrument whose span in the store holds
+///   the row, and a new one, listed from that row, where none does;
+/// - the n-th security row of a key takes the n-th of `terms` for that key.
+///
+/// `Ingested::ids` holds one id a key, the one assigned or read last.
+#[allow(clippy::too_many_arguments)]
+pub fn ingest_keyed_spans(
+    store: &mut Store,
+    vendor: &str,
+    securities: &[Security],
+    terms: &[Terms],
+    relations: &[(String, RecordBatch)],
+    source: &str,
+    attributes: &BTreeMap<String, String>,
+    per: &BTreeMap<String, BTreeMap<String, String>>,
+) -> Result<Ingested, DataError> {
+    ingest_keyed_scoped(store, vendor, securities, terms, relations, source, attributes, per, true)
+}
+
+/// A key's terms: its last, or under `spans` those of its n-th security.
+fn terms_at<'a>(by: &BTreeMap<&str, Vec<&'a Terms>>, key: &str, nth: usize, spans: bool) -> Option<&'a Terms> {
+    let of = by.get(key)?;
+    of.get(nth).filter(|_| spans).or(of.last()).copied()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ingest_keyed_scoped(
+    store: &mut Store,
+    vendor: &str,
+    securities: &[Security],
+    terms: &[Terms],
+    relations: &[(String, RecordBatch)],
+    source: &str,
+    attributes: &BTreeMap<String, String>,
+    per: &BTreeMap<String, BTreeMap<String, String>>,
+    spans: bool,
+) -> Result<Ingested, DataError> {
     let mut ids = known_ids(store, vendor)?;
-    // New keys, in the order the source names them: its security table,
-    // then its relations' rows.
+    // The instruments the store holds for the vendor's keys: one a key, for
+    // every time, or under `spans` one a span of a key (E-211).
+    let known: KeySpans = if spans {
+        known_spans(store, vendor)?
+    } else {
+        ids.iter().map(|(k, &id)| (k.clone(), vec![(i64::MIN, None, id)])).collect()
+    };
+    // New instruments, in the order the source names them: its security
+    // table, then its relations' rows.
     struct New {
         key: String,
         class: String,
@@ -226,23 +328,55 @@ pub fn ingest_keyed_with(
         to: Option<i64>,
         multiplier: Option<f64>,
         commission: Option<f64>,
+        // Whether a security row states its span (else it is listed from
+        // its first row).
+        stated: bool,
     }
+    // Where an instrument is: in the store, or among the new ones.
+    #[derive(Clone, Copy)]
+    enum Slot {
+        Id(u64),
+        Fresh(usize),
+    }
+    let overlap = |from: i64, to: Option<i64>, a: i64, z: Option<i64>| from <= z.unwrap_or(i64::MAX) && a <= to.unwrap_or(i64::MAX);
     let mut fresh: Vec<New> = Vec::new();
-    let mut fresh_at: BTreeMap<String, usize> = BTreeMap::new();
-    let terms_of: BTreeMap<&str, &Terms> = terms.iter().map(|t| (t.key.as_str(), t)).collect();
-    for s in securities {
-        match fresh_at.get(&s.key) {
-            Some(&i) => {
+    let mut fresh_of: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let mut terms_by: BTreeMap<&str, Vec<&Terms>> = BTreeMap::new();
+    for t in terms {
+        terms_by.entry(t.key.as_str()).or_default().push(t);
+    }
+    let terms_of = |key: &str, nth: usize| terms_at(&terms_by, key, nth, spans);
+    let mut slots: Vec<Slot> = Vec::with_capacity(securities.len());
+    // The spans the security rows state for each key, each with its
+    // instrument.
+    let mut stated: StatedSpans = BTreeMap::new();
+    for (row, s) in securities.iter().enumerate() {
+        let nth = {
+            let of = stated.entry(s.key.as_str()).or_default();
+            of.push((s.from, s.to, row));
+            of.len() - 1
+        };
+        if let Some(&(_, _, id)) = known.get(&s.key).and_then(|v| v.iter().find(|(a, z, _)| overlap(s.from, s.to, *a, *z))) {
+            slots.push(Slot::Id(id));
+            continue;
+        }
+        let at = fresh_of
+            .get(&s.key)
+            .and_then(|v| v.iter().copied().find(|&i| !spans || overlap(s.from, s.to, fresh[i].from, fresh[i].to)));
+        match at {
+            Some(i) => {
                 let n = &mut fresh[i];
                 n.from = n.from.min(s.from);
                 n.to = match (n.to, s.to) {
                     (Some(a), Some(b)) => Some(a.max(b)),
                     _ => None,
                 };
+                slots.push(Slot::Fresh(i));
             }
-            None if !ids.contains_key(&s.key) => {
-                let t = terms_of.get(s.key.as_str());
-                fresh_at.insert(s.key.clone(), fresh.len());
+            None => {
+                let t = terms_of(&s.key, nth);
+                fresh_of.entry(s.key.clone()).or_default().push(fresh.len());
+                slots.push(Slot::Fresh(fresh.len()));
                 fresh.push(New {
                     key: s.key.clone(),
                     class: t.map(|t| t.class.clone()).unwrap_or_default(),
@@ -250,9 +384,9 @@ pub fn ingest_keyed_with(
                     to: s.to,
                     multiplier: t.and_then(|t| t.multiplier),
                     commission: t.and_then(|t| t.commission_per_contract),
+                    stated: true,
                 });
             }
-            None => {}
         }
     }
     let mut converted: Vec<(String, RecordBatch)> = Vec::new();
@@ -289,15 +423,52 @@ pub fn ingest_keyed_with(
                 }
                 let k = text.value(i);
                 let t = times.as_ref().map(|v| v[i]).unwrap_or(i64::MAX);
-                if let Some(&id) = ids.get(k) {
+                let holds = |a: i64, z: Option<i64>| a <= t && t <= z.unwrap_or(i64::MAX);
+                // Under `spans`, the instrument of the span the source
+                // states for the row's time: one the store holds, whose
+                // span there may be the shorter, or a new one.
+                let named = stated.get(k).filter(|_| spans).and_then(|v| v.iter().find(|(a, z, _)| holds(*a, *z)));
+                match named.map(|x| slots[x.2]) {
+                    Some(Slot::Id(id)) => {
+                        out.push(Some(id));
+                        continue;
+                    }
+                    Some(Slot::Fresh(at)) => {
+                        out.push(Some(u64::MAX - at as u64));
+                        continue;
+                    }
+                    None => {}
+                }
+                if let Some(&(_, _, id)) = known.get(k).and_then(|v| v.iter().find(|(a, z, _)| holds(*a, *z))) {
                     out.push(Some(id));
                     continue;
                 }
-                let at = match fresh_at.get(k) {
-                    Some(&at) => at,
+                let of = fresh_of.get(k).map(|v| v.as_slice()).unwrap_or(&[]);
+                let at = match spans {
+                    // The new instrument whose span holds the row, else the
+                    // one this key's rows alone have listed.
+                    true => of
+                        .iter()
+                        .copied()
+                        .find(|&i| holds(fresh[i].from, fresh[i].to))
+                        .or_else(|| of.iter().copied().find(|&i| !fresh[i].stated)),
+                    false => of.first().copied(),
+                };
+                let at = match at {
+                    Some(at) => at,
+                    None if spans && stated.contains_key(k) => {
+                        return Err(DataError::Identity(format!(
+                            "{} row {}: the key `{}` of {} names no instrument at {}: the row lies in none of the spans stated for the key (a row is attributed through the span that holds its time, D-2.4)",
+                            relation,
+                            i,
+                            k,
+                            vendor,
+                            abt_wire::scalar::Time(t).iso()
+                        )))
+                    }
                     None => {
-                        let terms = terms_of.get(k);
-                        fresh_at.insert(k.to_string(), fresh.len());
+                        let terms = terms_of(k, 0);
+                        fresh_of.entry(k.to_string()).or_default().push(fresh.len());
                         fresh.push(New {
                             key: k.to_string(),
                             class: terms.map(|x| x.class.clone()).unwrap_or_else(|| class.clone()),
@@ -305,12 +476,13 @@ pub fn ingest_keyed_with(
                             to: None,
                             multiplier: terms.and_then(|x| x.multiplier),
                             commission: terms.and_then(|x| x.commission_per_contract),
+                            stated: false,
                         });
                         fresh.len() - 1
                     }
                 };
                 // A key without a security row is listed from its first row.
-                if !securities.iter().any(|s| s.key == k) {
+                if !fresh[at].stated {
                     fresh[at].from = fresh[at].from.min(t);
                 }
                 out.push(Some(u64::MAX - at as u64));
@@ -322,8 +494,8 @@ pub fn ingest_keyed_with(
     }
     // Keys only the terms name.
     for t in terms {
-        if !ids.contains_key(&t.key) && !fresh_at.contains_key(&t.key) {
-            fresh_at.insert(t.key.clone(), fresh.len());
+        if !known.contains_key(&t.key) && !fresh_of.contains_key(&t.key) {
+            fresh_of.entry(t.key.clone()).or_default().push(fresh.len());
             fresh.push(New {
                 key: t.key.clone(),
                 class: t.class.clone(),
@@ -331,20 +503,23 @@ pub fn ingest_keyed_with(
                 to: None,
                 multiplier: t.multiplier,
                 commission: t.commission_per_contract,
+                stated: false,
             });
         }
     }
     // Assign ids in the order the keys were first seen, and register them.
     let mut placeholder: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut fresh_ids: Vec<u64> = Vec::with_capacity(fresh.len());
     for (at, n) in fresh.iter().enumerate() {
         let id = store.registry.new_id();
         ids.insert(n.key.clone(), id);
+        fresh_ids.push(id);
         placeholder.insert(u64::MAX - at as u64, id);
     }
     if !fresh.is_empty() {
         let ts = |v: Vec<Option<i64>>| -> ArrayRef { Arc::new(TimestampNanosecondArray::from(v)) };
         let strs = |v: Vec<&str>| -> ArrayRef { Arc::new(StringArray::from(v)) };
-        let idcol: ArrayRef = Arc::new(UInt64Array::from(fresh.iter().map(|n| ids[&n.key]).collect::<Vec<_>>()));
+        let idcol: ArrayRef = Arc::new(UInt64Array::from(fresh_ids.clone()));
         let instrument = RecordBatch::try_from_iter(vec![
             ("id", idcol.clone()),
             ("from", ts(fresh.iter().map(|n| Some(n.from)).collect())),
@@ -369,8 +544,15 @@ pub fn ingest_keyed_with(
         store.ingest("vendor_id", &[vendor_rows], REGISTRY_SOURCE, BTreeMap::new())?;
     }
     if !securities.is_empty() {
+        let of: Vec<u64> = slots
+            .iter()
+            .map(|s| match *s {
+                Slot::Id(id) => id,
+                Slot::Fresh(at) => fresh_ids[at],
+            })
+            .collect();
         let ticker = RecordBatch::try_from_iter(vec![
-            ("id", Arc::new(UInt64Array::from(securities.iter().map(|s| ids[&s.key]).collect::<Vec<_>>())) as ArrayRef),
+            ("id", Arc::new(UInt64Array::from(of)) as ArrayRef),
             ("t", Arc::new(TimestampNanosecondArray::from(securities.iter().map(|s| s.from).collect::<Vec<_>>())) as ArrayRef),
             ("symbol", Arc::new(StringArray::from(securities.iter().map(|s| s.ticker.as_str()).collect::<Vec<_>>())) as ArrayRef),
             ("to", Arc::new(TimestampNanosecondArray::from(securities.iter().map(|s| s.to).collect::<Vec<_>>())) as ArrayRef),

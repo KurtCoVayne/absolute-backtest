@@ -5,9 +5,9 @@
 diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
 --- a/crates/abt-data/src/adapters/databento.rs
 +++ b/crates/abt-data/src/adapters/databento.rs
-@@ -160,7 +160,7 @@
+@@ -229,7 +229,7 @@
  /// UTC day, which it cannot lie inside.
- fn window_at(windows: &[Window], start: i64) -> Option<(i64, i64)> {
+ pub fn window_at(windows: &[Window], start: i64) -> Option<(i64, i64)> {
      let day = start.div_euclid(DAY);
 -    let w = windows.iter().rev().find(|w| w.from <= day)?;
 +    let w = windows.first()?;

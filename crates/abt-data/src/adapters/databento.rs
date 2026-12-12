@@ -18,11 +18,17 @@
 //!
 //! - **Futures** (`class = future`) are contracts by `instrument_id`, the
 //!   root (`asset`) from the instrument's definition: a bar of an instrument
-//!   without a definition is refused, naming it. Spreads and options of a
+//!   without a definition is refused, naming it. The vendor gives an expired
+//!   contract's `instrument_id` to a new one, so an id has a definition for
+//!   each of its listings and a bar is of one of them: the listing the
+//!   bar's symbol names on its day, or for a bar whose symbol names none of
+//!   them the one whose span, activation to expiration, holds its day; a
+//!   bar of none of its id's listings has no definition (E-210). Spreads and options of a
 //!   parent symbol are left out (counted in the report). Each root's
 //!   contracts are rolled into one back-adjusted continuous series, the
 //!   entity of the class's bars, keyed by Databento's continuous symbol
-//!   (`ES.v.0` rolled by volume, `ES.c.0` by expiry):
+//!   (`ES.v.0` rolled by volume, under either volume rule; `ES.c.0` by
+//!   expiry):
 //!   - the root's sessions are its bars' runs, a gap longer than
 //!     `session_gap` (20 minutes from close to close) ending one when it
 //!     holds the middle of the venue's daily break (`session_break`, 17:45
@@ -36,11 +42,27 @@
 //!   - by volume, a session holds the contract that traded the most in the
 //!     session before, never one expiring before the contract held; by
 //!     expiry, the contract nearest its expiry that trades in the session;
-//!   - at a roll from O to N, the gap is N's last close minus O's last close
-//!     in the session before (N's first open in the roll's session when N
-//!     did not trade before it); the series before the roll is shifted by
-//!     the later gaps, so its last contract is unadjusted and a roll bar's
-//!     change is the new contract's (K-5.4);
+//!   - by `volume_return` (E-212), a session holds what the volume rule
+//!     gives it, but for two cases. A contract held that printed fewer
+//!     than 100 bars in the session compared (the latest it traded in)
+//!     does not hand over on that session: the series moves only to a
+//!     live contract, not expiring before it, that out-traded it in each
+//!     of the three sessions before, the most traded of them in the last;
+//!     with none it stays. And a series that stays returns to a live
+//!     contract expiring before the one held, once that one out-traded it
+//!     in each of those three sessions. The volume rule alone keeps a thin
+//!     root in a far month for years: one session's volume takes the
+//!     series there and "never an earlier expiry" holds it;
+//!   - at a roll from O to N, the gap is N's close minus O's close in the
+//!     last minute both printed, in the last session O traded in (E-213).
+//!     Without such a minute it is N's last close at or before O's last
+//!     bar of that session minus O's last close; without that, N's last
+//!     close of that session (N's first open in the roll's session when N
+//!     did not trade before it, and its last close before that session
+//!     when it did not trade in it either) minus O's last close. The
+//!     series before the roll is shifted by the later gaps, so its last
+//!     contract is unadjusted and a roll bar's change is the new
+//!     contract's (K-5.4);
 //!   - `continuous(root, t, contract, adjustment)` names the contract each
 //!     bar of the series is of and the amount added to its prices;
 //!   - `future_spec` holds each contract's terms: `first_trade` its
@@ -50,9 +72,10 @@
 //!     `unit_of_measure_qty` unless the configuration gives the root's (a
 //!     bond's points are a percent of its size), `settlement` as configured
 //!     per root, else `unstated`;
-//!   - `point_value` is stated per root at each session's day, `tick`
-//!     beside it (the held contract's, E-102, E-182), and `commission` when
-//!     the configuration gives one.
+//!   - `point_value` is stated per root at each session's day (the day's
+//!     own value where the configuration gives the root a dated series,
+//!     E-214), `tick` beside it (the held contract's, E-102, E-182), and
+//!     `commission` when the configuration gives one.
 //! - **Equities** (`class = equity`) are named by `raw_symbol` (the
 //!   metadata's symbol mappings, or the Parquet's `symbol`) and joined to
 //!   the instruments whose tickers carry the symbol at the bar's date (a
@@ -89,16 +112,46 @@ pub enum Roll {
     Volume,
     /// The contract nearest its expiry (`.c.0`).
     Expiry,
+    /// The volume roll that a thin contract does not leave on one
+    /// session's volume and that returns to a nearer contract (`.v.0`,
+    /// ERRATA E-212).
+    VolumeReturn,
 }
 
 impl Roll {
-    fn code(self) -> &'static str {
+    /// The names `--roll` and a source's `roll` setting take.
+    pub const NAMES: &'static str = "volume, expiry or volume_return";
+
+    /// The letter of Databento's continuous symbol (`ES.v.0`). Both volume
+    /// rules key a root as the vendor's volume roll does: the key does not
+    /// say which of the two made the series, the version's `roll` does.
+    pub fn code(self) -> &'static str {
         match self {
-            Roll::Volume => "v",
+            Roll::Volume | Roll::VolumeReturn => "v",
             Roll::Expiry => "c",
         }
     }
+
+    /// The rule's name: what `--roll` takes and a version's `roll` states.
+    pub fn name(self) -> &'static str {
+        match self {
+            Roll::Volume => "volume",
+            Roll::Expiry => "expiry",
+            Roll::VolumeReturn => "volume_return",
+        }
+    }
+
+    /// The rule of a name.
+    pub fn named(name: &str) -> Option<Roll> {
+        [Roll::Volume, Roll::Expiry, Roll::VolumeReturn].into_iter().find(|r| r.name() == name)
+    }
 }
+
+/// `Roll::VolumeReturn` (E-212): the sessions before a session in each of
+/// which a contract has out-traded the one held before the series moves to
+/// it, and the bars under which a held contract's session is thin.
+const RETURN_SESSIONS: usize = 3;
+const THIN_BARS: usize = 100;
 
 /// What the adapter makes of the data.
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +172,13 @@ pub struct Options {
     pub session_break: i64,
     /// A root's currency per point, where its contracts' size is not it.
     pub point_values: BTreeMap<String, f64>,
+    /// A root's currency per point by day, where it is no constant (ERRATA
+    /// E-214: a root quoted in another currency, whose point is worth that
+    /// day's exchange rate): `(day, value)` in the order of the days, each
+    /// value in force from its day until the next. A session's day takes
+    /// the value in force on it; a day before the root's first takes the
+    /// root's of `point_values`, and is refused where that states none.
+    pub point_series: BTreeMap<String, Vec<(i64, f64)>>,
     /// A root's settlement (`cash`, `physical`).
     pub settlement: BTreeMap<String, String>,
     /// The commission per contract per side, for every root.
@@ -201,6 +261,7 @@ impl Default for Options {
             session_gap: 20 * MINUTE,
             session_break: abt_wire::scalar::TRADE_DATE_BREAK,
             point_values: BTreeMap::new(),
+            point_series: BTreeMap::new(),
             settlement: BTreeMap::new(),
             commission: None,
             from: None,
@@ -242,6 +303,24 @@ pub struct RootReport {
     /// the definition's where either session's contract has one.
     pub ticks_from_definition: usize,
     pub ticks_stated: usize,
+    /// The sessions in which the contract held has a bar, and those of them
+    /// in which no contract of the root traded more: what a roll rule is
+    /// measured by (E-212).
+    pub sessions_with_bars: usize,
+    pub sessions_on_most_traded: usize,
+    /// The rolls to a contract expiring before the one left (E-212).
+    pub rolls_back: usize,
+    /// How the rolls' gaps were measured (E-213): at a minute both
+    /// contracts printed; else at the new contract's last close at or
+    /// before the old one's last bar; the others by the rule before. And
+    /// the rolls of the last two kinds, each with the minutes from the old
+    /// contract's bar to the new one's (`2021-01-29 BTCF1 -> BTCG1, 360
+    /// min`).
+    pub gaps_same_minute: usize,
+    pub gaps_at_or_before: usize,
+    pub gaps_apart: Vec<String>,
+    /// The session days whose point value is the dated series' (E-214).
+    pub point_values_dated: usize,
 }
 
 /// A statistic the venue published: a settlement price (`StatType` 3) or
@@ -288,11 +367,57 @@ struct Def {
     recv: i64,
 }
 
+impl Def {
+    /// Whether two definitions of one id are of one listing (E-210): one
+    /// symbol, and spans that overlap (a span without an end runs to it).
+    fn same_listing(&self, other: &Def) -> bool {
+        let span = |d: &Def| (d.activation.unwrap_or(i64::MIN), d.expiration.unwrap_or(i64::MAX));
+        let (a, b) = (span(self), span(other));
+        self.raw_symbol == other.raw_symbol && a.0 <= b.1 && b.0 <= a.1
+    }
+
+    /// Whether the listing's span holds a day (E-210): from the day before
+    /// its activation's (a trade date's session opens the evening before)
+    /// to its expiration's.
+    fn holds(&self, day: i64) -> bool {
+        self.activation.is_none_or(|a| a.div_euclid(DAY) - 1 <= day) && self.expiration.is_none_or(|x| day <= x.div_euclid(DAY))
+    }
+
+    /// Whether the listing's symbol names it on a day (E-210). A symbol of
+    /// a month and a year's digit names, on a day, the contract of that
+    /// month that expires next, and names another ten years on: the listing
+    /// is the one named from ten years before its expiration until it.
+    /// The stated expiration is not the last day: the vendor fills in the
+    /// last day of the contract's month where it has no definition of the
+    /// time, and a contract may trade into the next month (the dairy
+    /// roots, by up to a week), so the name holds `EXPIRATION_SLACK_DAYS`
+    /// longer.
+    fn named_on(&self, day: i64) -> bool {
+        self.expiration.is_none_or(|x| {
+            let x = x.div_euclid(DAY);
+            x - SYMBOL_RETURNS_DAYS < day && day <= x + EXPIRATION_SLACK_DAYS
+        })
+    }
+}
+
+/// E-210: the days after which a symbol names another contract (ten
+/// years), and the days past a definition's expiration a bar of its symbol
+/// is still its own (a month).
+const SYMBOL_RETURNS_DAYS: i64 = 3653;
+const EXPIRATION_SLACK_DAYS: i64 = 31;
+
+/// A contract of a read: its `instrument_id`, and which of the id's
+/// listings it is (E-210). Ordered by the id first, as the rolls' ties are
+/// broken.
+type Contract = (u32, u32);
+
 /// What files or responses held, decoded.
 #[derive(Clone, Debug, Default)]
 pub struct Raw {
     bars: Vec<Bar>,
-    defs: BTreeMap<u32, Def>,
+    /// An instrument's definitions, one for each listing the vendor gave
+    /// its id to (E-210), in the order they were first read.
+    defs: BTreeMap<u32, Vec<Def>>,
     /// The venue's settlement prices and open interest (`statistics`).
     stats: Vec<Stat>,
     /// `(instrument, from, to, symbol)`: an instrument's symbol over
@@ -455,12 +580,7 @@ impl Raw {
                         currency: def.currency.clone(),
                         recv,
                     };
-                    match self.defs.get(&def.hd.instrument_id) {
-                        Some(old) if old.recv > recv => {}
-                        _ => {
-                            self.defs.insert(def.hd.instrument_id, fresh);
-                        }
-                    }
+                    self.define(def.hd.instrument_id, fresh);
                 }
                 Record::SymbolMapping {
                     hd,
@@ -622,12 +742,7 @@ impl Raw {
                 currency: currency[i].clone().unwrap_or_else(|| "USD".into()),
                 recv: recv[i].unwrap_or(i64::MIN),
             };
-            match self.defs.get(&(id as u32)) {
-                Some(old) if old.recv > fresh.recv => {}
-                _ => {
-                    self.defs.insert(id as u32, fresh);
-                }
-            }
+            self.define(id as u32, fresh);
         }
         Ok(())
     }
@@ -664,6 +779,55 @@ impl Raw {
             return Err(DataError::NotFound(format!("{}: no .dbn, .dbn.zst or .parquet file", path.display())));
         }
         Ok(())
+    }
+
+    /// Adds a definition of an instrument (E-210): the listing it is of
+    /// takes it unless the one held was received later, and it is a new
+    /// listing of the id where it is of none.
+    fn define(&mut self, id: u32, fresh: Def) {
+        let listings = self.defs.entry(id).or_default();
+        match listings.iter_mut().find(|old| old.same_listing(&fresh)) {
+            Some(old) if old.recv > fresh.recv => {}
+            Some(old) => *old = fresh,
+            None => listings.push(fresh),
+        }
+    }
+
+    /// A contract's definition.
+    fn def(&self, c: Contract) -> &Def {
+        &self.defs[&c.0][c.1 as usize]
+    }
+
+    /// The listing of its id a bar is of (E-210).
+    ///
+    /// A bar whose symbol (its own column's, or the one the data's
+    /// symbology gives its id at its time) is a listing's of its id is of
+    /// the listing that symbol names on its day (`Def::named_on`). The
+    /// dates of a definition are not the bounds of the contract's bars:
+    /// the vendor's activation is weeks or months after the first bars of
+    /// some contracts (RTY, 6L), and an expiration it filled in is days
+    /// before the last (the dairy roots). The symbol says which contract
+    /// the bar is of; the dates choose between two listings of one symbol.
+    ///
+    /// A bar without a symbol, or with one that is no listing's of its id
+    /// (the parent's or the continuous one a request was made by, which
+    /// says nothing of the contract), is of the listing whose span holds
+    /// its day (`Def::holds`).
+    ///
+    /// Among several, the one that ends first, then the one read last.
+    fn listing(&self, b: &Bar, own: Option<&str>) -> Option<Contract> {
+        let listings = self.defs.get(&b.id)?;
+        let named = own.filter(|s| listings.iter().any(|d| d.raw_symbol == *s));
+        let day = b.t.div_euclid(DAY);
+        listings
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| match named {
+                Some(s) => s == d.raw_symbol && d.named_on(day),
+                None => d.holds(day),
+            })
+            .min_by_key(|(n, d)| (d.expiration.unwrap_or(i64::MAX), std::cmp::Reverse(*n)))
+            .map(|(n, _)| (b.id, n as u32))
     }
 
     /// The symbol an instrument carries at `t`.
@@ -840,38 +1004,72 @@ struct Session {
 pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError> {
     let mut report = Report {
         files: raw.files,
-        definitions: raw.defs.len(),
+        definitions: raw.defs.values().map(Vec::len).sum(),
         ..Report::default()
     };
     let bars = window(raw, opts, &mut report);
-    let mut by_root: BTreeMap<&str, Vec<&Bar>> = BTreeMap::new();
+    let mut by_root: BTreeMap<&str, Vec<(Contract, &Bar)>> = BTreeMap::new();
+    // The symbols the data's mappings give an id, by id.
+    let mut mapped: BTreeMap<u32, Vec<(i64, i64, &str)>> = BTreeMap::new();
+    for (id, from, to, symbol) in &raw.mappings {
+        mapped.entry(*id).or_default().push((*from, *to, symbol.as_str()));
+    }
     for b in &bars {
-        let d = match raw.defs.get(&b.id) {
-            Some(d) => d,
+        // The bar's own symbol, or the one the data's mappings give its id.
+        let own = b.symbol.as_deref().or_else(|| mapped.get(&b.id)?.iter().rev().find(|m| m.0 <= b.start && b.start < m.1).map(|m| m.2));
+        let spread = || own.is_some_and(|s| s.contains('-') || s.contains(':'));
+        let c = match (raw.defs.get(&b.id), raw.listing(b, own)) {
+            (_, Some(c)) => c,
             // A spread's bar without a definition (the bucket's definition
             // files hold the outrights only, E-104): a spread, never a leg of
-            // a continuous series, counted as one.
-            None if b.symbol.as_deref().or_else(|| raw.symbol_at(b.id, b.start)).is_some_and(|s| s.contains('-') || s.contains(':')) => {
+            // a continuous series, counted as one. So is a bar outside the
+            // listings of an id that was only ever a spread's or an
+            // option's.
+            (None, None) if spread() => {
                 *report.dropped.entry("not_an_outright_future".into()).or_default() += 1;
                 continue;
             }
-            None if opts.undefined == Undefined::Drop => {
+            (Some(listings), None) if spread() || listings.iter().all(|d| d.class != b'F') => {
+                *report.dropped.entry("not_an_outright_future".into()).or_default() += 1;
+                continue;
+            }
+            (None, None) if opts.undefined == Undefined::Drop => {
                 *report.dropped.entry("no_definition".into()).or_default() += 1;
                 continue;
             }
-            None => {
+            // The id has definitions and the bar is of none of them
+            // (E-210): it is of a listing the data does not define.
+            (Some(_), None) if opts.undefined == Undefined::Drop => {
+                *report.dropped.entry("outside_definition".into()).or_default() += 1;
+                continue;
+            }
+            (None, None) => {
                 return Err(DataError::Identity(format!(
                     "the bar of instrument {} at {} has no definition: a future's root is its definition's (D-2.4; --undefined drop leaves such bars out and counts them)",
                     b.id,
                     iso(b.t)
                 )))
             }
+            (Some(listings), None) => {
+                return Err(DataError::Identity(format!(
+                    "the bar of instrument {}{} at {} is of no definition of the instrument ({}): the vendor gives an id to one contract after another, and a bar is of the listing its symbol names on its day, or without a symbol of the one whose span holds its day (D-2.4, E-210; --undefined drop leaves such bars out and counts them)",
+                    b.id,
+                    own.map_or(String::new(), |s| format!(" ({})", s)),
+                    iso(b.t),
+                    listings
+                        .iter()
+                        .map(|d| format!("{} {} to {}", d.raw_symbol, d.activation.map_or("-".into(), day_of), d.expiration.map_or("-".into(), day_of)))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )))
+            }
         };
+        let d = raw.def(c);
         if d.class != b'F' {
             *report.dropped.entry("not_an_outright_future".into()).or_default() += 1;
             continue;
         }
-        by_root.entry(d.root.as_str()).or_default().push(b);
+        by_root.entry(d.root.as_str()).or_default().push((c, b));
     }
     let roll = opts.roll;
     let mut securities: Vec<Security> = Vec::new();
@@ -898,23 +1096,23 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
     let mut spec = Rows::default();
     let mut intervals = BTreeSet::new();
     for (root, mut rbars) in by_root {
-        rbars.sort_by_key(|b| (b.t, b.id));
+        rbars.sort_by_key(|(c, b)| (b.t, *c));
         // A root with session windows keeps the bars inside them (E-176).
         let windows = opts.session_windows.get(root);
         if let Some(w) = windows {
             let before = rbars.len();
-            rbars.retain(|b| window_at(w, b.start).is_some_and(|(open, close)| open <= b.start && b.t <= close));
+            rbars.retain(|(_, b)| window_at(w, b.start).is_some_and(|(open, close)| open <= b.start && b.t <= close));
             *report.dropped.entry("outside_session_window".into()).or_default() += before - rbars.len();
             if rbars.is_empty() {
                 continue;
             }
         }
-        intervals.extend(rbars.iter().map(|b| b.t - b.start));
+        intervals.extend(rbars.iter().map(|(_, b)| b.t - b.start));
         // Sessions: runs of the root's bars, a gap ending one when it covers
         // the venue's daily break or is long (E-104); under windows, a
         // day's window, open from the window's first instant (E-176).
         let mut sessions: Vec<Session> = Vec::new();
-        for b in &rbars {
+        for (_, b) in &rbars {
             let opened = windows.and_then(|w| window_at(w, b.start)).map(|(open, _)| open);
             match (sessions.last_mut(), opened) {
                 (Some(s), Some(open)) if s.open == open => s.close = s.close.max(b.t),
@@ -928,15 +1126,15 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
         }
         let session_of = |t: i64| sessions.partition_point(|s| s.close < t);
         // Per session and contract: its bars, in order.
-        let mut per: Vec<BTreeMap<u32, Vec<&Bar>>> = vec![BTreeMap::new(); sessions.len()];
-        for b in &rbars {
-            per[session_of(b.t)].entry(b.id).or_default().push(b);
+        let mut per: Vec<BTreeMap<Contract, Vec<&Bar>>> = vec![BTreeMap::new(); sessions.len()];
+        for (c, b) in &rbars {
+            per[session_of(b.t)].entry(*c).or_default().push(b);
         }
-        let expiry = |id: u32| raw.defs[&id].expiration.unwrap_or(i64::MAX);
-        let volume = |s: usize, id: u32| -> f64 { per[s].get(&id).map_or(0.0, |v| v.iter().map(|b| b.volume).sum()) };
-        let mut held: Vec<u32> = Vec::with_capacity(sessions.len());
+        let expiry = |c: Contract| raw.def(c).expiration.unwrap_or(i64::MAX);
+        let volume = |s: usize, c: Contract| -> f64 { per[s].get(&c).map_or(0.0, |v| v.iter().map(|b| b.volume).sum()) };
+        let mut held: Vec<Contract> = Vec::with_capacity(sessions.len());
         for (s, here) in per.iter().enumerate() {
-            let mut cands: Vec<u32> = here.keys().copied().collect();
+            let mut cands: Vec<Contract> = here.keys().copied().collect();
             if let Some(&prev) = held.last() {
                 cands.retain(|&c| expiry(c) >= expiry(prev));
             }
@@ -945,17 +1143,18 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                 // The first session has no session before it: the nearest
                 // expiry, as the volume of the session itself is not known
                 // until it ends.
-                Roll::Volume if s == 0 => cands.iter().copied().min_by_key(|&c| (expiry(c), c)),
+                Roll::Volume | Roll::VolumeReturn if s == 0 => cands.iter().copied().min_by_key(|&c| (expiry(c), c)),
                 // The volumes compared are the latest session's in which the
                 // contract held traded (E-104): a session in which it did not
                 // (a fragment, a thin holiday) cannot roll the series to a
                 // far month printing alone there, which the rule that a roll
                 // never returns to an earlier expiry would then keep.
-                Roll::Volume => {
+                // `volume_return` starts from the same pick (E-212).
+                Roll::Volume | Roll::VolumeReturn => {
                     let open = sessions[s].open;
                     let prev = held.last().copied();
                     let k = prev.and_then(|p| (0..s).rev().find(|&k| per[k].contains_key(&p))).unwrap_or(s - 1);
-                    let live = |c: u32| expiry(c) >= open && prev.is_none_or(|p| expiry(c) >= expiry(p));
+                    let live = |c: Contract| expiry(c) >= open && prev.is_none_or(|p| expiry(c) >= expiry(p));
                     let best = per[k].keys().copied().filter(|&c| live(c)).max_by(|&a, &b| {
                         volume(k, a)
                             .partial_cmp(&volume(k, b))
@@ -963,7 +1162,7 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                             .then(expiry(b).cmp(&expiry(a)))
                             .then(b.cmp(&a))
                     });
-                    match (best, prev) {
+                    let by_volume = match (best, prev) {
                         (Some(b), _) if volume(k, b) > 0.0 => Some(b),
                         // Nothing traded then: stay while the contract held
                         // has not expired.
@@ -971,6 +1170,58 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                         // The contract held expired: the nearest live
                         // contract printing now.
                         _ => cands.iter().copied().filter(|&c| expiry(c) >= open).min_by_key(|&c| (expiry(c), c)),
+                    };
+                    match prev {
+                        // `volume_return` (E-212), while the contract held
+                        // has not expired: an expired one gives way as above.
+                        Some(p) if roll == Roll::VolumeReturn && expiry(p) >= open => {
+                            // The sessions before this one, three of them
+                            // (fewer at the series' start), each with the
+                            // held contract's volume in it, zero where it
+                            // did not trade.
+                            let before: Vec<(usize, f64)> = (s.saturating_sub(RETURN_SESSIONS)..s).map(|j| (j, volume(j, p))).collect();
+                            // The live contract that out-traded the one held
+                            // in each of them, among those expiring before
+                            // it or among the others: the most traded in the
+                            // session before, then the earlier expiry, then
+                            // the smaller id.
+                            let challenger = |earlier: bool| {
+                                per[s - 1]
+                                    .keys()
+                                    .copied()
+                                    .filter(|&c| c != p && (expiry(c) < expiry(p)) == earlier && expiry(c) >= open)
+                                    .filter(|&c| before.iter().all(|&(j, v)| volume(j, c) > v))
+                                    .max_by(|&a, &b| {
+                                        volume(s - 1, a)
+                                            .partial_cmp(&volume(s - 1, b))
+                                            .unwrap_or(std::cmp::Ordering::Equal)
+                                            .then(expiry(b).cmp(&expiry(a)))
+                                            .then(b.cmp(&a))
+                                    })
+                            };
+                            // A thin contract does not hand over on one
+                            // session. Where the volume rule leaves a
+                            // contract that printed fewer than `THIN_BARS`
+                            // bars in the session compared, the series
+                            // moves only to a contract that out-traded it
+                            // through the sessions before, and stays
+                            // without one: one session's volume took 6L
+                            // from 6LU1 to 6LZ5 in 2011-07, for four years.
+                            let thin = per[k].get(&p).map_or(0, |v| v.len()) < THIN_BARS;
+                            let pick = match by_volume {
+                                Some(c) if c != p && thin => challenger(false).or(Some(p)),
+                                pick => pick,
+                            };
+                            // The way back: a series that stays returns to
+                            // a contract expiring before the one held, once
+                            // that one out-traded it through the sessions
+                            // before.
+                            match pick {
+                                Some(c) if c == p => challenger(true).or(pick),
+                                pick => pick,
+                            }
+                        }
+                        _ => by_volume,
                     }
                 }
             };
@@ -992,9 +1243,9 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
         // the `f64` arithmetic (such values are raw exceptions in their
         // blocks, A-D54).
         let grid: Option<u8> = {
-            let held_set: BTreeSet<u32> = held.iter().copied().collect();
-            let mut vals: Vec<f64> = rbars.iter().flat_map(|b| [b.open, b.high, b.low, b.close]).collect();
-            vals.extend(held_set.iter().filter_map(|c| raw.defs[c].tick.filter(|t| *t > 0.0)));
+            let held_set: BTreeSet<Contract> = held.iter().copied().collect();
+            let mut vals: Vec<f64> = rbars.iter().flat_map(|(_, b)| [b.open, b.high, b.low, b.close]).collect();
+            vals.extend(held_set.iter().filter_map(|&c| raw.def(c).tick.filter(|t| *t > 0.0)));
             abt_codec::tick::exponent(&vals, abt_codec::tick::Source::F64)
         };
         let p10 = grid.map_or(1.0, |e| abt_agg::exact::pow10(e as u32) as f64);
@@ -1004,6 +1255,8 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
         let mut gaps = vec![0.0; held.len()];
         let mut gaps_i: Vec<Option<i64>> = vec![Some(0); held.len()];
         let mut rolls = Vec::new();
+        let (mut gaps_same_minute, mut gaps_at_or_before, mut gaps_apart) = (0usize, 0usize, Vec::new());
+        let mut rolls_back = 0usize;
         for s in 1..held.len() {
             let (o, n) = (held[s - 1], held[s]);
             if o == n {
@@ -1012,10 +1265,54 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
             // The gap at the last session the outgoing contract traded in
             // (it may hold sessions without a bar of its own, E-101).
             let k = (0..s).rev().find(|&k| per[k].get(&o).is_some_and(|v| !v.is_empty())).unwrap_or(s - 1);
-            let o_last = per[k].get(&o).and_then(|v| v.last()).map(|b| b.close).unwrap_or(f64::NAN);
-            let n_at = match per[k].get(&n).and_then(|v| v.last()) {
-                Some(nb) => nb.close,
-                None => per[s][&n][0].open,
+            let old: &[&Bar] = per[k].get(&o).map_or(&[], |v| v.as_slice());
+            let new: &[&Bar] = per[k].get(&n).map_or(&[], |v| v.as_slice());
+            // The two prices (E-213), each with the close of its bar: of the
+            // last minute both contracts printed in that session; else the
+            // new contract's last close at or before the old one's last bar
+            // there, against that bar; else, as before E-213, the old
+            // contract's last close against the new one's last of that
+            // session, its first open in the roll's session when it did
+            // not trade there (E-68, E-101), or its last close before the
+            // roll's session when it traded in neither (E-212: one that
+            // out-traded, through the sessions before, a contract held
+            // without a bar of its own).
+            let same = {
+                let (mut i, mut j) = (old.len(), new.len());
+                let mut found = None;
+                while i > 0 && j > 0 {
+                    match old[i - 1].t.cmp(&new[j - 1].t) {
+                        std::cmp::Ordering::Equal => {
+                            found = Some((old[i - 1], new[j - 1]));
+                            break;
+                        }
+                        std::cmp::Ordering::Greater => i -= 1,
+                        std::cmp::Ordering::Less => j -= 1,
+                    }
+                }
+                found
+            };
+            let before = old.last().and_then(|ob| new.iter().rev().find(|nb| nb.t <= ob.t).map(|nb| (*ob, *nb)));
+            let ((o_last, o_t), (n_at, n_t)) = match (same, before) {
+                (Some((ob, nb)), _) => {
+                    gaps_same_minute += 1;
+                    ((ob.close, Some(ob.t)), (nb.close, Some(nb.t)))
+                }
+                (None, Some((ob, nb))) => {
+                    gaps_at_or_before += 1;
+                    ((ob.close, Some(ob.t)), (nb.close, Some(nb.t)))
+                }
+                (None, None) => {
+                    let o_last = old.last().map_or((f64::NAN, None), |b| (b.close, Some(b.t)));
+                    let n_at = match new.last() {
+                        Some(nb) => (nb.close, Some(nb.t)),
+                        None => match per[s].get(&n).and_then(|v| v.first()) {
+                            Some(nb) => (nb.open, Some(nb.start)),
+                            None => (0..s).rev().find_map(|j| per[j].get(&n).and_then(|v| v.last())).map_or((f64::NAN, None), |nb| (nb.close, Some(nb.t))),
+                        },
+                    };
+                    (o_last, n_at)
+                }
             };
             gaps_i[s] = match (on(n_at), on(o_last)) {
                 (Some(a), Some(b)) => Some(a - b),
@@ -1025,7 +1322,17 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                 Some(g) => g as f64 / p10,
                 None => n_at - o_last,
             };
-            rolls.push(format!("{} {} -> {}, gap {}", day_of(sessions[s].close), raw.defs[&o].raw_symbol, raw.defs[&n].raw_symbol, gaps[s]));
+            let named = format!("{} {} -> {}", day_of(sessions[s].close), raw.def(o).raw_symbol, raw.def(n).raw_symbol);
+            if same.is_none() {
+                gaps_apart.push(match (o_t, n_t) {
+                    (Some(a), Some(b)) => format!("{}, {} min", named, (b - a).div_euclid(MINUTE)),
+                    _ => format!("{}, no price", named),
+                });
+            }
+            if expiry(n) < expiry(o) {
+                rolls_back += 1;
+            }
+            rolls.push(format!("{}, gap {}", named, gaps[s]));
         }
         let mut adjustment = vec![0.0; held.len()];
         let mut adjustment_i: Vec<Option<i64>> = vec![Some(0); held.len()];
@@ -1048,58 +1355,112 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                 _ => x + adjustment[s],
             }
         };
+        // What the roll rule is measured by (E-212): the sessions in which
+        // the contract held has a bar, and those in which no contract of
+        // the root traded more than it.
+        let sessions_with_bars = (0..held.len()).filter(|&s| per[s].contains_key(&held[s])).count();
+        let sessions_on_most_traded = (0..held.len())
+            .filter(|&s| per[s].contains_key(&held[s]) && per[s].keys().all(|&c| volume(s, c) <= volume(s, held[s])))
+            .count();
         let root_key = format!("{}.{}.0", root, roll.code());
-        let contracts: BTreeSet<u32> = rbars.iter().map(|b| b.id).collect();
-        let point_of = |id: u32| -> Option<f64> { opts.point_values.get(root).copied().or(raw.defs[&id].size) };
+        // Each contract's own first and last row: its bars' closes.
+        let mut own: BTreeMap<Contract, (i64, i64)> = BTreeMap::new();
+        for (c, b) in &rbars {
+            let e = own.entry(*c).or_insert((b.t, b.t));
+            *e = (e.0.min(b.t), e.1.max(b.t));
+        }
+        // At the session level a contract's rows are stamped at the closes
+        // of the sessions it is held in.
+        if opts.level == Level::Session {
+            for (s, sess) in sessions.iter().enumerate() {
+                if let Some(e) = own.get_mut(&held[s]).filter(|_| per[s].contains_key(&held[s])) {
+                    e.1 = e.1.max(sess.close);
+                }
+            }
+        }
+        let point_of = |c: Contract| -> Option<f64> { opts.point_values.get(root).copied().or(raw.def(c).size) };
+        // The root's point value by day, where the configuration gives it
+        // one (E-214): the value in force on the day, none before the first.
+        let dated = opts.point_series.get(root);
+        let point_on = |day: i64| -> Option<f64> {
+            let v = dated?;
+            let i = v.partition_point(|x| x.0 <= day);
+            (i > 0).then(|| v[i - 1].1)
+        };
+        // A contract's point value as its terms state it, one value: under
+        // a dated series the one in force when its terms were first known
+        // (the series' first where that is earlier).
+        let point_stated = |c: Contract, at: i64| -> Option<f64> {
+            match dated {
+                Some(v) => point_on(at.div_euclid(DAY) * DAY).or(v.first().map(|x| x.1)),
+                None => point_of(c),
+            }
+        };
+        let mut point_values_dated = 0usize;
         // A contract's tick is its definition's, and the root's of `tick_sizes`
         // where the definition states none, never in its place (E-182).
         // The stated one is not read for the root's grid above (A-D53):
         // that grid is for the back-adjustment, and `tick_sizes` moves no price.
         let is_tick = |x: &f64| x.is_finite() && *x > 0.0;
         let stated_tick = opts.tick_sizes.get(root).copied().filter(is_tick);
-        let defined_tick = |id: u32| -> Option<f64> { raw.defs[&id].tick.filter(is_tick) };
+        let defined_tick = |c: Contract| -> Option<f64> { raw.def(c).tick.filter(is_tick) };
         let (mut ticks_from_definition, mut ticks_stated) = (0usize, 0usize);
         // The day of the root's last tick row, whether that row is the
         // stated tick, and the sessions counted on it.
         let mut tick_day: Option<(i64, bool, usize)> = None;
-        let first = rbars.first().map(|b| b.t).unwrap_or(0);
+        let first = rbars.first().map(|(_, b)| b.t).unwrap_or(0);
+        // The root's span opens with its first bar, or with its first
+        // session's day where that is earlier (a session inside one UTC
+        // day): the rows stated at a session's day lie inside it (E-211).
+        let listed = sessions.first().map_or(first, |x| first.min(x.close.div_euclid(DAY) * DAY));
         securities.push(Security {
             key: root_key.clone(),
             ticker: root.to_string(),
-            from: first,
+            from: listed,
             to: None,
         });
         terms.push(Terms {
             key: root_key.clone(),
             class: "future".into(),
-            multiplier: held.last().and_then(|&c| point_of(c)),
+            multiplier: match (held.last(), sessions.last()) {
+                (Some(&c), Some(x)) if dated.is_some() => point_on(x.close.div_euclid(DAY) * DAY).or(point_of(c)),
+                (Some(&c), _) => point_of(c),
+                _ => None,
+            },
             commission_per_contract: opts.commission,
         });
-        for &c in &contracts {
-            let d = &raw.defs[&c];
-            let key = c.to_string();
+        for (&c, &(own_first, own_last)) in &own {
+            let d = raw.def(c);
+            // The contract's key is the vendor's id, over the contract's own
+            // span (E-211): from its activation, or its first bar where the
+            // definition states none or the bar is earlier, to its
+            // expiration, or its last bar where that is later. Another
+            // listing of the id, of this root or of another, is another
+            // instrument.
+            let key = c.0.to_string();
+            let first_trade = d.activation.unwrap_or(own_first);
             securities.push(Security {
                 key: key.clone(),
                 ticker: d.raw_symbol.clone(),
-                from: d.activation.unwrap_or(first).min(first),
-                to: d.expiration,
+                from: first_trade.min(own_first),
+                to: d.expiration.map(|x| x.max(own_last)),
             });
             terms.push(Terms {
                 key: key.clone(),
                 class: "future".into(),
-                multiplier: point_of(c),
+                multiplier: point_stated(c, first_trade),
                 commission_per_contract: opts.commission,
             });
             spec.keys.push(key);
-            spec.t.push(d.activation.unwrap_or(first));
+            spec.t.push(first_trade);
             // A contract's terms are known from its first trade.
-            spec.r.push(d.activation.unwrap_or(first));
+            spec.r.push(first_trade);
             spec.labels.push(d.root.clone());
             spec.times.push(d.expiration.unwrap_or(i64::MAX));
             // Without a tick of either kind, what the definition holds, as
             // before E-182 (a zero stays a zero).
             let tick = defined_tick(c).or(stated_tick).or(d.tick);
-            spec.nums.push(vec![point_of(c).unwrap_or(f64::NAN), tick.unwrap_or(f64::NAN)]);
+            spec.nums.push(vec![point_stated(c, first_trade).unwrap_or(f64::NAN), tick.unwrap_or(f64::NAN)]);
             spec.others.push(opts.settlement.get(root).cloned().unwrap_or_else(|| "unstated".into()));
             let _ = &d.currency;
         }
@@ -1124,7 +1485,7 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                     cont.keys.push(root_key.clone());
                     cont.t.push(sess.close);
                     cont.r.push(r);
-                    cont.others.push(c.to_string());
+                    cont.others.push(c.0.to_string());
                     cont.nums.push(vec![adj]);
                 }
             }
@@ -1137,7 +1498,7 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
                 cont.keys.push(root_key.clone());
                 cont.t.push(b.t);
                 cont.r.push(r);
-                cont.others.push(c.to_string());
+                cont.others.push(c.0.to_string());
                 cont.nums.push(vec![adj]);
             }
             let last = per[s].get(&c).and_then(|v| v.last()).map(|b| received(b, opts.processing_delay)).unwrap_or(sess.close);
@@ -1150,14 +1511,31 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
             // session's day: the settlement back-adjusted as the bars, the
             // open interest as published; the last received of each.
             for (kind, rows, shifted) in [(STAT_SETTLEMENT, &mut settle_rows, true), (STAT_OPEN_INTEREST, &mut oi_rows, false)] {
-                if let Some(st) = raw.stats.iter().filter(|x| x.id == c && x.kind == kind && x.day == day).max_by_key(|x| x.recv) {
+                if let Some(st) = raw.stats.iter().filter(|x| x.id == c.0 && x.kind == kind && x.day == day).max_by_key(|x| x.recv) {
                     rows.keys.push(root_key.clone());
                     rows.t.push(sess.close);
                     rows.r.push(st.recv.max(sess.close));
                     rows.nums.push(vec![if shifted { adjusted(st.value, s) } else { st.value }]);
                 }
             }
-            if let Some(pv) = point_of(c) {
+            // The day's point value: the dated series' where the root has
+            // one (E-214), else the root's stated one or the contract's.
+            let pv = match (dated, point_on(day)) {
+                (Some(_), Some(pv)) => {
+                    point_values_dated += 1;
+                    Some(pv)
+                }
+                (Some(v), None) if !opts.point_values.contains_key(root) => {
+                    return Err(DataError::Malformed(format!(
+                        "the point values of {} by day start on {} and its session of {} is before them: state the days before in the series, or a value for the root in `point_values` (E-214)",
+                        root,
+                        v.first().map_or("no day".into(), |x| day_of(x.0)),
+                        day_of(day)
+                    )))
+                }
+                _ => point_of(c),
+            };
+            if let Some(pv) = pv {
                 point_rows.keys.push(root_key.clone());
                 point_rows.t.push(day);
                 point_rows.r.push(day);
@@ -1210,11 +1588,18 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
         report.roots.insert(
             root.to_string(),
             RootReport {
-                contracts: contracts.len(),
+                contracts: own.len(),
                 sessions: held.len(),
                 rolls,
                 ticks_from_definition,
                 ticks_stated,
+                sessions_with_bars,
+                sessions_on_most_traded,
+                rolls_back,
+                gaps_same_minute,
+                gaps_at_or_before,
+                gaps_apart,
+                point_values_dated,
             },
         );
     }
@@ -1338,13 +1723,9 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
         attributes.insert("dataset".to_string(), d.clone());
     }
     attributes.insert("prices".to_string(), "back_adjusted".to_string());
-    attributes.insert(
-        "roll".to_string(),
-        match roll {
-            Roll::Volume => "volume".to_string(),
-            Roll::Expiry => "expiry".to_string(),
-        },
-    );
+    // The rule that made the series: the key's letter is the vendor's and
+    // is one for both volume rules (E-212).
+    attributes.insert("roll".to_string(), roll.name().to_string());
     attributes.insert("receipt".to_string(), receipt(&bars, opts));
     Ok((
         Fetched {
@@ -1352,11 +1733,40 @@ pub fn futures(raw: &Raw, opts: &Options) -> Result<(Fetched, Report), DataError
             terms,
             relations,
             attributes,
-            keys: Keys::Vendor,
+            // A contract is its `instrument_id` over its own span (E-211).
+            keys: Keys::Listed,
             ..Fetched::default()
         },
         report,
     ))
+}
+
+/// A file of point values by day (E-214): a line `ROOT,YYYY-MM-DD,VALUE`
+/// for each day a root's value changes, the days of a root in order and
+/// each value a positive finite number; empty lines and lines starting with
+/// `#` are skipped.
+pub fn point_series(path: &Path) -> Result<BTreeMap<String, Vec<(i64, f64)>>, DataError> {
+    let text = std::fs::read_to_string(path).map_err(|e| DataError::NotFound(format!("{}: {}", path.display(), e)))?;
+    let mut out: BTreeMap<String, Vec<(i64, f64)>> = BTreeMap::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let bad = |want: &str| DataError::Malformed(format!("{} line {}: {} in `{}` (a line is ROOT,YYYY-MM-DD,VALUE)", path.display(), n + 1, want, line));
+        let fields: Vec<&str> = line.split(',').map(str::trim).collect();
+        let [root, day, value] = fields[..] else { return Err(bad("not three fields")) };
+        let day = abt_wire::scalar::parse_timestamp(day)
+            .filter(|t| t.rem_euclid(DAY) == 0 && !root.is_empty())
+            .ok_or_else(|| bad("no root or no date"))?;
+        let value = value.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| bad("no positive finite value"))?;
+        let series = out.entry(root.to_string()).or_default();
+        if series.last().is_some_and(|last| last.0 >= day) {
+            return Err(bad("a day not after the root's day before"));
+        }
+        series.push((day, value));
+    }
+    Ok(out)
 }
 
 /// Where the adapter reads from.
@@ -1389,11 +1799,14 @@ impl Databento {
     /// with `dataset`, `schema` (`ohlcv-1m`), `symbols` (`ES.FUT,NQ.FUT`),
     /// `stype_in` (`parent`) and `key_env` (the environment variable that
     /// holds the key, `DATABENTO_API_KEY` by default); and `class` (`future`
-    /// or `equity`), `processing_delay` (seconds), `roll` (`volume` or
-    /// `expiry`), `session_gap` (minutes), `session_break` and
+    /// or `equity`), `processing_delay` (seconds), `roll` (`volume`,
+    /// `expiry` or `volume_return`, E-212), `session_gap` (minutes),
+    /// `session_break` and
     /// `session_windows` (`ES=09:30-16:00;ZC=10:30-14:15,09:30-14:20@2012-04-09`,
     /// New York time, E-176), `point_values` and `settlement`
-    /// (`ZN=1000;ES=cash`), `tick_sizes` (`MES=0.25`: a root's minimum price
+    /// (`ZN=1000;ES=cash`), `point_value_series` (a file of
+    /// `ROOT,YYYY-MM-DD,VALUE` lines: a root's point value by day, E-214),
+    /// `tick_sizes` (`MES=0.25`: a root's minimum price
     /// increment where a definition states none, each a positive finite
     /// number, E-182), `commission`, `from` and `to` (dates).
     pub fn from_settings(settings: &BTreeMap<String, String>) -> Result<Databento, DataError> {
@@ -1435,13 +1848,7 @@ impl Databento {
                     }
                 }
                 "processing_delay" => opts.processing_delay = (v.parse::<f64>().map_err(|_| bad(k, v, "a number of seconds"))? * SECOND as f64).round() as i64,
-                "roll" => {
-                    opts.roll = match v.as_str() {
-                        "volume" => Roll::Volume,
-                        "expiry" => Roll::Expiry,
-                        _ => return Err(bad(k, v, "volume or expiry")),
-                    }
-                }
+                "roll" => opts.roll = Roll::named(v).ok_or_else(|| bad(k, v, Roll::NAMES))?,
                 "session_gap" => opts.session_gap = v.parse::<i64>().map_err(|_| bad(k, v, "a number of minutes"))? * MINUTE,
                 "level" => {
                     opts.level = match v.as_str() {
@@ -1479,6 +1886,7 @@ impl Databento {
                         opts.point_values.insert(r, x.parse().map_err(|_| bad(k, &x, "a number"))?);
                     }
                 }
+                "point_value_series" => opts.point_series = point_series(Path::new(v))?,
                 "settlement" => opts.settlement = pairs(k, v)?.into_iter().collect(),
                 "tick_sizes" => {
                     for (r, x) in pairs(k, v)? {

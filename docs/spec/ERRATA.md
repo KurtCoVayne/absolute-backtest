@@ -4816,6 +4816,271 @@ batch driver agree on every corpus program. Each bless since:
   the delisting's, at the same price and no commission
   (`actions.rs::an_exit_pending_on_a_bankrupt_names_delisting_bar_takes_the_haircut`;
   `scripts/mutations/e-233-delisting-exit.patch`).
+- **E-210 (D-2.4, E-104; a bar's definition is the listing of its id that
+  its symbol and its day name).** D-2.4 keys a futures contract by the
+  vendor's `instrument_id` and takes its root and terms from the
+  instrument's definition, and the adapter kept one definition an id (the
+  one received last). Databento gives an expired contract's id to a new
+  contract, of the same root or another: QG's 7706 is QGF2 to 2021-12-28
+  and QGN8 from 2022-11-23. A bar of the old contract then took the new
+  one's root and expiry: QGF2's bars of 2021 took QGN8's expiry of 2028,
+  the volume roll went to them and, never returning to an earlier expiry,
+  QG's series held no bar after 2021-12-28; QM did the same, PL was
+  silent for 17 months, and 6B's 2016 front months were another root's
+  (the data-layer audit of Dec 10, 2026). [D] An id now keeps a
+  definition for each listing (`Raw::defs`: a list an id; `Raw::define`:
+  two definitions of one raw symbol whose spans overlap are one listing,
+  the one received later kept, as before; any other is a listing of its
+  own), and a bar is of one of its id's listings (`Raw::listing`):
+  - a bar whose symbol (its own column's, else the one the data's
+    symbology gives its id at its time) is a listing's of its id is of
+    the listing that symbol names on the bar's day (`Def::named_on`): a
+    symbol of a month and a year digit names the contract of that month
+    that expires next, from ten years before its expiration
+    (`SYMBOL_RETURNS_DAYS`) to 31 days after it (`EXPIRATION_SLACK_DAYS`:
+    the vendor fills in a month's last day as the expiration where it has
+    no definition of the time, and the dairy roots trade up to a week
+    past it). The definition's dates are not the bounds of a contract's
+    bars: RTYH2's activation is five weeks after its first bars, 6L's up
+    to 251 days;
+  - a bar without a symbol, or with one that is no listing's of its id
+    (the parent's, or the continuous symbol a request was made by), is of
+    the listing whose span holds its day (`Def::holds`: from the day
+    before its activation's, a trade date's session opening the evening
+    before, to its expiration's);
+  - among several, the one that expires first, then the one read last.
+  A contract of the read is `(instrument_id, listing)`
+  (`adapters::databento::Contract`), the id first, so the rolls' ties are
+  broken by the id as before. [D] A bar of an id with definitions and of
+  none of its listings is refused, naming the bar and the listings, or
+  under `--undefined drop` left out and counted `outside_definition`
+  (an id without any definition stays `no_definition`). A bar of an id
+  only ever a spread's or an option's is `not_an_outright_future`, as a
+  spread's bar without a definition was (E-104). [D] What it reads:
+  every listing's definition. The pulls kept one definition a raw symbol
+  (`dbn_pull_extra.py` and the pull before it), so of two listings of a
+  one-digit-year symbol (6BM1 in 2011 and 2021) only the later survived,
+  and the earlier one's bars had no definition at all: dropped at ingest
+  (`--undefined drop`), they took 6B's front months of 2016 to 2018, all
+  of MCL's and Z3N's before 2025, and QM's and QG's of 2017 to 2020 (the
+  audit). The pipeline's staging scripts now keep a row for each id,
+  raw symbol and expiration, and `scripts/r8l-views.py` keeps every
+  listing's row with the definitions pulled for the contracts no pull
+  defined (`DEFS`). The views also leave out the vendor's summaries of
+  a trade date, bars stamped 23:59 UTC that carry the day's volume and
+  range: NIYZ4's of 2014-10-15 holds 141,344 contracts where its own
+  minutes of the day hold 3,554. Such a bar is one of an outright at
+  23:59 UTC, not on a Sunday, whose volume is at least 90% of the
+  contract's own bars' in the 24 hours before it, ten bars or more; the
+  views list them (`ROOT.summary-bars.txt`) and `SUMMARY=0` keeps them.
+  On the 50 roots' views of Dec 11, 2026, no bar is without a definition
+  (`no_definition` 0 on every root), and 121 of CL's 32.8 million bars
+  lie outside every listing of their id (`outside_definition`), on no
+  other root. By the narrower rule of 90% to 102% of the day's volume,
+  the summaries are 119 bars on 14 roots, none of the liquid ones (CSC
+  31, CB 22, DC 15, RP 12, DY 11, NIY 10, QM 7, CNH 3, 6Z 3, and one
+  each on UB, QG, 6B, MGC and 6N); NIY and QM hold 88 more each above
+  102%. Rejected: giving each contract of a shared
+  id an id of its own in the views (the earlier `p7/roll-return`
+  branch's `r8l-views.py`, ids of 2^31 and more): the key a store and a
+  run name a contract by would no longer be the vendor's, and the views
+  would have to tell listings apart with no definition to go by;
+  keeping a bar's own symbol as the contract (a bar under the parent's
+  symbol says nothing of its contract).
+  `abt-data/tests/databento.rs::a_bar_is_of_the_listing_of_its_id_that_holds_its_day`,
+  `::a_bar_that_states_its_symbol_is_of_the_listing_the_symbol_names_on_its_day`
+  (through the bucket's Parquet layout: an activation weeks after the
+  first bars, an expiration days before the last, two listings of one
+  symbol and id ten years apart, a parent's symbol; refused and dropped).
+  Falsified: `scripts/mutations/e-210-one-definition-an-id.patch`.
+- **E-211 (D-2.4, A-D24; a vendor key names an instrument over the span
+  of its listing).** D-2.4 gives `vendor_id` a `from` and a `to`: a
+  vendor's key names an instrument over a span. The adapter of keyed
+  rows (`adapter::ingest_keyed_with`) took a key for one instrument for
+  good, and the futures adapter listed each contract from its root's
+  first bar (`from = activation.min(first)`, `first` the root's): a
+  contract was the instrument of the store's first contract with its
+  id, whatever its root and dates. On the served store 100 registry ids
+  named contracts of two roots (201 `future_spec` rows; the kernel keeps
+  one row an id, so SIH6 held ESU1's expiry of 2021 and its point value),
+  and 2,212 tickers named two instruments at once (the audit). [D] A
+  futures read now keys its rows `Keys::Listed`
+  (`adapter::ingest_keyed_spans`): the vendor's own key, each an
+  instrument over the span its security row states.
+  - A security row is the instrument of its key whose span, in the store
+    or stated earlier in the read, overlaps its own, and a new instrument
+    where none does; the n-th security row of a key takes the key's n-th
+    terms.
+  - A row of a relation is the instrument of its key whose span holds
+    the row's time. A key the read's security rows name keeps its rows
+    inside the spans they state: a row outside them is refused, naming
+    it. A key named by rows alone (a live session's `continuous` rows,
+    `databento_live`) is the instrument whose span in the store holds the
+    row, and a new one, listed from that row, where none does.
+  - `Ingested::ids` holds one id a key, the one assigned or read last.
+  A contract's span is its own: from its activation, or its first bar
+  where that is earlier or the definition states none, to its expiration,
+  or its last bar where that is later (at the session level, the close of
+  the last session it is held in); the root's series is listed from its
+  first bar, or its first session's day where that is earlier, so that
+  the rows stated at a session's day lie inside it. `Keys::Vendor` and
+  `ingest_keyed_with` are as they were for every other adapter. [D] Two
+  contracts of one id whose spans overlap would be one instrument: on the
+  50 roots' views of Dec 11, 2026, 137 ids carry two contracts or more
+  with bars, 127 of them contracts of two roots, and no two spans of one
+  id overlap. Open: nothing checks the ticker of the instrument a span
+  joins, so such an overlap would join two contracts in silence.
+  `abt-data/tests/databento.rs::a_reused_instrument_id_is_one_instrument_for_each_contract_it_names`
+  (two roots' reads into one store: two instruments of id 7, each root's
+  bars naming its own; a live row inside a span, after both, refused
+  outside the read's spans), `::a_bar_that_states_its_symbol_is_of_the_listing_the_symbol_names_on_its_day`
+  (the spans). Falsified: `scripts/mutations/e-211-key-for-good.patch`.
+- **E-212 (D-2.4, D-7.7, E-101, E-104; a volume roll that a thin
+  contract does not leave on one session, and that returns to a nearer
+  contract).** By volume (E-104) a session holds the most traded live
+  contract of the latest session in which the contract held traded,
+  never one expiring before it. On a thin root one session takes the
+  series to a far month and that last clause keeps it there: 6LZ5 traded
+  100 contracts against 6LU1's 30 on 2011-07-13, the series rolled to it
+  the next session and held it until 2015-12; on the store staged on Dec
+  1, 2026 from every definition, 8 roots (6L, QM, QG, CNH, DC, CSC, CB, DY)
+  held far months for years. [D] A third roll, `volume_return`
+  (`Roll::VolumeReturn`; `--roll volume_return` of an ingest, `roll` of
+  a source), beside `volume` and `expiry`, which are as they were;
+  `volume` stays the adapter's default. For a session `s` whose series
+  holds contract `p`:
+  1. The pick is `volume`'s: the most traded live contract, not expiring
+     before `p`, of the latest session `k` in which `p` traded, with
+     E-104's cases where nothing traded there or `p` has expired.
+  2. A thin contract does not hand over on one session. Where that pick
+     is another contract and `p` printed fewer than 100 bars in session
+     `k`, the series moves only to a contract that out-traded `p` in
+     each of the three sessions before `s`, the most traded of them in
+     the last; with none it stays on `p`. Such a contract is not `p`, is
+     live at `s`'s open and does not expire before `p`.
+  3. The way back. Where the series then stays on `p`, it returns to a
+     contract expiring before `p`, live at `s`'s open, that out-traded
+     `p` in each of those three sessions, the most traded of them in the
+     last.
+  Rules 2 and 3 read a `p` that has not expired by `s`'s open; an expired
+  one gives way as by volume. [D] The three sessions are the root's
+  sessions `s-1`, `s-2` and `s-3`, whether or not `p` traded in them (its
+  volume is zero where it did not). At a root's second and third sessions
+  they are the one or two there are. Among several such contracts the
+  most traded in `s-1` takes the series, then the earlier expiry, then
+  the smaller id, as rule 1 breaks its ties. Thin is counted in the bars
+  read, in the session rule 1 compares (100 one-minute bars, the minutes
+  with a trade); under session windows (E-176) the bars inside the
+  window; on a schema coarser than a minute every contract is thin. The
+  two numbers are constants of the adapter (`RETURN_SESSIONS`,
+  `THIN_BARS`). [D] Rules 2 and 3 can pick a contract that traded in
+  neither the last session `p` traded in nor `s`: its price at the roll
+  is then its last close before `s` (E-213's fallback). [D] What changes
+  for a reader of a store staged with it: a series can hold a contract
+  twice (A, then B, then A again), and `continuous` names it on both
+  stretches; the expiry of `contract(...)` can go back at a roll; E-72's
+  `roll` is a change of contract either way. The key stays the vendor's
+  `ROOT.v.0` for both volume rolls; the rule that made a series is what
+  its versions state (`roll = volume_return`). [D] The report counts,
+  for each root, the sessions in which the contract held has a bar and
+  those in which no contract traded more (`sessions_with_bars`,
+  `sessions_on_most_traded`) and the rolls to an earlier expiry
+  (`rolls_back`); `abt-data ingest --dry-run` reads, notes and reports,
+  and writes no store, so that a rule is measured on the vendor's files.
+  Measured on the 50 roots' views of Dec 11, 2026 (a dry run of each
+  rule; the share below is of the sessions whose held contract has a
+  bar, those in which no contract traded more): on 25 roots the two
+  rules hold the same contracts (ES, NQ, CL, GC, ZN among them), and on
+  HO, RB, ZS, ZW, ZL, 6N and MGC they differ by a few rolls. Higher with
+  `volume_return`: QG 0.483 to 0.946 (a bar of the held contract in
+  1,157 and 4,111 of its 4,201 sessions), QM 0.608 to 0.949, DC 0.033
+  to 0.719, CNH 0.679 to 0.822, HE 0.890 to 0.967, LE 0.873 to 0.970, ZC
+  0.949 to 0.976, NIY 0.975 to 0.984. Lower: Z3N 0.984 to 0.967, 6L
+  0.935 to 0.915 (a bar in 3,162 and 4,097 of 4,154 sessions), RP and
+  RY 0.984 to 0.978, 6Z 0.975 to 0.968, MGC 0.981 to 0.977: a thin
+  contract held three sessions longer. On CB, CSC and DY neither rule
+  makes a series a program can trade: CB 0.030 and 0.293, with 132 and
+  599 rolls, 248 of the latter back to an earlier expiry; DY 118 and
+  533 rolls; CSC 0.024 and 0.452. The rule was chosen by a simulation of 23 rules over the 50
+  roots' sessions (Dec 1, 2026, the `p7/roll-return` branch; not in the
+  repository): rejected there, the most traded contract either way
+  (9,392 rolls on the thin roots, 3,144 of them undone within five
+  sessions), three sessions asked of every hand-over (every roll of the
+  29 liquid roots later), the way back alone. Open: no test runs a book
+  over a series that returns to an earlier contract (the kernel's roll
+  tests roll forward).
+  `abt-data/tests/databento.rs::a_far_month_that_out_trades_a_thin_contract_in_one_session_does_not_take_the_series`,
+  `::a_series_in_a_far_month_returns_to_the_near_one_once_it_out_traded_it_in_three_sessions`
+  (the two gaps and the adjusted prices by hand),
+  `::a_contract_that_printed_a_hundred_bars_hands_over_on_the_session_volume_rolls_on`,
+  `::a_thin_contract_hands_over_after_three_consecutive_sessions_out_traded_and_not_after_two`,
+  `::of_the_contracts_that_out_traded_a_thin_one_the_most_traded_in_the_last_session_takes_the_series`,
+  `::a_roll_to_a_contract_without_a_bar_at_either_end_takes_its_last_close_before`,
+  `::the_roll_setting_names_the_three_rules_and_an_ingest_states_the_one_it_was_given`
+  (through `abt-data ingest`, a dry run's report included). Falsified:
+  `scripts/mutations/e-212-no-way-back.patch`,
+  `e-212-thin-hands-over.patch`.
+- **E-213 (D-2.4, K-5.4, E-68, E-101; a roll's gap is the two contracts'
+  prices of one minute).** At a roll from O to N the series before the
+  roll is shifted by the gap, N's last close less O's last close in the
+  last session O traded in. On a root whose contracts stop printing at
+  different times those two closes are hours apart, and the gap takes in
+  the market's move between them: on BTC's and ETH's expiry Fridays the
+  old contract trades until 16:00 London while the new one printed its
+  last bar of the session hours before or after, and the back-adjusted
+  series lost the new contract's move on every expiry (the audit; on
+  6L, CNH and thin roots up to 8.6 hours apart). [D] The gap is now N's
+  close less O's close in the last minute both printed, in that session;
+  without such a minute, N's last close at or before O's last bar there
+  less O's last close; without that, as before: N's last close of the
+  session (its first open in the roll's session when it did not trade
+  before it, E-68, E-101, and its last close before that session when it
+  traded in neither, E-212) less O's last close. The report counts each
+  root's rolls by the way their gap was measured (`gaps_same_minute`,
+  `gaps_at_or_before`) and names the others with the minutes between the
+  two prices (`gaps_apart`). On the 50 roots' views of Dec 11, 2026,
+  under `volume_return`, every roll's gap is of one minute on 43 roots;
+  the others are thin (6L 180 of 196, Z3N 25 of 29, 6Z 64 of 68, CNH 98
+  of 153, CSC 299 of 415, CB 356 of 599, DY 185 of 533). Rejected: a session's VWAP of
+  each contract (a thin contract's few prints, hours apart again).
+  `abt-data/tests/databento.rs::a_rolls_gap_is_the_two_contracts_prices_of_one_minute`
+  (by hand: the same minute, the new contract's close before the old
+  one's last bar, and the fallback). Falsified:
+  `scripts/mutations/e-213-last-closes.patch`.
+- **E-214 (D-2.3, D-2.4, E-102; a point value by day for a root quoted in
+  another currency).** The engine converts no currency, so a root quoted
+  in another currency has its exchange rate in its point value, and the
+  staging stated one rate for all history (NIY 500 yen at 150 to the
+  dollar, 3.33): NIY's and RY's dollar P&L and sizing were 43% to 47% too
+  small in 2010 to 2012 and 25% to 30% in 2014 to 2021, RP's up to 21%,
+  CNH's up to 14% (the audit). [D] `Options::point_series`
+  (`--point-value-series FILE` of an ingest, `point_value_series` of a
+  source): lines `ROOT,YYYY-MM-DD,VALUE`, each value in force from its
+  day until the root's next; the days of a root in order, each value a
+  positive finite number, else the file is refused before anything is
+  read. A session's day takes the value in force on it in
+  `future.point_value`; a day before the root's first line takes the
+  root's value of `point_values`, and is refused without one. A
+  contract's terms (`future_spec.point_value`, the instrument's
+  multiplier) are one number: the value in force when its terms were
+  first known (the series' first where that is earlier); the root's
+  instrument's multiplier is its last session's. The report and a note
+  count the sessions that took a dated value (`point_values_dated`).
+  From the vendor's 6J, 6B and CNH closes (each day's value the median
+  of the last 15 closes of the previous UTC day's most traded outright;
+  NIY = 500 x 6J, RY = 125,000 x 6J, RP = 125,000 x 6B, CNH = 100,000 /
+  CNH), the values run from 5.47 (2010) to 3.14 (2026) for NIY, 1,368
+  to 786 for RY, 180,825 to 163,838 for RP and 16,015 (2013) to 15,032
+  for CNH, against the constants staged before, 3.33, 833, 162,500 and
+  13,889. Open, for the kernel: the simulator values a position by the
+  instrument's multiplier (`Kernel::multiplier`, one number an
+  instrument), not by the day's `future.point_value`, so the P&L of
+  these roots is at the root's last session's rate whatever the series
+  states; only what reads `future.point_value` (a program's sizing) is
+  by day. `abt-data/tests/databento.rs::a_root_quoted_in_another_currency_takes_its_point_value_by_day`,
+  `::the_point_value_series_option_of_an_ingest_is_read_noted_and_stored`
+  (through `abt-data ingest`; the malformed files refused). Falsified:
+  `scripts/mutations/e-214-one-value.patch`.
 - **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
   E-117, E-190; an observation's `where A = "TICKER"` named no
   instrument).** `Kernel::build` resolves the equity literals of the

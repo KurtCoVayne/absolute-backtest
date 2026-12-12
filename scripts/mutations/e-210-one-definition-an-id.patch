@@ -1,0 +1,20 @@
+# proposition: E-210 (a bar's definition is the listing of its id that its symbol and its day name)
+# mutation: an id's definition is the one read last, whatever the bar's symbol and day, as before E-210
+# test: cargo test -p abt-data --test databento a_bar_is_of_the_listing_of_its_id_that_holds_its_day
+# Applied by scripts/mutate.sh; the test must fail under it (QG's bars of 2015 are 6B's).
+diff --git a/crates/abt-data/src/adapters/databento.rs b/crates/abt-data/src/adapters/databento.rs
+--- a/crates/abt-data/src/adapters/databento.rs
++++ b/crates/abt-data/src/adapters/databento.rs
+@@ -857,10 +857,7 @@
+         listings
+             .iter()
+             .enumerate()
+-            .filter(|(_, d)| match named {
+-                Some(s) => s == d.raw_symbol && d.named_on(day),
+-                None => d.holds(day),
+-            })
+-            .min_by_key(|(n, d)| (d.expiration.unwrap_or(i64::MAX), std::cmp::Reverse(*n)))
++            .filter(|_| named.is_some() || day > i64::MIN)
++            .max_by_key(|(n, _)| *n)
+             .map(|(n, _)| (b.id, n as u32))
+     }
