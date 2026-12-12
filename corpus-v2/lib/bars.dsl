@@ -3,6 +3,16 @@
 # module's `total_return` is the return with actions applied), dollar volume
 # and the liquidity floor over it. Every relation is calendar-polymorphic:
 # `true_range@session` is the same rule on the session calendar.
+#
+# The previous close is read as traded. An equity's bars are as traded, so
+# across a split `true_range`, `gap_points`, `gap`, `price_return` and
+# `log_price_return` compare the bar with a close in other shares (a 10:1
+# split reads as a 90% fall), and a mean of true ranges is off for as many
+# rows as it spans. For an equity program use the catalog module's
+# `split_true_range`, `split_gap_points`, `split_gap`, `split_price_return`,
+# `split_log_price_return` and, to size or stop on, `split_atr[N]` (E-218):
+# this module is written for every class and cannot read `split`. Dollar
+# volume is price times volume, which a split leaves as it was.
 library bars {
   data { class any   need bars }
   uses calendar

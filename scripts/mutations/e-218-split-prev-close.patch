@@ -1,0 +1,16 @@
+# proposition: E-218 (the catalog's bar relations read the previous close in the bar's shares)
+# mutation: the previous close is read as traded
+# test: cargo test -p abt-tests --test splits the_bar_relations_across_a_split_read_the_previous_close_in_the_bars_shares
+# Applied by scripts/mutate.sh; the test must fail under it (the true range at the split is 78.5, not 1).
+diff --git a/corpus-v2/lib/catalog.dsl b/corpus-v2/lib/catalog.dsl
+--- a/corpus-v2/lib/catalog.dsl
++++ b/corpus-v2/lib/catalog.dsl
+@@ -33,7 +33,7 @@
+     # split its true range is the price's fall. Where no split takes effect
+     # they are the bars library's, to the bit.
+     rel split_prev_close(A: Equity, @T, C: Price<USD>)
+-    split_prev_close(A, T, C) :- prev_row(A, T, T0), close(A, T0, C0), split_factor(A, T, F), C = C0 / F.
++    split_prev_close(A, T, C) :- prev_row(A, T, T0), close(A, T0, C0), split_factor(A, T, F), C = C0 / F * F.
+     rel split_true_range(A: Equity, @T, V: Price<USD>)
+     split_true_range(A, T, V) :- high(A, T, H), low(A, T, L), split_prev_close(A, T, C),
+         V = greatest(H - L, abs(H - C), abs(L - C)).

@@ -72,6 +72,13 @@ batch driver agree on every corpus program. Each bless since:
   - `total_return_momentum`, which sizes on compounding equity. Its fills
     from the ex-date of 2023-04-17 on and its final cash change too.
 
+- **E-217, E-218 (the round trips and the state library across a split).**
+  `study/metrics.json`: the trade rows (`trades`, `profit_factor_trades`,
+  `win_rate`) of ten programs, now counting the synthetic market's split
+  and their reversals (E-217). `trailing_stop.txt`, its line of
+  `program_hashes.tsv` and its study record: its stop no longer fires on
+  the second name's split day (E-218).
+
 ## Kernel
 
 - **E-2 (K-4.2, K-5.8; the `moc` and `moo_moc` orders).** "`session_open` and
@@ -5081,6 +5088,143 @@ batch driver agree on every corpus program. Each bless since:
   `::the_point_value_series_option_of_an_ingest_is_read_noted_and_stored`
   (through `abt-data ingest`; the malformed files refused). Falsified:
   `scripts/mutations/e-214-one-value.patch`.
+- **E-217 (Q-3.1, E-95, K-5.2; a split during a held position, and a
+  reversal, were no round trip).** The round trips (`trades`,
+  `profit_factor`, `hit_rate`, `avg_win_loss`, `avg_trade`,
+  `largest_loss`, `trade_skew`, the `contribution` table,
+  `top_market_share`, `profitable_market_share`, the trades of
+  `subperiods`, and the summary's `trades`, `profit_factor` per trade and
+  `win_rate`) built a security's position as the sum of its fills and
+  closed a trade where that sum came back to zero. Equities are stored as
+  traded and the executor applies a split to the book without a fill: it
+  logs a `split` event carrying the new position and the cash paid for a
+  fraction a whole lot cannot keep (`sim/equity.rs`), and `Run::read`
+  dropped it. After a 4:1 split the sale of the 400 shares never brought
+  the sum to zero, so the trade merged into the name's next ones and the
+  name closed no trade again for the rest of the run. Found by the second
+  engine hunt and the data-layer audit (Dec 10 to 11): on the S&P store,
+  72 names with 87 splits; on a study holding every name, 51 of 719
+  traded names lost trades, 2,199 of 62,116 trades in all. Separately, a
+  fill that took a position from +100 to -100 never passed through zero,
+  so an always-in-market long/short program reported no trade at all (850
+  fills, 0 trades, a null profit factor and an empty contribution table in
+  the audit's case). E-95's definition is amended: a round trip is a
+  security's position *as the book holds it* from flat back to flat.
+  `Run::read` now loads the events that set a position without a fill,
+  `split` and `dividend_reinvested` (`PositionEvent`: the position after
+  it and its cash flow), and `metrics::trades::round_trips` walks them and
+  the fills together in the log's order: an event sets the open position
+  to the one it carries and adds its cash to the trade's flow (a trade it
+  takes to zero closes at its time); a fill that crosses zero closes the
+  trade with the part of it that reaches zero, its commission and fee
+  shared by quantity, and opens the next trade with the rest.
+  `convention_metrics_on` called a copy of the old walk; it now calls
+  `round_trips`, so the summary and the plan's rows are one
+  implementation. No store or kernel rerun is needed: the books were
+  right, and every stored run reads the new trades at its next report.
+  What changes for existing results: the trade rows above, for every run
+  that held a stock across a split or reinvested a dividend (more trades,
+  each a whole round trip) and for every run that reverses a position in
+  one fill (each reversal one trade more). A run with neither reads the
+  same numbers, to the bit (the walk is the one it was). Worked example,
+  the synthetic daily market (`splits.rs`): 100 shares of each of two
+  names bought at the first bar and sold at the 301st, the second split
+  2:1 at bar 160 and sold as 200 shares (seed 7, `equity_default`).
+  E1 bought at 49.9163 and sold at 44.3510, a commission of 1 each:
+  -558.52. E2 bought 100 at 60.0685 and sold 200 at 22.0699: -1,594.86.
+  Before: one trade (E1's), the hit rate 0, E2 absent from the
+  contribution table and its loss from every trade row although the book
+  ended flat. After: two trades, both losses (profit factor 0, hit rate
+  0), E2's -1,594.86 in the contribution table, the trades' sum equal to
+  the run's closed P&L. On the audit's five-name
+  study holding split names (its own recount, not rerun here): 71 trades,
+  profit factor 2.78 and a top-market share of 40.0% before; 160 trades,
+  2.22 and 44.4% after. Also changed: the frozen study metrics of the
+  golden plans (`tests/golden/study/metrics.json`, blessed with this
+  change): only `trades`, `profit_factor_trades` and `win_rate` move,
+  in ten programs on the synthetic market with its 2:1 split and their
+  reversals: `long_short_quantile` 20 trades to 25 (per-trade profit
+  factor 2.17 to 1.51), `short_term_reversal` 17 to 27 (1.66 to 1.62),
+  `size_proxy` 3 to 6, `scale_in` 10 to 12, `monthly_rebalance` 4 to
+  6, `total_return_momentum` 22 to 25, `low_vol_portfolio`,
+  `momentum_12_1`, `price_floor` and `relative_strength` one more each
+  (`trailing_stop`'s whole record moves with E-218). Tests: `abt-query/tests/trades.rs` (a hand-built
+  ledger of fills and a split, a reverse split paying its fraction, three
+  reversals, each worked in its comment) and
+  `splits.rs::a_name_held_across_a_split_closes_its_trade_in_the_stored_run`;
+  falsified by `scripts/mutations/e-217-split-position.patch` and
+  `e-217-reversal.patch`. Left open: the walk sets no position for an
+  option's exercise, assignment or expiry, nor for a futures contract's
+  expiry or roll, which also move a position without a fill of the
+  instrument; a cash dividend is no part of a trade's P&L, while a
+  reinvested one is through the shares it added.
+- **E-218 (language-v2 section 7, the `catalog`, `bars` and `state`
+  modules; the library's bars and state across a split).** The bars
+  library's `true_range`, `gap_points`, `gap`, `price_return` and
+  `log_price_return` compare a bar with the previous close as traded: an
+  equity's prices are as traded, so across a 10:1 split the true range is
+  the price's fall, and the house equity sizing `shares = risk / (2 x
+  ATR20)` read as traded was off by 2x to 135x for up to 20 bars after
+  most of the S&P store's 146 splits (the data-layer audit). The catalog
+  offered `adj_close` and no adjusted open, high, low or range. The bars
+  library is written for every class (`class any`) and may not read
+  `split`, an equity's catalog relation (a futures program has none), so
+  it stays as traded and its header says which relations an equity reads
+  instead. The catalog module (equities, `need actions`) gains: `adj_open`,
+  `adj_high`, `adj_low` in `adj_close`'s basis (times `cum_split`);
+  `split_prev_close`, the previous row's close over the `split_factor`
+  taking effect at the bar (new shares per old, as `split` is stored), and
+  on it `split_true_range`, `split_gap_points`, `split_gap`,
+  `split_price_return`, `split_log_price_return`; and `split_atr[N]`, the
+  mean of the last N `split_true_range`s each times its row's `cum_split`
+  over the bar's, the range in the bar's shares to size or stop on. Where
+  no split takes effect in the window they are the bars library's to the
+  bit (the factor is 1 and the ratio of cumulative factors is 1). Dollar
+  volume (price times volume) is unchanged by a split and keeps its
+  definition. The state library's `entry_price` and `high_since_entry`
+  carried a price from bar to bar unchanged across a split, so a 2:1 split
+  fired the library's own trailing stop (the corpus's `trailing_stop` sold
+  its second name at the synthetic market's split), and they reset or
+  vanished at an addition or a partial sale while still held. The module
+  is also written for every class, so it reads the split from the book:
+  `held_split` is the position before the bar's fill over the previous
+  bar's position, 1 where the book applied none. `entry_price` is now the
+  average price of the units held, in the bar's units: the opening fill's
+  price, carried over `held_split`, an addition on the same side averaged
+  in at its fill price, a reduction keeping it, a fill that crosses zero
+  opening the rest at its price. `high_since_entry` starts at the opening
+  fill's price of a long, and is the high carried over `held_split`
+  against each close through an addition or a partial sale. Where nothing
+  splits, adds or sells in part they are the old values to the bit. Two
+  limits of reading the book: under whole lots a split that pays a
+  fraction in cash reads the whole units kept (off by less than one unit
+  of the position held, 1% on a reverse split of 100 shares), and under
+  dividend reinvestment a reinvested dividend reads as a split. What
+  changes for existing results: a program that reads `entry_price` or
+  `high_since_entry` on a name that split while held, or that adds to or
+  sells part of a position. The corpus's `trailing_stop` sold its
+  second name on the synthetic market's split day (2022-08-15, -200
+  shares) and now holds it to 2022-09-02; its fills from there on, its
+  program hash (`state` is linked into it) and its study metrics change
+  (18 trades to 19, per-trade profit factor 0.76 to 0.71); a
+  program that reads the bars library on equities changes only if it
+  moves to the new relations, which an equity program sizing on ATR
+  should. Blessed with it: `tests/golden/trailing_stop.txt`, its line of
+  `program_hashes.tsv` and its record in `study/metrics.json`; the
+  graph of `trailing_stop` now labels `high_since_entry` keyed by guard
+  (its two rules are complementary), where it was keyed at runtime
+  (`state.rs::the_graph_shows_the_compiler_facts`). Tests (`splits.rs`): the bar
+  relations across a 4:1 split by hand; on the synthetic market every bar
+  relation and `split_atr` against the bars library's to the bit except
+  the split name's rows a window reaches across its split; the entry
+  price and the high through an addition, a split and a partial sale by
+  hand, the trailing stop not firing; and both relations against the old
+  rules to the bit on the trailing stop's names that do not split.
+  Falsified by `scripts/mutations/e-218-split-prev-close.patch`,
+  `e-218-split-atr.patch`, `e-218-held-split.patch` and
+  `e-218-high-through-fills.patch`. For the pipeline (not this
+  repository): the house rule's equity sizing and the example program
+  that sizes on `true_range` should read `split_atr[20]`.
 - **E-191 (Definition V-8.3, K-7.1, data-bundle doc section 3 "Identity",
   E-117, E-190; an observation's `where A = "TICKER"` named no
   instrument).** `Kernel::build` resolves the equity literals of the
@@ -8187,7 +8331,9 @@ batch driver agree on every corpus program. Each bless since:
     guideline uses.
   - The round trips (`convention_metrics`'s: a security's position from
     flat back to flat among the fills kept, its P&L the cash flows net
-    of commissions and fees, closed at its last fill): `trades`,
+    of commissions and fees, closed at its last fill; amended by E-217:
+    the position is the book's, a split sets it, and a fill that crosses
+    zero closes one trade and opens the next): `trades`,
     `profit_factor` (the winners' P&L over the losers'; ∞ without a
     loss, NaN without a trade), `hit_rate` (a trade of exactly zero is
     no win), `avg_win_loss`, `avg_trade`, `avg_trade_to_cost` (over

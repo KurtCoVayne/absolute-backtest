@@ -128,6 +128,7 @@ fn a_run_read_without_its_holdings_is_the_run_but_for_them() {
         assert_eq!(format!("{:?}", whole.book), format!("{:?}", trading.book), "{}", name);
         assert_eq!(format!("{:?}", whole.fills), format!("{:?}", trading.fills), "{}", name);
         assert_eq!(format!("{:?}", whole.option_events), format!("{:?}", trading.option_events), "{}", name);
+        assert_eq!(format!("{:?}", whole.position_events), format!("{:?}", trading.position_events), "{}", name);
         assert_eq!(format!("{:?}", whole.report), format!("{:?}", trading.report), "{}", name);
         assert_eq!((whole.decisions, whole.dropped), (trading.decisions, trading.dropped), "{}", name);
         // The count the data layer made is the number of decisions the run

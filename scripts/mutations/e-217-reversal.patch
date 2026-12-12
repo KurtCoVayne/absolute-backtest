@@ -1,0 +1,16 @@
+# proposition: E-217 (a fill that crosses zero closes one round trip and opens the next)
+# mutation: a reversal is read as one fill of the same trade
+# test: cargo test -p abt-query --test trades a_reversal_closes_one_trade_and_opens_the_next
+# Applied by scripts/mutate.sh; the test must fail under it (one trade of -8, not three).
+diff --git a/crates/abt-query/src/metrics/trades.rs b/crates/abt-query/src/metrics/trades.rs
+--- a/crates/abt-query/src/metrics/trades.rs
++++ b/crates/abt-query/src/metrics/trades.rs
+@@ -178,7 +178,7 @@
+             i += 1;
+             let (pos, flow) = open.entry(f.instrument).or_insert((0.0, 0.0));
+             let after = *pos + f.quantity;
+-            if *pos * after < 0.0 && after.abs() >= 1e-9 {
++            if false && *pos * after < 0.0 && after.abs() >= 1e-9 {
+                 // A reversal: the part of the fill that reaches zero closes
+                 // the trade, the rest opens the next.
+                 let part = -*pos / f.quantity;

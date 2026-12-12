@@ -21,6 +21,9 @@
 //!   (`convention_metrics`'s), closed at its last fill's time and
 //!   attributed to the security. A position still open at the end is no
 //!   trade. A trade with a P&L of exactly zero is neither a win nor a loss.
+//!   The position is the book's: a split sets it without a fill and pays
+//!   its fraction into the trade, and a fill that crosses zero closes one
+//!   trade and opens the next (E-217).
 //! - The round-turn cost per contract or per share is twice the fills'
 //!   commissions and fees over the quantity they filled.
 //! - A share of the net profit is undefined (NaN) when the net profit is
@@ -134,15 +137,24 @@ fn share(part: f64, whole: f64) -> f64 {
 }
 
 /// A round trip: the security, its net P&L and when it closed.
-struct Trade {
-    entity: Option<u64>,
-    pnl: f64,
-    closed: i64,
+pub(crate) struct Trade {
+    pub(crate) entity: Option<u64>,
+    pub(crate) pnl: f64,
+    pub(crate) closed: i64,
 }
 
 /// The round trips of the run that close at a time `keep` admits, in the
 /// order they close, each with its whole P&L.
-fn round_trips(r: &Run, keep: &dyn Fn(i64) -> bool) -> Vec<Trade> {
+///
+/// The position is the book's (E-217): the fills and the events that set
+/// a position without a fill (a split, a reinvested dividend) are walked
+/// together in the log's order. Such an event sets the open position to
+/// the one it carries and adds its cash (a split's fraction paid in cash)
+/// to the trade's flow; a trade it takes to zero closes at its time. A
+/// fill that takes the position across zero closes the trade with the
+/// part of it that reaches zero and opens the next trade with the rest,
+/// the fill's commission and fee shared between the two by quantity.
+pub(crate) fn round_trips(r: &Run, keep: &dyn Fn(i64) -> bool) -> Vec<Trade> {
     let mut open: BTreeMap<Option<u64>, (f64, f64)> = BTreeMap::new();
     let mut out = Vec::new();
     // Every fill of the run counts toward its round trip; a trade is the
@@ -150,19 +162,48 @@ fn round_trips(r: &Run, keep: &dyn Fn(i64) -> bool) -> Vec<Trade> {
     // window's alone: a window opening on a held position read its exit as
     // an entry, and the market's trades never closed (a reveal over one
     // market reported none, its P&L in the net profit all the same).
-    for f in &r.fills {
-        let (pos, flow) = open.entry(f.instrument).or_insert((0.0, 0.0));
-        *pos += f.quantity;
-        *flow += -f.quantity * f.price * f.multiplier - f.commission - f.fee;
-        if pos.abs() < 1e-9 {
-            if keep(f.t) {
-                out.push(Trade {
-                    entity: f.instrument,
-                    pnl: *flow,
-                    closed: f.t,
-                });
+    let (fills, events) = (&r.fills, &r.position_events);
+    let (mut i, mut j) = (0, 0);
+    while i < fills.len() || j < events.len() {
+        // The next entry of the log: an event before the next fill, or the fill.
+        let (entity, t, pnl) = if j < events.len() && (i == fills.len() || events[j].seq < fills[i].seq) {
+            let e = &events[j];
+            j += 1;
+            let (pos, flow) = open.entry(e.instrument).or_insert((0.0, 0.0));
+            *pos = e.position;
+            *flow += e.cash;
+            (e.instrument, e.t, (pos.abs() < 1e-9).then_some(*flow))
+        } else {
+            let f = &fills[i];
+            i += 1;
+            let (pos, flow) = open.entry(f.instrument).or_insert((0.0, 0.0));
+            let after = *pos + f.quantity;
+            if *pos * after < 0.0 && after.abs() >= 1e-9 {
+                // A reversal: the part of the fill that reaches zero closes
+                // the trade, the rest opens the next.
+                let part = -*pos / f.quantity;
+                let costs = f.commission + f.fee;
+                let closed = *flow + *pos * f.price * f.multiplier - part * costs;
+                *pos = after;
+                *flow = -after * f.price * f.multiplier - (1.0 - part) * costs;
+                if keep(f.t) {
+                    out.push(Trade {
+                        entity: f.instrument,
+                        pnl: closed,
+                        closed: f.t,
+                    });
+                }
+                continue;
             }
-            open.remove(&f.instrument);
+            *pos = after;
+            *flow += -f.quantity * f.price * f.multiplier - f.commission - f.fee;
+            (f.instrument, f.t, (pos.abs() < 1e-9).then_some(*flow))
+        };
+        if let Some(pnl) = pnl {
+            if keep(t) {
+                out.push(Trade { entity, pnl, closed: t });
+            }
+            open.remove(&entity);
         }
     }
     out

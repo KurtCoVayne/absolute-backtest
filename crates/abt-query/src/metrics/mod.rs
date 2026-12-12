@@ -939,7 +939,8 @@ pub struct ConventionMetrics {
     pub total_pnl: f64,
     /// Gains over losses of the periods.
     pub profit_factor: f64,
-    /// Round trips: a position from flat back to flat, per security.
+    /// Round trips: a position from flat back to flat, per security (the
+    /// book's position: splits and reversals count, E-217).
     pub trades: usize,
     pub profit_factor_trades: f64,
     pub win_rate: f64,
@@ -1002,18 +1003,9 @@ pub fn convention_metrics_on(r: &Run, periods_per_year: f64, by_day: bool, calen
         }
     };
     m.profit_factor = factor(&mut rows.iter().map(|(_, _, p)| *p));
-    // Round trips from the fills: cash flows of a security from flat to flat.
-    let mut open: BTreeMap<Option<u64>, (f64, f64)> = BTreeMap::new();
-    let mut trades: Vec<f64> = Vec::new();
-    for f in &r.fills {
-        let (pos, flow) = open.entry(f.instrument).or_insert((0.0, 0.0));
-        *pos += f.quantity;
-        *flow += -f.quantity * f.price * f.multiplier - f.commission - f.fee;
-        if pos.abs() < 1e-9 {
-            trades.push(*flow);
-            open.remove(&f.instrument);
-        }
-    }
+    // Round trips: cash flows of a security from flat to flat, the trade
+    // metrics' own (E-217: splits set the position, a reversal is two).
+    let trades: Vec<f64> = trades::round_trips(r, &|_| true).into_iter().map(|t| t.pnl).collect();
     m.trades = trades.len();
     m.profit_factor_trades = factor(&mut trades.iter().copied());
     m.win_rate = if trades.is_empty() {
